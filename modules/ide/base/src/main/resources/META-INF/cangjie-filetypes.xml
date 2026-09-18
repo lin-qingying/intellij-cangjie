@@ -6,6 +6,13 @@
                   extensions="cj"
                   fieldName="INSTANCE"/>
 
+        <!-- 双后缀必须使用 patterns，不能注册为单后缀 d 或 cjd。 -->
+        <fileType name="CangJieDeclaration"
+                  language="CangJie"
+                  implementationClass="org.cangnova.cangjie.lang.declarations.CangJieDeclarationFileType"
+                  patterns="*.cj.d"
+                  fieldName="INSTANCE"/>
+
         <fileType name="cjo"
                   implementationClass="org.cangnova.cangjie.lang.declarations.CangJieBuiltInFileType"
                   extensions="cjo"

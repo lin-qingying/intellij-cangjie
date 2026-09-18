@@ -333,6 +333,17 @@ sealed class CjDependency : CjDependencyDeclarant {
         override val excludes: List<DependencyExclusion> = emptyList()
         override val moduleName: Name = Name.identifier(name)
 
+        /** 同目录同名的可读声明 sidecar；不作为独立依赖或 library root。 */
+        val derivedCjdPath: java.nio.file.Path?
+            get() {
+                val fileName = cjoPath.fileName?.toString() ?: return null
+                if (!fileName.endsWith(".cjo")) return null
+                val candidate = cjoPath.resolveSibling(
+                    fileName.removeSuffix(".cjo") + org.cangnova.cangjie.CjSourceKind.DECLARATION_SUFFIX
+                )
+                return candidate.takeIf { java.nio.file.Files.isRegularFile(it) && java.nio.file.Files.isReadable(it) }
+            }
+
         override fun toString(): String {
             return "$name (binary=${cjoPath.fileName})"
         }

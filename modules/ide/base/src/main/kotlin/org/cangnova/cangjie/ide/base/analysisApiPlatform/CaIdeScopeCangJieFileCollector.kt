@@ -98,12 +98,18 @@ internal class CaIdeScopeCangJieFileCollector(
     }
 
     private fun collectFile(file: CjFile, scope: GlobalSearchScope, destination: MutableSet<CjFile>) {
+        // 显式文件入口同样排除 sidecar，不能只依赖目录遍历的候选过滤。
+        if (file.isDeclarationFile) return
         val virtualFile = file.virtualFile
         if (virtualFile == null || scope.contains(virtualFile)) {
             destination += file
         }
     }
 
+    /**
+     * 故意不收集 `.cj.d`：它仅为实际选中 `.cjo` 提供注解，不注册第二套库声明。
+     * 打开态 PSI 与语法高亮由声明文件类型承载，与声明提供者聚合无关。
+     */
     private fun VirtualFile.isCangJieScopeCandidate(): Boolean {
         return fileType == CangJieBuiltInFileType ||
             extension.equals("cjo", ignoreCase = true) ||

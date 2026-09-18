@@ -57,6 +57,31 @@ class CjWorkspaceModelSyncStdlibTest : AbstractCangJieMultiModuleTest() {
         registerToolchain("CangJie Test SDK", "std.cjo", "std/std.core.cjo", "std/std.objectpool.cjo")
     }
 
+    fun testDeclarationSidecarsAreExcludedFromSourceContent() {
+        project.registerServiceInstance(CjDependencyService::class.java, TestDependencyService(project))
+        val cjProject = createWorkspaceProject()
+        val root = cjProject.rootDir.toNioPath()
+        val paths = listOf("app/src/api.cj.d", "app/src/nested/api.cj.d", "lib/src/api.cj.d", "app/src/impl.cj")
+        for (relative in paths) {
+            val path = root.resolve(relative)
+            Files.createDirectories(path.parent)
+            Files.writeString(path, "package sample\nclass Box {}")
+        }
+        runBlocking(Dispatchers.Default) {
+            project.service<CjWorkspaceModelSync>().syncProject(cjProject)
+        }
+        val fileSystem = com.intellij.openapi.vfs.LocalFileSystem.getInstance()
+        val index = com.intellij.openapi.roots.ProjectFileIndex.getInstance(project)
+        for (relative in paths) {
+            val file = requireNotNull(fileSystem.refreshAndFindFileByNioFile(root.resolve(relative)))
+            com.intellij.openapi.application.ReadAction.run<RuntimeException> {
+                val isSidecar = relative.endsWith(org.cangnova.cangjie.CjSourceKind.DECLARATION_SUFFIX)
+                assertEquals(isSidecar, index.isExcluded(file), relative)
+                assertEquals(!isSidecar, index.isInSourceContent(file), relative)
+            }
+        }
+    }
+
     fun testWorkspaceStdlibIsRegisteredAsSingleProjectLibrary() {
         project.registerServiceInstance(CjDependencyService::class.java, TestDependencyService(project))
 

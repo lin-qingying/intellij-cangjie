@@ -704,7 +704,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 this.contentRoots = mutableListOf(
                     ContentRootEntity(
                         url = contentRootUrl,
-                        excludedPatterns = emptyList(),
+                        excludedPatterns = listOf("*${org.cangnova.cangjie.CjSourceKind.DECLARATION_SUFFIX}"),
                         entitySource = entitySource
                     ) {
                         // 创建所有 ExcludeUrlEntity
@@ -779,7 +779,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
             ) {
                 val contentRootEntity = ContentRootEntity(
                     url = contentRootUrl,
-                    excludedPatterns = emptyList(),
+                    excludedPatterns = listOf("*${org.cangnova.cangjie.CjSourceKind.DECLARATION_SUFFIX}"),
                     entitySource = entitySource
                 ) {
                     // 创建所有 SourceRootEntity
@@ -915,7 +915,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 // 创建 ContentRootEntity
                 val contentRootEntity = ContentRootEntity(
                     url = contentRootUrl,
-                    excludedPatterns = emptyList(),
+                    excludedPatterns = listOf("*${org.cangnova.cangjie.CjSourceKind.DECLARATION_SUFFIX}"),
                     entitySource = entitySource
                 ) {
                     // 创建所有 SourceRootEntity
