@@ -15,8 +15,8 @@ import com.intellij.workspaceModel.ide.impl.legacyBridge.module.findModuleEntity
 import com.intellij.workspaceModel.ide.legacyBridge.ModuleBridge
 import com.intellij.workspaceModel.ide.legacyBridge.findModule
 import org.cangnova.cangjie.LanguageVersionSettings
-import org.cangnova.cangjie.analysis.api.platform.projectStructure.CangJieProjectStructureProvider
 import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
+import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.languageVersionSettings
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.modules.CaIdeMutableModule
 import org.cangnova.cangjie.config.CangJieSourceRootTypes
 import org.cangnova.cangjie.projectStructure.CaSourceModuleKind
@@ -50,7 +50,7 @@ internal abstract class CaIdeSourceModuleBase(
         get() = openapiModule.name
 
     override val languageVersionSettings: LanguageVersionSettings
-        get() = CangJieProjectStructureProvider.getInstance(project).globalLanguageVersionSettings
+        get() = openapiModule.languageVersionSettings
 
     override val psiRoots: List<PsiFileSystemItem>
         get() = currentScopeRoots()

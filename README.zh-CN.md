@@ -1,8 +1,8 @@
 # Cangjie Language Plugin for IntelliJ Platform
 
-## 适用于 IntelliJ 平台的仓颉语言插件
+[English](README.md)
 
-从最新版本向下支持4个版本  
+适用于 IntelliJ 平台的仓颉语言 host plugin。它负责 IntelliJ 扩展点接线、项目与工具链集成、运行/调试和编辑器侧集成，并从相邻主仓库消费仓颉前端能力。
 
 [从 JetBrains Marketplace 获取](https://plugins.jetbrains.com/plugin/26907-cangjie)
 
@@ -28,24 +28,17 @@
 
 ---
 
-## 支持的功能
+## 集成能力
 
-| 功能    | 状态 | 说明                    |
-|-------|----|-----------------------|
-| 语法解析  | ✓  | 支持完整语法解析，包括类、函数、变量声明等 |
-| 语法高亮  | ✓  | 基本词法高亮                |
-| 代码补全  | ±  | 部分支持，持续完善中            |
-| 代码格式化 | ✓  | 支持                    |
-| 调试支持  | ✓  | 支持 DAP 调试和 lldb 调试    |
-| 运行目标  | ±  | 部分支持                  |
-| LSP   | ✓  | 基于 LSP4IJ 实现          |
-| 项目管理  | ✓  | 支持 cjpm 项目解析和依赖管理     |
-| 工作区支持 | ✓  | 支持多模块工作区项目            |
+| 区域 | Host-plugin 职责 |
+|---|---|
+| 语言与编辑器集成 | 注册 IntelliJ 集成，并消费上游 PSI、Analysis API 和 code insight 依赖 |
+| 项目与工具链 | 仓颉项目模型、CJPM 集成、工具链配置与工作区集成 |
+| 运行与调试 | 命令/程序运行配置、构建任务集成、DAP 与协议调试模块 |
+| 语言服务 | 基于 LSP4IJ 的 LSP 客户端集成和面向 IDE 的宏集成 |
+| 产品 | 插件元数据、扩展 XML、沙箱运行和分发打包 |
 
-说明：
-- ✓ 表示已实现
-- ± 表示部分支持
-- \- 表示计划支持
+精确模块归属见 [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md) 与[host/upstream 职责矩阵](docs/host-upstream-responsibility-matrix.md)。
 
 ---
 
@@ -62,6 +55,8 @@
 ## 开发指南
 
 ### 构建项目
+
+settings 构建需要通过 Gradle 属性或环境变量提供 `GITHUB_PACKAGES_USERNAME` 与 `GITHUB_PACKAGES_TOKEN`。项目会 include 相邻主仓库，并从源码替换面向 IDE 的前端依赖。
 
 ```bash
 # 完整构建
@@ -88,7 +83,7 @@
 
 ### 多版本支持
 
-默认基线为 IntelliJ Platform 253，可通过 `gradle-*.properties` 切换：
+默认 IntelliJ Platform 基线为 253。仓库还保留 242、243、251、252、253 的基线属性文件；可通过 `platformVersion` 选择：
 
 ```bash
 ./gradlew build -PplatformVersion=242

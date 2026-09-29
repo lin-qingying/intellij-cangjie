@@ -1,29 +1,44 @@
 package org.cangnova.cangjie.highlighter
 
 import org.cangnova.cangjie.analysis.api.CaSession
+import org.cangnova.cangjie.analysis.api.components.type
+import org.cangnova.cangjie.analysis.api.renderer.base.CaKeywordRenderer
+import org.cangnova.cangjie.analysis.api.renderer.base.CaKeywordsRenderer
 import org.cangnova.cangjie.analysis.api.renderer.base.PrettyPrinter
+import org.cangnova.cangjie.analysis.api.renderer.base.prettyPrint
 import org.cangnova.cangjie.analysis.api.renderer.declarations.CaDeclarationNameRenderer
 import org.cangnova.cangjie.analysis.api.renderer.declarations.CaDeclarationRenderer
 import org.cangnova.cangjie.analysis.api.renderer.declarations.impl.CaDeclarationRendererForSource
-import org.cangnova.cangjie.analysis.api.symbols.CaClassKind
-import org.cangnova.cangjie.analysis.api.symbols.CaClassSymbol
-import org.cangnova.cangjie.analysis.api.symbols.CaDeclarationSymbol
-import org.cangnova.cangjie.analysis.api.symbols.CaFieldSymbol
-import org.cangnova.cangjie.analysis.api.symbols.CaLocalVariableSymbol
-import org.cangnova.cangjie.analysis.api.symbols.CaNamedFunctionSymbol
-import org.cangnova.cangjie.analysis.api.symbols.CaPackageSymbol
-import org.cangnova.cangjie.analysis.api.symbols.CaPropertySymbol
-import org.cangnova.cangjie.analysis.api.symbols.CaTypeAliasSymbol
-import org.cangnova.cangjie.analysis.api.symbols.CaTypeParameterSymbol
-import org.cangnova.cangjie.analysis.api.symbols.CaValueParameterSymbol
+import org.cangnova.cangjie.analysis.api.renderer.declarations.renderers.callables.CaCallableReturnTypeRenderer
+import org.cangnova.cangjie.analysis.api.renderer.declarations.renderers.callables.CaValueParameterSymbolRenderer
+import org.cangnova.cangjie.analysis.api.symbols.*
 import org.cangnova.cangjie.analysis.api.symbols.markers.CaNamedSymbol
+import org.cangnova.cangjie.analysis.api.useSiteSession
 import org.cangnova.cangjie.name.Name
+import org.cangnova.cangjie.psi.CjParameter
+import org.cangnova.cangjie.render as renderName
 
 internal class CangJieIdeDeclarationRenderer(
     private var highlightingManager: CangJieIdeDescriptorRendererHighlightingManager<CangJieIdeDescriptorRendererHighlightingManager.Companion.Attributes> = CangJieIdeDescriptorRendererHighlightingManager.NO_HIGHLIGHTING,
     private val rootSymbol: CaDeclarationSymbol? = null
 ) {
 
+    context(_: CaSession)
+
+    internal fun renderFunctionTypeParameter(parameter: CjParameter): String = prettyPrint {
+        parameter.nameAsName?.let { name -> withSuffix(highlight(": ") { asColon }) { append(highlight(name.renderName()) { asParameter }) } }
+        parameter.typeReference?.type?.let { type ->
+            renderer.typeRenderer.renderType(useSiteSession, type, this)
+        }
+
+    }
+
+    private fun highlight(
+        value: String,
+        attributesBuilder: CangJieIdeDescriptorRendererHighlightingManager<CangJieIdeDescriptorRendererHighlightingManager.Companion.Attributes>.() -> CangJieIdeDescriptorRendererHighlightingManager.Companion.Attributes
+    ): String {
+        return with(highlightingManager) { buildString { appendHighlighted(value, attributesBuilder()) } }
+    }
 
     fun createNameRenderer(): CaDeclarationNameRenderer {
         return CaDeclarationNameRenderer { analysisSession, name, symbol, declarationRenderer, printer ->
@@ -33,8 +48,51 @@ internal class CangJieIdeDeclarationRenderer(
 
     internal val renderer = CaDeclarationRendererForSource.WITH_SHORT_NAMES.with {
         nameRenderer = createNameRenderer()
+        keywordsRenderer = keywordsRenderer.keywordsRenderer()
+
+        returnTypeRenderer = createReturnTypeRenderer()
 
 
+        valueParameterRenderer =
+            CaValueParameterSymbolRenderer { analysisSession, symbol, declarationRenderer, printer ->
+                printer {
+                    highlight(" = ") { asOperationSign }.separated(
+                        {
+                            callableSignatureRenderer.renderCallableSignature(
+                                analysisSession,
+                                symbol,
+                                keyword = null,
+                                declarationRenderer,
+                                printer,
+                            )
+                        },
+                        { parameterDefaultValueRenderer.renderDefaultValue(analysisSession, symbol, printer) },
+                    )
+                }
+            }
+    }
+
+
+    fun createReturnTypeRenderer(): CaCallableReturnTypeRenderer {
+        return object : CaCallableReturnTypeRenderer {
+            override fun renderReturnType(
+                analysisSession: CaSession,
+                symbol: CaCallableSymbol,
+                declarationRenderer: CaDeclarationRenderer,
+                printer: PrettyPrinter
+            ) {
+                if (symbol is CaConstructorSymbol) return
+                declarationRenderer.typeRenderer.renderType(analysisSession, symbol.returnType, printer)
+            }
+        }
+    }
+
+    private fun CaKeywordsRenderer.keywordsRenderer(): CaKeywordsRenderer = with {
+        keywordRenderer = CaKeywordRenderer { analysisSession, keyword, owner, keywordsRenderer, printer ->
+            if (keywordFilter.filter(analysisSession, keyword, owner)) {
+                printer.append(highlight(keyword.value) { asKeyword })
+            }
+        }
     }
 
     /**

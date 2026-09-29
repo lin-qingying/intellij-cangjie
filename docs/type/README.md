@@ -1,6 +1,8 @@
-# 仓颉语言编译器类型系统文档
+# 类型系统参考
 
-本目录包含仓颉语言编译器类型系统的完整实现细节文档。
+`intellij-ide` 是 IntelliJ Platform host plugin，不在本子项目中实现仓颉类型解析或推断。类型模型、CFIR resolve 和 Analysis API 由相邻主仓库通过 `includeBuild("../")` 提供。
+
+本目录保留的页面用于阅读官方仓颉编译器类型系统与设计术语；它们不描述本子项目的本地实现状态，也不能替代主仓库的[编译阶段](../../../docs/cjfir-compiler-stages.md)、[模块目录](../../../docs/module-catalog.md)或官方语言资料。
 
 ## 文档结构
 
@@ -14,9 +16,9 @@
 | [06-special-types.md](06-special-types.md) | 特殊类型处理 - Nothing、Any、Option、扩展类型 |
 | [07-implementation-details.md](07-implementation-details.md) | **补充细节** - 数值转换、Ideal Types、约束分支、缓存机制、错误传播 |
 
-## 核心源文件参考
+## 参考源码范围
 
-编译器类型系统的实现分布在以下关键文件中：
+下列路径属于官方 C++ 编译器参考实现，而不是 `intellij-ide/` 的源码：
 
 ### 头文件 (include/cangjie/)
 - `CHIR/Type/Type.h` - CHIR 层类型定义

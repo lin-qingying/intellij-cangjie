@@ -28,6 +28,15 @@ dependencies {
         create(IntelliJPlatformType.fromCode(ideToRunType.get()), ideRunVersion.get())
         testFramework(TestFrameworkType.Platform)
         plugins("com.redhat.devtools.lsp4ij:0.19.2")
+        // 开发调试工具插件（PsiViewer 查看 PSI 树、IndexViewer 查看索引），只在 runIde 沙箱中加载，
+        // 打包插件分发（buildPlugin）时不携带，避免把调试工具发布给终端用户。
+        val devPlugins = listOf(
+            providers.gradleProperty("psiViewerPlugin"),
+            providers.gradleProperty("indexViewPlugin"),
+        )
+        if (devPlugins.all { it.isPresent }) {
+            plugins(*devPlugins.map { it.get() }.toTypedArray())
+        }
         bundledPlugins(
             "org.toml.lang",
             "com.intellij.copyright",

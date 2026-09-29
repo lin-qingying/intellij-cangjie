@@ -1,38 +1,32 @@
-# CangJie Host Plugin Architecture
+# CangJie host-plugin architecture
 
-## Goal
+`intellij-ide/` is an independently built IntelliJ Platform host plugin. Its module graph is defined by [`settings.gradle.kts`](../settings.gradle.kts); the product assembly entry is `:product:idea-plugin`.
 
-This repository is the IntelliJ host plugin for CangJie.
-It is not a local compiler/analysis implementation repository anymore.
+## Layers
 
-## Layering
-
-1. Product layer:
-`plugin`, packaging, product assembly, IntelliJ plugin metadata.
-
-2. IDE shell layer:
-language registration, editor interaction, actions, navigation, run entrypoints.
-
-3. Project integration layer:
-project model, dependency sync, workspace integration, toolchain.
-
-4. Feature integration layer:
-debugger, LSP, formatter, highlighting.
-
-5. Support layer:
-messages, notifications, telemetry, icons.
+| Layer | Modules | Responsibility |
+| --- | --- | --- |
+| Product | `:product:idea-plugin` | Plugin metadata, XML aggregation, packaging, and Marketplace distribution |
+| Foundation | `:modules:foundation`, `:modules:ide:ux` | Shared host-plugin services, notifications, and presentation support |
+| Project and toolchain | `:modules:domain:*`, `:modules:ide:project` | Toolchain discovery, project model, package management, workspace integration, and telemetry |
+| IDE integration | `:modules:ide:base`, `:modules:ide:run`, `:modules:ide:lsp`, `:modules:ide:debugger-*`, `:modules:ide:macro` | IntelliJ extension wiring, editor integration, run/debug, LSP client, and macro-facing UI |
+| Test support | `:modules:test-support` | Shared host-plugin test utilities |
 
 ## Upstream boundary
 
-The following capabilities come from upstream runtime dependencies:
+The root Cangjie repository is included with `includeBuild("../")`. Its `:prepare:ide-plugin-dependencies-module:*` projects substitute the frontend artifacts used by the host plugin: common, PSI, code insight, CFIR, and Analysis API dependencies.
 
-- PSI
-- parser definitions
-- analysis API
-- stubs / decompiled / light declarations
+The host plugin consumes those capabilities. It must not reintroduce local implementations of the parser, PSI, CFIR, type inference, Analysis API, stubs, decompilation, light declarations, or macro executor. IntelliJ extension declarations may wire upstream capabilities into the product, but do not change their ownership.
 
-The host project may declare IntelliJ extension wiring for these capabilities, but it must not keep a local copy of their implementation.
+## Build boundary
 
-## Forbidden direction
+The settings build requires `GITHUB_PACKAGES_USERNAME` and `GITHUB_PACKAGES_TOKEN` through Gradle properties or environment variables. It resolves the composite build first and also configures the local main-repository Maven output, Maven Local, JetBrains repositories, and GitHub Packages.
 
-Do not reintroduce local `analysis/`, `psi/`, `descriptors/`, `common/`, `util/`, `metadata/`, or `macro/` implementation modules into the host architecture.
+```powershell
+# Run from intellij-ide/
+.\gradlew.bat :product:idea-plugin:buildPlugin
+.\gradlew.bat :product:idea-plugin:runIde
+.\gradlew.bat test
+```
+
+`platformVersion=253` is the default IntelliJ Platform baseline. See [the project structure](../PROJECT_STRUCTURE.md) for all included modules and [the responsibility matrix](host-upstream-responsibility-matrix.md) for ownership rules.

@@ -1,6 +1,5 @@
 # 项目结构说明
 
-> 更新日期：2026-05-11
 > 真相源：`settings.gradle.kts`
 
 ## 项目定位
@@ -9,7 +8,7 @@
 
 仓库**不承载本地 PSI / Parser / Analysis 实现**——这些上游能力由主仓库（`../`，根 `cangjie` 工程）通过 `includeBuild` 与 dependency substitution 提供。
 
-详见 [`PROJECT_RESTRUCTURE.md`](PROJECT_RESTRUCTURE.md)（重构进度）与 [`docs/architecture-host-plugin.md`](docs/architecture-host-plugin.md)（架构原则）。
+详见 [`docs/architecture-host-plugin.md`](docs/architecture-host-plugin.md)（架构原则）和 [`docs/host-upstream-responsibility-matrix.md`](docs/host-upstream-responsibility-matrix.md)（职责边界）。
 
 ## 顶层布局
 
@@ -59,8 +58,7 @@ intellij-ide/
 ├── gradle-253.properties        # IDE 2025.3（默认）
 ├── CHANGELOG.md
 ├── CLAUDE.md / AGENTS.md        # AI 代理操作指南
-├── README.md / README_zh.md     # 用户介绍
-├── PROJECT_RESTRUCTURE.md       # 重构进度
+├── README.md / README.zh-CN.md  # 用户介绍
 └── PROJECT_STRUCTURE.md         # 本文件
 ```
 
@@ -125,7 +123,7 @@ includeBuild("../") {
 }
 ```
 
-把主仓库 `prepare:ide-plugin-dependencies-module:*` 模块源码直接接入构建。上游 6 个工件：
+把主仓库 `prepare:ide-plugin-dependencies-module:*` 模块源码直接接入构建。当前替换的工件按以下职责分组：
 
 - `cangjie-frontend-common-for-ide`
 - `cangjie-frontend-psi-for-ide`
@@ -133,12 +131,13 @@ includeBuild("../") {
 - `cangjie-frontend-analysis-api-for-ide`
 - `cangjie-frontend-analysis-api-cfir-for-ide`
 - `cangjie-frontend-analysis-api-standalone-for-ide`
+- `cangjie-frontend-code-insight-for-ide` 及 formatting、folding、highlighting、refactoring 工件
 
 修改主仓库源码后，Gradle 同步即可生效，**无需先发布工件**。
 
 ## 平台版本支持
 
-从最新版本向下支持 4 个版本（实际配置 5 份 properties 文件）：
+`platformVersion=253` 是默认基线。仓库还保留了 242、243、251、252 和 253 的 Gradle 属性文件，用于按配置选择平台基线：
 
 | 配置 | 平台 |
 |---|---|
@@ -147,9 +146,9 @@ includeBuild("../") {
 | `gradle-243.properties` | IDE 2024.3 |
 | `gradle-251.properties` | IDE 2025.1 |
 | `gradle-252.properties` | IDE 2025.2 |
-| `gradle-253.properties` | IDE 2025.3（默认基线） |
+| `gradle-253.properties` | 253 基线 |
 
-切换：`./gradlew build -PplatformVersion=242`
+切换示例：`./gradlew build -PplatformVersion=242`
 
 版本特定的兼容层应放在 `platform/<version>/`（当前仅 `platform/253/`），**不应**在业务模块内散落 if-version 分支。
 
@@ -200,4 +199,4 @@ modules:foundation
 
 ## 开发指南
 
-详见 [`README.md`](README.md) / [`README_zh.md`](README_zh.md)（用户视角）与 [`CLAUDE.md`](CLAUDE.md) / [`AGENTS.md`](AGENTS.md)（AI 代理视角）。
+详见 [`README.md`](README.md) / [`README.zh-CN.md`](README.zh-CN.md)（用户视角）与 [`CLAUDE.md`](CLAUDE.md) / [`AGENTS.md`](AGENTS.md)（AI 代理视角）。

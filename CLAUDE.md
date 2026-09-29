@@ -24,7 +24,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## 项目概述
 
 这是基于 IntelliJ Platform Gradle Plugin 2.x 的仓颉语言 **host plugin**（IDE 宿主插件）。
-仓库**不再承载本地 PSI / Parser / Analysis 实现**——这些能力由主仓库 `..`（即 `D:\code\intellij\cangjie` 根工程）的一方模块提供，本仓库通过 `includeBuild("../")` 与 dependency substitution 接入，只负责 IDE 集成壳、产品装配、扩展点接线。
+仓库**不再承载本地 PSI / Parser / Analysis 实现**——这些能力由相邻主仓库 `../` 的一方模块提供，本仓库通过 `includeBuild("../")` 与 dependency substitution 接入，只负责 IDE 集成壳、产品装配、扩展点接线。
 
 **关键技术栈**：
 

@@ -52,6 +52,7 @@ import org.cangnova.cangjie.test.ProjectDescriptorKind
 import org.cangnova.cangjie.utils.executeWriteCommand
 import org.cangnova.cangjie.utils.runReadActionInSmartMode
 import java.util.concurrent.Callable
+import kotlin.test.assertEquals
 import kotlin.test.assertSame
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -432,6 +433,9 @@ class CangJieCompiledFilesHighlightingTest : CangJieLightCodeInsightFixtureTestC
     @ProjectDescriptorKind(CANGJIE_WITH_STDLIB)
     fun testLargeStdlibCjoCanOpenInEditor() {
         val virtualFile = stdlibCjoVirtualFile("std.core.cjo")
+        val psiFile = requireNotNull(PsiManager.getInstance(project).findFile(virtualFile)) {
+            "PsiManager should restore `.cjo` PSI for ${virtualFile.path}"
+        }
 
         myFixture.openFileInEditor(virtualFile)
 
@@ -439,6 +443,18 @@ class CangJieCompiledFilesHighlightingTest : CangJieLightCodeInsightFixtureTestC
         val document = requireNotNull(FileDocumentManager.getInstance().getDocument(virtualFile)) {
             "Opening large `.cjo` file should create editor document for ${virtualFile.path}"
         }
+        val editorPsi = requireNotNull(PsiDocumentManager.getInstance(project).getPsiFile(document)) {
+            "Editor document for large `.cjo` should map back to PSI."
+        }
+        assertSame(psiFile, editorPsi)
+        val psiText = requireNotNull(psiFile.text)
+        val providerText = psiFile.viewProvider.contents.toString()
+        assertEquals(psiText, providerText, "Decompiled PSI text must match view-provider contents.")
+        assertEquals(psiText, document.text, "Decompiled PSI text must match the editor document.")
+        assertEquals(psiText.length, psiFile.textLength)
+        assertEquals(psiText.length, providerText.length)
+        assertEquals(psiText.length, document.textLength)
+        assertEquals(psiFile.textRange.endOffset, document.textLength)
         assertTrue(document.text.isNotBlank(), "Large `.cjo` document should expose non-empty text.")
         assertTrue(
             document.text.contains("String") || document.text.contains("std.core"),

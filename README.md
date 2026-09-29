@@ -1,10 +1,8 @@
 # Cangjie Language Plugin for IntelliJ Platform
 
-[中文文档](README_zh.md)
+[中文文档](README.zh-CN.md)
 
-A comprehensive language plugin for the Cangjie programming language on IntelliJ-based IDEs.
-
-Supports the latest 4 IDE versions .
+A Cangjie language host plugin for IntelliJ-based IDEs. It packages IntelliJ extension wiring, project and toolchain integration, run/debug support, and editor-facing integration while consuming the Cangjie frontend from the adjacent main repository.
 
 [Get it from JetBrains Marketplace](https://plugins.jetbrains.com/plugin/26907-cangjie)
 
@@ -30,24 +28,17 @@ To create a project, use the **CangJie** template.
 
 ---
 
-## Features
+## Integrated capabilities
 
-| Feature             | Status | Description                                                                   |
-|---------------------|--------|-------------------------------------------------------------------------------|
-| Syntax Parsing      | ✓      | Full syntax support including classes, functions, variable declarations, etc. |
-| Syntax Highlighting | ✓      | Basic lexical highlighting                                                    |
-| Code Completion     | ±      | Partially supported, continuously improving                                   |
-| Code Formatting     | ✓      | Supported                                                                     |
-| Debugging           | ✓      | DAP debugging and lldb debugging                                              |
-| Run Targets         | ±      | Partially supported                                                           |
-| LSP                 | ✓      | Implemented via LSP4IJ                                                        |
-| Project Management  | ✓      | CJPM project parsing and dependency management                                |
-| Workspace Support   | ✓      | Multi-module workspace projects                                               |
+| Area | Host-plugin responsibility |
+|---|---|
+| Language and editor integration | Registers IntelliJ integration and consumes upstream PSI, Analysis API, and code-insight dependencies |
+| Project and toolchain | Cangjie project model, CJPM integration, toolchain configuration, and workspace integration |
+| Run and debug | Command/program configurations, build-task integration, DAP and protocol debugger modules |
+| Language services | LSP client integration through LSP4IJ and IDE-facing macro integration |
+| Product | Plugin metadata, extension XML, sandbox execution, and distribution packaging |
 
-Legend:
-- ✓ Implemented
-- ± Partially supported
-- \- Planned
+The exact module ownership is documented in [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md) and the [host/upstream responsibility matrix](docs/host-upstream-responsibility-matrix.md).
 
 ---
 
@@ -64,6 +55,8 @@ For detailed project structure, see [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md)
 ## Development Guide
 
 ### Building the Project
+
+The settings build requires `GITHUB_PACKAGES_USERNAME` and `GITHUB_PACKAGES_TOKEN` as Gradle properties or environment variables. The project includes the adjacent main repository and substitutes its IDE-facing frontend modules from source.
 
 ```bash
 # Full build
@@ -88,7 +81,7 @@ For detailed project structure, see [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md)
 
 ### Multi-Version Support
 
-Defaults to IntelliJ Platform 253. To build against a different baseline:
+The default IntelliJ Platform baseline is 253. The repository also contains baseline property files for 242, 243, 251, 252, and 253. To select a baseline:
 
 ```bash
 ./gradlew build -PplatformVersion=242

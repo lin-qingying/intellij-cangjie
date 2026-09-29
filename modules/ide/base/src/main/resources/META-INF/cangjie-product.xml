@@ -27,8 +27,10 @@
         <projectService
             serviceInterface="org.cangnova.cangjie.NotPropertiesService"
             serviceImplementation="org.cangnova.cangjie.ide.intentions.NotPropertiesServiceImpl"/>
+        <!-- 仓颉文件类型图标：必须注册前端 psi 包下的服务接口，否则 CangJieFileType.getIcon()
+             落到恒返回 null 的兜底实现，项目视图中的 .cj 图标缺失。 -->
         <applicationService
-            serviceInterface="org.cangnova.cangjie.ide.CangJieIconProviderService"
-            serviceImplementation="org.cangnova.cangjie.ide.CangJieIconProviderService$CompilerCangJieFileIconProviderService"/>
+            serviceInterface="org.cangnova.cangjie.icon.CangJieIconProviderService"
+            serviceImplementation="org.cangnova.cangjie.ide.CangJieFileIconProviderService"/>
     </extensions>
 </idea-plugin>

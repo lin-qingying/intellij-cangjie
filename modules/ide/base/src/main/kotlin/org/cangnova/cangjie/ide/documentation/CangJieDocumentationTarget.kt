@@ -23,8 +23,8 @@
  */
 
 @file:OptIn(
-    org.cangnova.cangjie.analysis.api.CaNonPublicApi::class,
-    org.cangnova.cangjie.psi.CjNonPublicApi::class,
+    CaNonPublicApi::class,
+    CjNonPublicApi::class,
 )
 
 package org.cangnova.cangjie.ide.documentation
@@ -49,10 +49,7 @@ import org.cangnova.cangjie.analysis.api.components.findCDoc
 import org.cangnova.cangjie.analysis.api.components.render
 import org.cangnova.cangjie.analysis.api.symbols.CaClassLikeSymbol
 import org.cangnova.cangjie.analysis.api.symbols.CaDeclarationSymbol
-import org.cangnova.cangjie.analysis.api.symbols.CaNamedFunctionSymbol
 import org.cangnova.cangjie.analysis.api.symbols.CaSymbol
-import org.cangnova.cangjie.analysis.api.symbols.CaValueParameterSymbol
-import org.cangnova.cangjie.analysis.api.symbols.symbol
 import org.cangnova.cangjie.highlighter.CDocRenderer
 import org.cangnova.cangjie.highlighter.CDocRenderer.createHighlightingManager
 import org.cangnova.cangjie.highlighter.CDocRenderer.renderCDoc
@@ -64,20 +61,10 @@ import org.cangnova.cangjie.lexer.cdoc.CDocTemplate
 import org.cangnova.cangjie.lexer.cdoc.insert
 import org.cangnova.cangjie.lexer.cdoc.psi.api.CDocCommentDescriptor
 import org.cangnova.cangjie.lexer.cdoc.psi.impl.CDocSection
-import org.cangnova.cangjie.psi.CjCallExpression
-import org.cangnova.cangjie.psi.CjConstructor
-import org.cangnova.cangjie.psi.CjDeclaration
-import org.cangnova.cangjie.psi.CjElement
-import org.cangnova.cangjie.psi.CjExpression
-import org.cangnova.cangjie.psi.CjFile
-import org.cangnova.cangjie.psi.CjFunction
-import org.cangnova.cangjie.psi.CjNamedFunction
-import org.cangnova.cangjie.psi.CjNonPublicApi
-import org.cangnova.cangjie.psi.CjSecondaryConstructor
-import org.cangnova.cangjie.psi.CjSimpleNameExpression
-import org.cangnova.cangjie.psi.CjValueArgumentList
+import org.cangnova.cangjie.psi.*
 import org.cangnova.cangjie.references.mainReference
 import org.jetbrains.annotations.Nls
+import org.cangnova.cangjie.analysis.api.symbols.symbol
 
 /**
  * 对齐 CangJie K2 `DocumentationTarget` 的仓颉实现。
@@ -119,8 +106,18 @@ internal class CangJieDocumentationTarget(
     }
 }
 
-private fun computeLocalDocumentation(element: PsiElement, originalElement: PsiElement?, quickNavigation: Boolean): String? {
+private fun computeLocalDocumentation(
+    element: PsiElement,
+    originalElement: PsiElement?,
+    quickNavigation: Boolean
+): String? {
     when {
+        element is CjBindingPattern -> {
+            return buildString {
+                renderCangJieBindingPatternVariable(element, quickNavigation)
+            }
+        }
+
         element is CjDeclaration -> {
             return buildString {
                 renderCangJieDeclaration(element, quickNavigation)
@@ -149,8 +146,22 @@ private fun computeLocalDocumentation(element: PsiElement, originalElement: PsiE
 
 internal fun PsiElement?.isModifier(): Boolean =
     this != null &&
-        parent is org.cangnova.cangjie.psi.CjModifierList &&
-        CjTokens.MODIFIER_KEYWORDS_ARRAY.firstOrNull { it.value == text } != null
+            parent is CjModifierList &&
+            CjTokens.MODIFIER_KEYWORDS_ARRAY.firstOrNull { it.value == text } != null
+
+private fun @receiver:Nls StringBuilder.renderCangJieBindingPatternVariable(
+    declaration: CjBindingPattern,
+    onlyDefinition: Boolean,
+    symbolFinder: CaSession.(CaSymbol) -> CaSymbol? = { it },
+    preBuild: CDocTemplate.() -> Unit = {},
+) {
+    analyze(declaration) {
+        val symbol = symbolFinder(declaration.symbol)
+        if (symbol !is CaDeclarationSymbol) return
+
+        renderCangJieSymbol(symbol, declaration, onlyDefinition, true, preBuild)
+    }
+}
 
 private fun @receiver:Nls StringBuilder.renderCangJieDeclaration(
     declaration: CjDeclaration,
@@ -165,12 +176,14 @@ private fun @receiver:Nls StringBuilder.renderCangJieDeclaration(
         renderCangJieSymbol(symbol, declaration, onlyDefinition, true, preBuild)
     }
 }
+
 context(_: CaSession)
 private fun findCDoc(symbol: CaSymbol): CDocContent? {
     val declarationSymbol = symbol as? CaDeclarationSymbol ?: return null
     val descriptor = declarationSymbol.findCDoc() ?: return null
     return CDocContent(descriptor.primaryTag, descriptor.additionalSections)
 }
+
 context(_: CaSession)
 private fun renderCDoc(
     symbol: CaSymbol,
@@ -190,15 +203,15 @@ private fun renderCDoc(
 }
 
 context(_: CaSession)
-private fun getContainerInfo(cjDeclaration: CjDeclaration): HtmlChunk {
-    val containingSymbol = cjDeclaration.symbol.containingDeclaration
+private fun getContainerInfo(element: CjElement): HtmlChunk {
+    val containingSymbol =  element.symbol
     val fqName = (containingSymbol as? CaClassLikeSymbol)?.classId?.asFqNameString()
-        ?: (cjDeclaration.containingFile as? CjFile)?.packageFqName?.takeIf { !it.isRoot }?.asString()
+        ?: (element.containingFile as? CjFile)?.packageFqName?.takeIf { !it.isRoot }?.asString()
 
     val fqNameSection = fqName?.let {
         @Nls val link = StringBuilder()
         val highlighted = if (DocumentationSettings.isSemanticHighlightingOfLinksEnabled()) {
-            CDocRenderer.highlight(it, cjDeclaration.project) { asClassName }
+            CDocRenderer.highlight(it, element.project) { asClassName }
         } else {
             it
         }
@@ -215,7 +228,7 @@ private fun getContainerInfo(cjDeclaration: CjDeclaration): HtmlChunk {
         )
     } ?: HtmlChunk.empty()
 
-    val fileNameSection = cjDeclaration.navigationElement.containingFile
+    val fileNameSection = element.navigationElement.containingFile
         ?.name
 
         ?.let {
@@ -234,7 +247,7 @@ private fun getContainerInfo(cjDeclaration: CjDeclaration): HtmlChunk {
 context(_: CaSession)
 private fun @receiver:Nls StringBuilder.renderCangJieSymbol(
     symbol: CaDeclarationSymbol,
-    declaration: CjDeclaration,
+    declaration: CjElement,
     onlyDefinition: Boolean,
     passContainerInfo: Boolean = true,
     preBuild: CDocTemplate.() -> Unit = {},
@@ -242,7 +255,14 @@ private fun @receiver:Nls StringBuilder.renderCangJieSymbol(
 
     insert(CDocTemplate()) {
         definition {
-            append(symbol.render(CangJieIdeDeclarationRenderer(createHighlightingManager(declaration.project), symbol).renderer))
+            append(
+                symbol.render(
+                    CangJieIdeDeclarationRenderer(
+                        createHighlightingManager(declaration.project),
+                        symbol
+                    ).renderer
+                )
+            )
 
         }
 

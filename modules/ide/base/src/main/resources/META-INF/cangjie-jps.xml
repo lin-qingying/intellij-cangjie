@@ -39,6 +39,9 @@
         <projectService
                 serviceInterface="org.cangnova.cangjie.projectStructure.CangJieProjectStructureProviderService"
                 serviceImplementation="org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.CaIdeProjectStructureProviderService"/>
+        <applicationService
+                serviceInterface="org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.DefaultCangJieLanguageVersionProvider"
+                serviceImplementation="org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.DefaultCangJieLanguageVersionProviderWithLatestVersion"/>
     </extensions>
 
     <!-- 注册 JPS 模型序列化扩展 -->

@@ -29,7 +29,6 @@ internal val commonFields = CangJieFacetFields(
     ),
     hiddenFields = listOf(
         AUTO_ADVANCE_LANGUAGE_VERSION_FIELD,
-        AUTO_ADVANCE_API_VERSION_FIELD,
         DUMP_PERF_FIELD,
     ),
 )
@@ -38,5 +37,4 @@ private const val LANGUAGE_VERSION_FIELD = "languageVersion"
 private const val VERBOSE_FIELD = "verbose"
 private const val REPORT_PERF_FIELD = "reportPerf"
 private const val AUTO_ADVANCE_LANGUAGE_VERSION_FIELD = "autoAdvanceLanguageVersion"
-private const val AUTO_ADVANCE_API_VERSION_FIELD = "autoAdvanceApiVersion"
 private const val DUMP_PERF_FIELD = "dumpPerf"

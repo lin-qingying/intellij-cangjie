@@ -19,11 +19,13 @@ import com.intellij.util.containers.ConcurrentFactoryMap
 import com.intellij.workspaceModel.ide.impl.legacyBridge.library.LibraryBridge
 import com.intellij.workspaceModel.ide.impl.legacyBridge.module.findModuleEntity
 import com.intellij.workspaceModel.ide.legacyBridge.ModuleBridge
+import org.cangnova.cangjie.LanguageVersionSettings
 import org.cangnova.cangjie.analysis.api.projectStructure.CaLibraryModule
 import org.cangnova.cangjie.analysis.api.projectStructure.CaModule
 import org.cangnova.cangjie.analysis.api.projectStructure.CaNotUnderContentRootModule
 import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.CaNotUnderContentRootModuleFactory
+import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.LanguageVersionSettingsProvider
 import org.cangnova.cangjie.ide.base.facet.implementingModules
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.modules.library.CaIdeLibraryModule
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.modules.source.CaIdeSourceModuleBase
@@ -49,6 +51,21 @@ class CaIdeProjectStructureProvider(
 
     override val self: CangJieIdeProjectStructureProvider
         get() = this
+
+    /**
+     * IDE 项目级语言版本设置。
+     *
+     * 对位 Kotlin：全局设置由 [LanguageVersionSettingsProvider] 承载，
+     * 使源码模块与 not-under-content-root 模块获得 `ideMode` 等 IDE 分析开关。
+     */
+    override val globalLanguageVersionSettings: LanguageVersionSettings
+        get() = LanguageVersionSettingsProvider.getInstance(project).commonSettings
+
+    /**
+     * IDE 库模块语言版本设置，对位 Kotlin `librarySettings`。
+     */
+    override val libraryLanguageVersionSettings: LanguageVersionSettings
+        get() = LanguageVersionSettingsProvider.getInstance(project).librarySettings
 
     override fun getCaSourceModule(moduleId: ModuleId, kind: CaSourceModuleKind): CaSourceModule? {
         val moduleEntity = moduleId.resolve(project.workspaceModel.currentSnapshot) ?: return null
