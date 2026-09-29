@@ -140,8 +140,7 @@ object CangJiePostfixTemplateInfo {
 
 internal object NonPackageAndNonImportFilter : (CjExpression) -> Boolean {
     override fun invoke(expression: CjExpression): Boolean {
-        val parent = expression.parent
-        return parent !is CjPackageDirective && parent !is CjImportDirective && parent !is CjImportItem
+        return expression.parentsWithSelf.none { it is CjPackageDirective || it is CjImportDirective }
     }
 }
 

@@ -24,6 +24,7 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiManager
 import com.intellij.psi.StubBuilder
+import com.intellij.psi.stubs.StubElement
 import com.intellij.testFramework.LightVirtualFile
 import com.intellij.util.io.StringRef
 import org.cangnova.cangjie.analysis.decompiled.psi.CangJieDecompiledFileViewProvider
@@ -32,10 +33,12 @@ import org.cangnova.cangjie.lang.declarations.CangJieBuiltInFileType
 import org.cangnova.cangjie.name.FqName
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjImportList
-import org.cangnova.cangjie.psi.stubs.CangJieImportDirectiveStub
+import org.cangnova.cangjie.psi.CjDotQualifiedExpression
+import org.cangnova.cangjie.psi.stubs.ImportPathStubData
 import org.cangnova.cangjie.psi.stubs.elements.CjStubElementTypes
 import org.cangnova.cangjie.psi.stubs.impl.CangJieFileStubImpl
 import org.cangnova.cangjie.psi.stubs.impl.CangJieImportDirectiveStubImpl
+import org.cangnova.cangjie.psi.stubs.impl.CangJieImportItemStubImpl
 import org.cangnova.cangjie.psi.stubs.impl.CangJieNameReferenceExpressionStubImpl
 import org.cangnova.cangjie.psi.stubs.impl.CangJiePlaceHolderStubImpl
 import org.cangnova.cangjie.psi.stubs.impl.deepCopy
@@ -108,15 +111,20 @@ class CangJieFoldingBuilderTest : CangJieLightPlatformCodeInsightFixtureTestCase
 
     fun testBuildsDecompiledImportDescriptorsInsideDocumentRange() {
         val fileStub = CangJieFileStubImpl.forFile(FqName("sample"))
+        val packageStub = org.cangnova.cangjie.psi.stubs.impl.CangJiePackageDirectiveStubImpl(fileStub, isMacroPackage = false)
+        CangJieNameReferenceExpressionStubImpl(packageStub, StringRef.fromString("sample"))
         val importListStub = CangJiePlaceHolderStubImpl<CjImportList>(fileStub, CjStubElementTypes.IMPORT_LIST)
         createImportDirectiveStub(importListStub, "dep.alpha")
         createImportDirectiveStub(importListStub, "dep.beta")
 
         val virtualFile = LightVirtualFile("imports.cjo", CangJieBuiltInFileType, "")
-        val provider = CangJieDecompiledFileViewProvider(PsiManager.getInstance(project), virtualFile, false) { null }
-        val file = TestDecompiledImportFile(provider, fileStub)
+        val provider = CangJieDecompiledFileViewProvider(PsiManager.getInstance(project), virtualFile, false) { viewProvider ->
+            TestDecompiledImportFile(viewProvider, fileStub)
+        }
+        val file = provider.getPsi(org.cangnova.cangjie.lang.CangJieLanguage) as TestDecompiledImportFile
         val document = DocumentImpl(file.text)
         val importList = assertNotNull(file.importList, "Decompiled PSI should expose import list from compiled stub.")
+        assertEquals(2, importList.imports.size)
 
         assertTrue(
             importList.textRange.endOffset <= document.textLength,
@@ -153,17 +161,31 @@ class CangJieFoldingBuilderTest : CangJieLightPlatformCodeInsightFixtureTestCase
         val importDirectiveStub = CangJieImportDirectiveStubImpl(
             parent,
             FqName("sample"),
-            listOf(
-                CangJieImportDirectiveStub.ImportItemInfo(
-                    importedFqName = importedFqName,
-                    isAllUnder = false,
-                    aliasName = null,
-                ),
-            ),
+            isValidSyntax = true,
         )
-        importedFqName.pathSegments().forEach { segment ->
-            CangJieNameReferenceExpressionStubImpl(importDirectiveStub, StringRef.fromString(segment.asString()))
+        val itemStub = CangJieImportItemStubImpl(
+            importDirectiveStub,
+            ImportPathStubData(
+                organizationName = null,
+                localFqName = importedFqName,
+                hasOrganizationReference = false,
+                hasOrganizationQualifier = false,
+                hasPathReference = true,
+                isValidSyntax = true,
+            ),
+            isAllUnder = false,
+            aliasName = null,
+        )
+        fun createPath(parentStub: StubElement<*>, segments: List<org.cangnova.cangjie.name.Name>) {
+            if (segments.size == 1) {
+                CangJieNameReferenceExpressionStubImpl(parentStub, StringRef.fromString(segments.single().asString()))
+            } else {
+                val qualified = CangJiePlaceHolderStubImpl<CjDotQualifiedExpression>(parentStub, CjStubElementTypes.DOT_QUALIFIED_EXPRESSION)
+                createPath(qualified, segments.dropLast(1))
+                CangJieNameReferenceExpressionStubImpl(qualified, StringRef.fromString(segments.last().asString()))
+            }
         }
+        createPath(itemStub, importedFqName.pathSegments())
     }
 
     /**
@@ -208,6 +230,8 @@ class CangJieFoldingBuilderTest : CangJieLightPlatformCodeInsightFixtureTestCase
     private class TestStubBuilder(
         private val fileStub: CangJieFileStubImpl,
     ) : StubBuilder {
+        override fun skipChildProcessingWhenBuildingStubs(parent: com.intellij.lang.ASTNode, node: com.intellij.lang.ASTNode): Boolean = false
+
         override fun buildStubTree(file: PsiFile): CangJieFileStubImpl {
             val cloned = fileStub.deepCopy()
             cloned.psi = file as CjFile

@@ -42,6 +42,9 @@
 
 
     <extensions defaultExtensionNs="com.intellij">
+        <projectService
+                serviceInterface="org.cangnova.cangjie.psi.CangJiePsiFacade"
+                serviceImplementation="org.cangnova.cangjie.analysis.api.impl.base.packages.CangJiePsiFacadeImpl"/>
 <!--        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieUnusedDeclarationHighlightingVisitor"/>-->
 
         <registryKey
