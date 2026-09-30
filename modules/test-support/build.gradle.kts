@@ -31,6 +31,9 @@ dependencies {
     testImplementation(project(":modules:domain:project-model"))
     testImplementation(project(":modules:domain:toolchain"))
     testImplementation(libs.cangjieAnalysisApiForIde)
+    // `.cjo` 反编译链（BuiltinsVirtualFileProvider / CjDecompiledFile）随 analysis-api-cfir 分发，
+    // testFixtures 已有该依赖，但 test 源集要独立声明，否则反编译相关测试编译不过。
+    testImplementation(libs.cangjieAnalysisApiCfirForIde)
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
 }

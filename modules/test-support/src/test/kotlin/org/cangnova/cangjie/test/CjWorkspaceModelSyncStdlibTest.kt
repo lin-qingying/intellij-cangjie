@@ -1,3 +1,5 @@
+@file:OptIn(org.cangnova.cangjie.analysis.api.CaPlatformInterface::class)
+
 package org.cangnova.cangjie.test
 
 import com.intellij.openapi.components.service
@@ -21,7 +23,15 @@ import com.intellij.platform.workspace.jps.entities.ModuleSourceDependency
 import com.intellij.platform.workspace.jps.entities.SourceRootEntity
 import com.intellij.testFramework.registerServiceInstance
 import kotlinx.coroutines.Dispatchers
+import com.intellij.psi.PsiManager
+import org.cangnova.cangjie.analysis.api.platform.analysisMessageBus
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinGlobalModuleStateModificationEvent
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModificationEvent
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModificationEventListener
+import org.cangnova.cangjie.analysis.decompiled.psi.BuiltinsVirtualFileProvider
+import org.cangnova.cangjie.analysis.decompiled.psi.file.CjDecompiledFile
 import kotlinx.coroutines.runBlocking
+import org.cangnova.cangjie.psi.stubs.CangJieCompiledFileErrors
 import org.cangnova.cangjie.projectStructure.CaSourceModuleKind
 import org.cangnova.cangjie.projectStructure.CangJieProjectStructureProviderService
 import org.cangnova.cangjie.projectStructure.toCaSourceModule
@@ -47,6 +57,9 @@ import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfigListener
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import java.nio.file.Files
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class CjWorkspaceModelSyncStdlibTest : AbstractCangJieMultiModuleTest() {
@@ -312,6 +325,77 @@ class CjWorkspaceModelSyncStdlibTest : AbstractCangJieMultiModuleTest() {
             ),
             events,
         )
+    }
+
+    fun testStdlibRootChangesPublishGlobalModuleStateEventOnlyWhenRootsChange() {
+        project.registerServiceInstance(CjDependencyService::class.java, TestDependencyService(project))
+
+        val cjProject = createWorkspaceProject()
+        val workspaceSync = project.service<CjWorkspaceModelSync>()
+        val events = mutableListOf<KotlinModificationEvent>()
+        project.analysisMessageBus.connect(testRootDisposable).subscribe(
+            KotlinModificationEvent.TOPIC,
+            KotlinModificationEventListener { event -> events += event },
+        )
+
+        runBlocking(Dispatchers.Default) {
+            workspaceSync.syncProject(cjProject)
+        }
+        // 首次同步：stdlib 库从无到有，根集合变化，必须发布一次全局模块状态事件，
+        // 否则先于同步建好的 builtins session 会把空搜索根烤死。
+        assertEquals(1, events.count { it is KotlinGlobalModuleStateModificationEvent })
+        val firstRoots = currentStdlibRoots()
+
+        events.clear()
+        runBlocking(Dispatchers.Default) {
+            workspaceSync.syncProject(cjProject)
+        }
+        // 根集合未变：不发布，避免每次项目打开都丢掉全部 session。
+        assertTrue(
+            events.none { it is KotlinGlobalModuleStateModificationEvent },
+            "global module state event must not be published when stdlib roots are unchanged; events=$events",
+        )
+        assertEquals(firstRoots, currentStdlibRoots())
+
+        val switchedSdk = registerToolchain("event-sdk-roots", "std.cjo", "std/std.core.cjo", "std/std.objectpool.cjo")
+        CjProjectSdkConfig.getInstance(project).setProjectSdkId(switchedSdk.id)
+        events.clear()
+        runBlocking(Dispatchers.Default) {
+            workspaceSync.syncProject(cjProject)
+        }
+        assertEquals(1, events.count { it is KotlinGlobalModuleStateModificationEvent })
+        assertNotEquals(firstRoots, currentStdlibRoots())
+    }
+
+    fun testOpeningBuiltinsCjoAfterProjectOpenDoesNotThrow() {
+        project.registerServiceInstance(CjDependencyService::class.java, TestDependencyService(project))
+
+        val cjProject = createWorkspaceProject()
+        runBlocking(Dispatchers.Default) {
+            project.service<CjWorkspaceModelSync>().syncProject(cjProject)
+        }
+
+        val cjoFile = BuiltinsVirtualFileProvider.getInstance().getBuiltinVirtualFiles(project)
+            .firstOrNull { file -> file.name == "std.objectpool.cjo" }
+        assertNotNull(cjoFile, "builtins provider must expose `std.objectpool.cjo` after sync")
+
+        // 复现启动恢复 `.cjo` 标签页的入口：平台通过 PsiManager 走 view provider 工厂，
+        // 历史上这里会抛 `IllegalStateException: decompiler is not registered`。
+        val psiFile = requireNotNull(PsiManager.getInstance(project).findFile(requireNotNull(cjoFile))) {
+            "restored `.cjo` tab must produce a PSI file"
+        }
+        assertTrue(psiFile is CjDecompiledFile, "restored `.cjo` must be a decompiled file, got ${psiFile::class.java.name}")
+
+        // `PsiFile.getText()` 在当前平台签名上可空；空文本由下面的包声明断言兜住。
+        val text = psiFile.text.orEmpty()
+        assertFalse(
+            text.startsWith(CangJieCompiledFileErrors.DECOMPILE_FAILURE_PREFIX),
+            "builtins `.cjo` must decompile instead of falling back to the failure placeholder",
+        )
+        assertTrue(text.contains("package std.objectpool"), "decompiled text must carry the real package directive")
+
+        // 第二次读取模拟已打开标签页的折叠恢复：内容来自缓存，不应再次失败。
+        assertEquals(text, psiFile.text.orEmpty())
     }
 
     private fun createWorkspaceProject(): TestCjProject {
