@@ -37,3 +37,23 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
 }
+
+// 测试宿主描述符只打进一个独立 jar，且只进本模块测试的 classpath：
+// 插件沙箱的 lib 目录里带 `META-INF/plugin.xml` 的 jar 会被平台当作插件加载，
+// 而 main 源集的资源会随 testFixtures 依赖进入消费者（product / ide.base / ide.project）的测试，
+// 在那里重复注册生产服务会报 `CjSdkRegistry is already registered`。
+val hostPluginDescriptorJar = tasks.register<Jar>("hostPluginDescriptorJar") {
+    archiveBaseName.set("cangjie-test-host-descriptor")
+    destinationDirectory.set(layout.buildDirectory.dir("libs"))
+    from(layout.projectDirectory.dir("src/test/hostPlugin"))
+}
+dependencies {
+    testRuntimeOnly(files(hostPluginDescriptorJar))
+    // 被聚合的 `ide/base` 描述符引用了 code-insight 实现类，`ide/base` 对这些模块是 compileOnly，
+    // 不显式声明就 `NoClassDefFoundError: CangJieCodeStyleSettings`。
+    testRuntimeOnly(libs.cangjieCodeInsightForIde)
+    testRuntimeOnly(libs.cangjieCodeInsightFormattingForIde)
+    testRuntimeOnly(libs.cangjieCodeInsightFoldingForIde)
+    testRuntimeOnly(libs.cangjieCodeInsightHighlightingForIde)
+    testRuntimeOnly(libs.cangjieCodeInsightRefactoringForIde)
+}

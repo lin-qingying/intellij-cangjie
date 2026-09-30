@@ -1,0 +1,2 @@
+<!-- 宿主身份描述符；生产描述符的聚合放在 `META-INF/plugin.xml`，见那里的说明。 -->
+<idea-plugin package="org.cangnova.cangjie"/>

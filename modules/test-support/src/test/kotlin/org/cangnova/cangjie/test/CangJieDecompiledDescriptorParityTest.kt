@@ -94,8 +94,8 @@ class CangJieDecompiledDescriptorParityTest {
     // ------------------------------------------------------------------ 类路径
 
     /**
-     * IDE 侧描述符集合：测试宿主插件 `org.cangnova.cangjie.testSupport.xml` 声明的模块描述符，
-     * 加上这些模块描述符的 `xi:include` 闭包。
+     * IDE 侧描述符集合：测试宿主插件描述符 `META-INF/plugin.xml` 引用的生产描述符
+     * （`xi:include` 的 href；`<module name="..."/>` 形态作为兼容回退），加上它们各自的 `xi:include` 闭包。
      *
      * 不能把类路径上所有 META-INF 目录下的 .xml 描述符都算作 IDE 侧：主仓分析层自己的描述符
      * （analysis-api 目录下的那些）与第三方 jar 的 maven 元数据也在类路径上，它们之间的互引与 IDE 无关。
@@ -105,12 +105,18 @@ class CangJieDecompiledDescriptorParityTest {
             parseDocument(TEST_HOST_DESCRIPTOR),
             "`$TEST_HOST_DESCRIPTOR` must be on the test classpath",
         )
+        val included = includesOf(TEST_HOST_DESCRIPTOR)
+            .map { include -> resolveHref(include.getAttribute("href")) }
+            .filter { it.isNotEmpty() }
         val moduleNames = host.getElementsByTagName("module").asElements()
             .map { it.getAttribute("name").trim() }
             .filter { it.isNotEmpty() }
-        assertTrue(moduleNames.isNotEmpty(), "test-support plugin must declare content modules")
-
-        return includeClosure(moduleNames.map { "$it.xml" })
+        assertTrue(
+            included.isNotEmpty() || moduleNames.isNotEmpty(),
+            "test-support plugin must reference production descriptors (xi:include hrefs or content modules)",
+        )
+        val roots = included.ifEmpty { moduleNames.map { "$it.xml" } }
+        return includeClosure(roots)
     }
 
     // ------------------------------------------------------------------ 解析
@@ -216,8 +222,8 @@ class CangJieDecompiledDescriptorParityTest {
         /** IDE `.cjo` 描述符在类路径上的位置。 */
         const val IDE_DESCRIPTOR = "META-INF/cangjie-decompiled.xml"
 
-        /** 测试宿主插件的模块依赖描述符；IDE 侧描述符集合从这里出发。 */
-        const val TEST_HOST_DESCRIPTOR = "org.cangnova.cangjie.testSupport.xml"
+        /** 测试宿主插件描述符；IDE 侧描述符集合从这里引用的生产描述符出发。 */
+        const val TEST_HOST_DESCRIPTOR = "META-INF/plugin.xml"
 
         /** 只允许 IDE 侧多出的注册项。 */
         val IDE_ONLY_TAGS = setOf("stubElementTypeHolder")

@@ -2,6 +2,7 @@
 
 package org.cangnova.cangjie.test
 
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.roots.libraries.LibraryTablesRegistrar
 import com.intellij.openapi.project.Project
@@ -378,16 +379,27 @@ class CjWorkspaceModelSyncStdlibTest : AbstractCangJieMultiModuleTest() {
         val cjoFile = BuiltinsVirtualFileProvider.getInstance().getBuiltinVirtualFiles(project)
             .firstOrNull { file -> file.name == "std.objectpool.cjo" }
         assertNotNull(cjoFile, "builtins provider must expose `std.objectpool.cjo` after sync")
+        // 枚举缓存按“根 + 修改计数”缓存，跨用例时上一个用例已删除的 SDK 目录若漏进结果，
+        // 这里会看到无效文件；把 SDK 路径带进消息便于定位。
+        val sdkHome = requireNotNull(project.cjSdk).homePath
+        assertTrue(requireNotNull(cjoFile).isValid, "enumerated builtins `.cjo` must exist on disk, sdk=$sdkHome, path=${cjoFile.path}")
 
         // 复现启动恢复 `.cjo` 标签页的入口：平台通过 PsiManager 走 view provider 工厂，
         // 历史上这里会抛 `IllegalStateException: decompiler is not registered`。
-        val psiFile = requireNotNull(PsiManager.getInstance(project).findFile(requireNotNull(cjoFile))) {
-            "restored `.cjo` tab must produce a PSI file"
+        //
+        // 整段必须包在读动作里：`PsiManager.findFile` / `PsiFile.getText` 都要求读访问，
+        // 反编译 stub 构建期间还会经 `CaIdeProjectStructureState` 回到 `PsiManager.findDirectory`。
+        val (text, rereadText) = ReadAction.compute<Pair<String, String>, RuntimeException> {
+            val psiFile = requireNotNull(PsiManager.getInstance(project).findFile(requireNotNull(cjoFile))) {
+                "restored `.cjo` tab must produce a PSI file"
+            }
+            assertTrue(
+                psiFile is CjDecompiledFile,
+                "restored `.cjo` must be a decompiled file, got ${psiFile::class.java.name}",
+            )
+            // `PsiFile.getText()` 在当前平台签名上可空；空文本由下面的包声明断言兜住。
+            psiFile.text.orEmpty() to psiFile.text.orEmpty()
         }
-        assertTrue(psiFile is CjDecompiledFile, "restored `.cjo` must be a decompiled file, got ${psiFile::class.java.name}")
-
-        // `PsiFile.getText()` 在当前平台签名上可空；空文本由下面的包声明断言兜住。
-        val text = psiFile.text.orEmpty()
         assertFalse(
             text.startsWith(CangJieCompiledFileErrors.DECOMPILE_FAILURE_PREFIX),
             "builtins `.cjo` must decompile instead of falling back to the failure placeholder",
@@ -395,7 +407,7 @@ class CjWorkspaceModelSyncStdlibTest : AbstractCangJieMultiModuleTest() {
         assertTrue(text.contains("package std.objectpool"), "decompiled text must carry the real package directive")
 
         // 第二次读取模拟已打开标签页的折叠恢复：内容来自缓存，不应再次失败。
-        assertEquals(text, psiFile.text.orEmpty())
+        assertEquals(text, rereadText)
     }
 
     private fun createWorkspaceProject(): TestCjProject {
