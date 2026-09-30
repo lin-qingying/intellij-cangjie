@@ -2,6 +2,7 @@ package org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.provi
 
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiFileSystemItem
+import org.cangnova.cangjie.analysis.decompiled.psi.BuiltinsVirtualFileProvider
 
 /**
  * 对位 Kotlin `CandidateCollector`。
@@ -23,12 +24,23 @@ internal object CaIdeCandidateCollector {
         }
     }
 
+    /**
+     * builtins 候选按根路径包含判断，不走 `contentScope`。
+     *
+     * `CaIdeBuiltinsModule.contentScope` 每次访问都会重新遍历整个 SDK 目录
+     * （`BuiltinsVirtualFileProvider.createBuiltinsScope`），而本方法在 PSI 侧收集候选时对每个文件调用；
+     * 更糟的是 `.cjo` stub 构建期间对 builtins 范围的查询会同线程重入 builtins session 创建。
+     */
     private fun collectBuiltinsCandidates(
         virtualFile: VirtualFile,
         state: CaIdeProjectStructureState,
     ): Collection<CaModuleCandidate> {
-        return state.getBuiltinsModules()
-            .filter { builtinsModule -> virtualFile in builtinsModule.contentScope }
+        val builtinsModules = state.getBuiltinsModules()
+        if (builtinsModules.isEmpty()) return emptyList()
+
+        val provider = BuiltinsVirtualFileProvider.getInstance()
+        return builtinsModules
+            .filter { builtinsModule -> provider.isInBuiltinRoot(virtualFile, builtinsModule.project) }
             .map(CaModuleCandidate::FixedModule)
     }
 

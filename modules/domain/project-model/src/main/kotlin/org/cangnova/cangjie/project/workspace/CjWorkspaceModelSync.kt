@@ -22,8 +22,11 @@
  *
  */
 
+@file:OptIn(org.cangnova.cangjie.analysis.api.CaPlatformInterface::class)
+
 package org.cangnova.cangjie.project.workspace
 
+import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.logger
@@ -41,6 +44,7 @@ import com.intellij.platform.workspace.storage.SymbolicEntityId
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 import com.intellij.psi.PsiFile
 import com.intellij.workspaceModel.ide.legacyBridge.LegacyBridgeJpsEntitySourceFactory
+import org.cangnova.cangjie.analysis.api.platform.modification.publishGlobalModuleStateModificationEvent
 import org.cangnova.cangjie.config.CangJieSourceRootTypes
 import org.cangnova.cangjie.name.Name
 import org.cangnova.cangjie.project.model.*
@@ -50,6 +54,7 @@ import org.cangnova.cangjie.project.workspace.compat.ExcludeUrlCompat
 import org.cangnova.cangjie.project.workspace.compat.SourceRootCompat
 import org.cangnova.cangjie.project.workspace.compat.createExcludeUrl
 import org.cangnova.cangjie.project.workspace.compat.createSourceRoot
+import org.cangnova.cangjie.utils.invokeAndWaitIfNeeded
 import org.cangnova.cangjie.psi.NotNullableUserDataProperty
 import java.io.File
 
@@ -153,6 +158,10 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         val storageSnapshot = workspaceModel.currentSnapshot
         val storage = MutableEntityStorage.from(storageSnapshot)
 
+        // builtins/library 搜索根的唯一真相是 stdlib project library 的根列表；
+        // 同步前先记下旧根，同步后只在根真的变化时才发布全局模块状态事件。
+        val previousStdlibRoots = stdlibLibraryRootsOf(storage)
+
         // 检测项目类型是否发生变化（单模块 ↔ 工作空间）
         val needsFullRebuild = detectProjectTypeChange(storage, project)
 
@@ -162,7 +171,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
             cleanupAllProjectModules(storage, project)
         }
 
-        syncProjectStdlibLibrary(storage, project)
+        val newStdlibRoots = syncProjectStdlibLibrary(storage, project)
 
         // 增量更新：只删除/更新/添加变化的模块
         if (project.isWorkspace) {
@@ -266,6 +275,12 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
             it.applyChangesFrom(storage)
         }
         CangJieProjectStructureProviderService.getInstance(intellijProject).incOutOfBlockModificationCount()
+
+        // builtins session 会把搜索根烤死在创建期，SDK 切换 / 依赖变化后必须靠这个事件丢弃重建；
+        // 事件只能在 workspace model 更新落盘之后、写动作内发布，否则监听方读到的仍是旧结构。
+        if (newStdlibRoots != previousStdlibRoots) {
+            publishBuiltinsRootsChanged()
+        }
 
         // 同步完成后，将 IntelliJ Module 关联到 CjModule
         associateIntelliJModules(project)
@@ -394,12 +409,39 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
     }
 
     /**
+     * 读取 storage 中当前 stdlib project library 的根集合。
+     *
+     * 用集合而非列表比较：`LibraryRoot` 按 URL 与根类型判等，同一组根无论同步顺序如何都相等。
+     */
+    private fun stdlibLibraryRootsOf(storage: MutableEntityStorage): Set<LibraryRoot> = storage
+        .entities(LibraryEntity::class.java)
+        .filter { library ->
+            library.tableId == LibraryTableId.ProjectLibraryTableId && isStdlibLibraryName(library.name)
+        }
+        .flatMapTo(mutableSetOf()) { library -> library.roots }
+
+    /**
+     * 在写动作内发布全局模块状态事件，让分析层丢弃并重建全部 builtins/library session。
+     *
+     * `workspaceModel.update {}` 是挂起事务，不能被写动作包住；事件必须在它返回之后单独发布。
+     * 同步可能来自 EDT（设置页）或后台线程，这里统一收敛到写动作。
+     */
+    private fun publishBuiltinsRootsChanged() {
+        LOG.info("Stdlib library roots changed, publishing global module state modification event")
+        invokeAndWaitIfNeeded {
+            runWriteAction {
+                intellijProject.publishGlobalModuleStateModificationEvent()
+            }
+        }
+    }
+
+    /**
      * stdlib 的来源真相是 project SDK 的 stdlib 目录。
      *
      * 因此项目结构同步必须先把该目录注册为稳定的项目级共享库，
      * 后续各模块只允许引用这份库实体，不能在模块依赖构建时临时创建第二份。
      */
-    private fun syncProjectStdlibLibrary(builder: MutableEntityStorage, project: CjProject) {
+    private fun syncProjectStdlibLibrary(builder: MutableEntityStorage, project: CjProject): Set<LibraryRoot> {
         val sdk = intellijProject.cjSdk
         val stdlibDirectory = sdk?.stdlibPath?.toFile()
         val expectedLibraryName = sdk?.let(::stdlibLibraryName)
@@ -420,21 +462,24 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
 
         if (sdk == null) {
             LOG.info("Project SDK is not configured, skipping stdlib library registration")
-            return
+            return emptySet()
         }
 
         if (stdlibDirectory == null || !stdlibDirectory.exists() || !stdlibDirectory.isDirectory) {
             LOG.warn("Stdlib directory does not exist for SDK `${sdk.name}`: ${sdk.stdlibPath}")
+            val removedRoots = projectStdlibLibraries
+                .filterNot { it in staleStdlibLibraries }
+                .flatMapTo(mutableSetOf()) { it.roots }
             projectStdlibLibraries
                 .filterNot { it in staleStdlibLibraries }
                 .forEach { library ->
                     LOG.info("Removing unavailable stdlib library entity: ${library.name}")
                     builder.removeEntity(library)
                 }
-            return
+            return removedRoots
         }
 
-        val libraryName = expectedLibraryName ?: return
+        val libraryName = expectedLibraryName ?: return emptySet()
         val libraryTableId = LibraryTableId.ProjectLibraryTableId
         val urlManager = WorkspaceModel.getInstance(intellijProject).getVirtualFileUrlManager()
         val entitySource = createCangJieProjectLibraryEntitySource()
@@ -447,22 +492,26 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
             LOG.warn(
                 "Stdlib directory `${stdlibDirectory.absolutePath}` for SDK `${sdk.name}` does not provide any classes roots"
             )
+            val removedRoots = projectStdlibLibraries
+                .filterNot { it in staleStdlibLibraries }
+                .flatMapTo(mutableSetOf()) { it.roots }
             projectStdlibLibraries
                 .filterNot { it in staleStdlibLibraries }
                 .forEach { library ->
                     LOG.info("Removing unusable stdlib library entity: ${library.name}")
                     builder.removeEntity(library)
                 }
-            return
+            return removedRoots
         }
 
         val expectedRoots = classesRoots + sourcesRoots
+        val expectedRootSet = expectedRoots.toSet()
         val existingLibrary = builder.entities(LibraryEntity::class.java)
             .firstOrNull { it.name == libraryName && it.tableId == libraryTableId }
 
         if (existingLibrary != null) {
-            if (existingLibrary.roots.toSet() == expectedRoots.toSet()) {
-                return
+            if (existingLibrary.roots.toSet() == expectedRootSet) {
+                return existingLibrary.roots.toSet()
             }
 
             LOG.info("Refreshing stdlib library entity `${existingLibrary.name}` for SDK `${sdk.name}`")
@@ -479,6 +528,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         )
 
         LOG.info("Registered stdlib project library `$libraryName` from SDK `${sdk.name}`")
+        return expectedRootSet
     }
 
     private fun stdlibLibraryName(sdk: org.cangnova.cangjie.toolchain.api.CjSdk): String {
