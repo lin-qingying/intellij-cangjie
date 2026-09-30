@@ -97,8 +97,8 @@ class CaIdePackageProviderFactory(
     }
 
     /**
-     * compiled/builtins 侧必须直接从 binary header 读取包名，
-     * 不能先恢复 decompiled `CjFile` 再取 `packageFqName`。
+     * compiled/builtins 侧包名取自 binary index 已解析的 header，
+     * 不能先恢复 decompiled `CjFile` 再取 `packageFqName`，也不逐文件重读 `.cjo` 字节。
      */
     private fun collectCompiledPackageNames(
         scope: GlobalSearchScope,
@@ -107,19 +107,11 @@ class CaIdePackageProviderFactory(
         projectStructureProvider.allModules.forEach { module ->
             when (module) {
                 is CaLibraryModule -> {
-                    decompiledBinaryIndex.getBinaryFiles(module)
-                        .asSequence()
-                        .filter(scope::contains)
-                        .mapNotNull(decompiledBinaryIndex::readPackageFqName)
-                        .forEach(destination::add)
+                    destination += decompiledBinaryIndex.getLibraryPackages(module, scope).keys
                 }
 
                 is CaBuiltinsModule -> {
-                    decompiledBinaryIndex.getBinaryFiles(module)
-                        .asSequence()
-                        .filter(scope::contains)
-                        .mapNotNull(decompiledBinaryIndex::readPackageFqName)
-                        .forEach(destination::add)
+                    destination += decompiledBinaryIndex.getBuiltinsPackages(module, scope).keys
                 }
             }
         }
