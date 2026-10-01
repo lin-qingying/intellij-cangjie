@@ -58,6 +58,7 @@ import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfigListener
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import java.nio.file.Files
 import kotlin.test.assertEquals
+import kotlin.test.assertEquals as assertEqualsKt
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -366,6 +367,43 @@ class CjWorkspaceModelSyncStdlibTest : AbstractCangJieMultiModuleTest() {
         }
         assertEquals(1, events.count { it is KotlinGlobalModuleStateModificationEvent })
         assertNotEquals(firstRoots, currentStdlibRoots())
+    }
+
+    fun testRestoredCjoTabDocumentTextIsAvailableForFoldingRecovery() {
+        project.registerServiceInstance(CjDependencyService::class.java, TestDependencyService(project))
+
+        val cjProject = createWorkspaceProject()
+        runBlocking(Dispatchers.Default) {
+            project.service<CjWorkspaceModelSync>().syncProject(cjProject)
+        }
+
+        val cjoFile = BuiltinsVirtualFileProvider.getInstance().getBuiltinVirtualFiles(project)
+            .firstOrNull { file -> file.name == "std.core.cjo" }
+        assertNotNull(cjoFile, "builtins provider must expose `std.core.cjo` after sync")
+
+        // `CodeFoldingNecromancer` 恢复折叠状态时读的是 document 文本（`FileDocumentManager.getDocument`），
+        // 与 `openFilesOnStartup` 走的 `PsiManager.findFile` 是两条入口；两条都必须拿到真实反编译文本，
+        // 不能是工厂降级出来的空文本或 `CangJieCompiledFileErrors` 的占位。
+        val (documentText, psiText) = ReadAction.compute<Pair<String, String>, RuntimeException> {
+            // `PsiFile` 在当前平台的类型注解里带 `@Nullable`，即便收窄成非空也传不进 `getDocument` 的
+            // `@NotNull VirtualFile` 形参，直接传它自己声明为非空的 `virtualFile`。
+            val psiFile = PsiManager.getInstance(project).findFile(requireNotNull(cjoFile))
+                ?: error("restored `.cjo` tab must produce a PSI file")
+            val document = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+                .getDocument(psiFile.virtualFile)
+            requireNotNull(document) { "restored `.cjo` tab must produce a document for folding recovery" }
+            document.text to psiFile.text.orEmpty()
+        }
+        for ((label, text) in listOf("document" to documentText, "psi" to psiText)) {
+            assertFalse(
+                text.startsWith(CangJieCompiledFileErrors.DECOMPILE_FAILURE_PREFIX),
+                "$label text must not be the decompile failure placeholder",
+            )
+            assertTrue(text.contains("package std.core"), "$label text must carry the real package directive")
+        }
+        // 基类继承 JUnit3 `TestCase`，`assertEquals(msg, expected, actual)` 三参重载会抢在 `kotlin.test` 之前，
+        // 显式限定为 `kotlin.test.assertEquals`（expected, actual, message）。
+        assertEqualsKt(documentText, psiText, "document and PSI text must come from the same decompiled content")
     }
 
     fun testOpeningBuiltinsCjoAfterProjectOpenDoesNotThrow() {
