@@ -24,6 +24,21 @@
         <projectService
                 serviceInterface="org.cangnova.cangjie.analysis.api.platform.modification.CaSourceModificationService"
                 serviceImplementation="org.cangnova.cangjie.analysis.api.cfir.modification.CaCfirSourceModificationService"/>
+        <!-- 统计服务与强制缓存清理器的实现来自 analysis-api-cfir；宿主自维护本描述符，故需与上游注册集合保持一致。 -->
+        <projectService
+                serviceInterface="org.cangnova.cangjie.analysis.api.platform.statistics.CaStatisticsService"
+                serviceImplementation="org.cangnova.cangjie.analysis.api.cfir.statistics.CaFirStatisticsService"/>
+        <projectService
+                serviceInterface="org.cangnova.cangjie.analysis.api.cfir.utils.CaCfirCacheCleaner"
+                serviceImplementation="org.cangnova.cangjie.analysis.api.cfir.utils.CaCfirStopWorldCacheCleaner"/>
+        <!-- 统计上报后端：直接采用平台已初始化的全局 OpenTelemetry 实例。 -->
+        <projectService
+                serviceInterface="org.cangnova.cangjie.analysis.api.platform.statistics.CangJieOpenTelemetryProvider"
+                serviceImplementation="org.cangnova.cangjie.analysis.api.platform.statistics.CangJieGlobalOpenTelemetryProvider"/>
+
+        <!-- 工程打开后启动 Analysis API 统计收集（默认由 registry key cangjie.analysis.statistics 关闭）。 -->
+        <postStartupActivity
+                implementation="org.cangnova.cangjie.ide.base.analysisApiPlatform.CaIdeStatisticsStartupActivity"/>
     </extensions>
 
     <projectListeners>
