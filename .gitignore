@@ -62,3 +62,8 @@ psi/src/gen
 # 宏展开生成的文件
 .cangjie/
 *.macrocall
+
+# JVM 崩溃转储与 replay 日志
+hs_err_pid*.log
+replay_pid*.log
+*.hprof
