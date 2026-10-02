@@ -25,7 +25,6 @@
 package org.cangnova.cangjie.highlighter.visitor
 
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
-import com.intellij.codeInsight.daemon.impl.HighlightInfoType
 import com.intellij.codeInsight.daemon.impl.HighlightRangeExtension
 import com.intellij.codeInsight.daemon.impl.HighlightVisitor
 import com.intellij.codeInsight.daemon.impl.analysis.HighlightInfoHolder
@@ -50,7 +49,6 @@ import org.cangnova.cangjie.analysis.api.analyze
 import org.cangnova.cangjie.analysis.api.components.CaDiagnosticCheckerFilter
 import org.cangnova.cangjie.analysis.api.diagnostics.CaDiagnostic
 import org.cangnova.cangjie.analysis.api.diagnostics.CaDiagnosticWithPsi
-import org.cangnova.cangjie.analysis.api.diagnostics.CaSeverity
 import org.cangnova.cangjie.analysis.api.diagnostics.getDefaultMessageWithFactoryName
 import org.cangnova.cangjie.codeinsight.api.applicators.fixes.CangJieQuickFixService
 import org.cangnova.cangjie.analysis.injectionRequiresOnlyEssentialHighlighting
@@ -199,7 +197,7 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
     ): HighlightInfo.Builder {
         val message = diagnostic.renderMessage()
         val htmlMessage = XmlStringUtil.wrapInHtml(XmlStringUtil.escapeString(message).replace("\n", "<br>"))
-        val builder = HighlightInfo.newHighlightInfo(getHighlightInfoType(diagnostic))
+        val builder = HighlightInfo.newHighlightInfo(CangJieHighlightInfoTypes.of(diagnostic))
             .range(range)
             .description(message)
             .escapedToolTip(htmlMessage)
@@ -245,17 +243,6 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
         }
     }
 
-    private fun getHighlightInfoType(diagnostic: CaDiagnostic): HighlightInfoType = when {
-        diagnostic.isUnresolvedDiagnostic() -> HighlightInfoType.WRONG_REF
-        diagnostic.isDeprecatedDiagnostic() -> HighlightInfoType.DEPRECATED
-        diagnostic.isUnusedElementDiagnostic() -> HighlightInfoType.UNUSED_SYMBOL
-        else -> when (diagnostic.severity) {
-            CaSeverity.ERROR -> HighlightInfoType.ERROR
-            CaSeverity.WARNING -> HighlightInfoType.WARNING
-            CaSeverity.INFO -> HighlightInfoType.INFORMATION
-        }
-    }
-
     private fun CaDiagnostic.renderMessage(): String {
         val application = ApplicationManager.getApplication()
         return if (application.isInternal || application.isUnitTestMode) {
@@ -263,19 +250,5 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
         } else {
             defaultMessage
         }
-    }
-
-    private fun CaDiagnostic.isUnresolvedDiagnostic(): Boolean {
-        val factory = factoryName.uppercase()
-        return factory.contains("UNRESOLVED") || factory.contains("INVISIBLE_REFERENCE") || factory.contains("MISSING_STDLIB")
-    }
-
-    private fun CaDiagnostic.isDeprecatedDiagnostic(): Boolean {
-        return factoryName.uppercase().contains("DEPRECATION")
-    }
-
-    private fun CaDiagnostic.isUnusedElementDiagnostic(): Boolean {
-        val factory = factoryName.uppercase()
-        return factory.contains("USELESS") || factory.contains("UNUSED")
     }
 }
