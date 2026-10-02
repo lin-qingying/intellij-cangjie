@@ -15,6 +15,22 @@
     </extensions>
 
     <extensions defaultExtensionNs="com.intellij">
+        <!-- 统计相关 registry key：对齐 Kotlin analysis-api-fir.xml 与 analysis-api-platform-interface.xml 的声明。
+             本描述符不引入上游 cangjie-analysis-api-cfir.xml（它会连带引入仅供 CLI/headless 的 decompiled 服务，
+             与 IDE 自有的 cangjie-decompiled.xml 重复注册），因此在这里显式声明这两个 key。 -->
+        <registryKey
+                defaultValue="false"
+                description="Enables Cangjie Analysis API statistics collection and reporting to OpenTelemetry."
+                key="cangjie.analysis.statistics"
+                restartRequired="true"
+        />
+        <registryKey
+                defaultValue="true"
+                description="Perform cache clean-up when running out of RAM"
+                key="cangjie.analysis.lowMemoryCacheCleanup"
+                restartRequired="true"
+        />
+
         <projectService
                 serviceInterface="org.cangnova.cangjie.analysis.api.platform.CaPlatformSettings"
                 serviceImplementation="org.cangnova.cangjie.ide.base.analysisApiPlatform.CaIdePlatformSettings"/>
