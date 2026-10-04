@@ -14,7 +14,9 @@
 
 ## Upstream boundary
 
-The root Cangjie repository is included with `includeBuild("../")`. Its `:prepare:ide-plugin-dependencies-module:*` projects substitute the frontend artifacts used by the host plugin: common, PSI, code insight, CFIR, and Analysis API dependencies.
+The root Cangjie repository is included as a composite build. Ordinary checkouts default to the adjacent parent directory (`..`). Worktrees can select an upstream checkout with `-Pcangjie.upstream.root=<path>` or `CANGJIE_UPSTREAM_ROOT`; the Gradle property takes precedence, and relative paths are resolved against this host checkout. Settings fail early if the selected directory has no `settings.gradle.kts`. The local Maven repository follows the same upstream root (`build/repo`). No developer-machine path is embedded in the build.
+
+Its `:prepare:ide-plugin-dependencies-module:*` projects substitute the frontend artifacts used by the host plugin: common, PSI, code insight, CFIR, and Analysis API dependencies.
 
 The host plugin consumes those capabilities. It must not reintroduce local implementations of the parser, PSI, CFIR, type inference, Analysis API, stubs, decompilation, light declarations, or macro executor. IntelliJ extension declarations may wire upstream capabilities into the product, but do not change their ownership.
 
