@@ -12,7 +12,6 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.LightProjectDescriptor
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
-import org.junit.Ignore
 import kotlin.test.assertTrue
 
 /**
@@ -105,36 +104,63 @@ class CangJieStdlibDiagnosticsEndToEndTest : CangJieLightPlatformCodeInsightFixt
     }
 
     /**
-     * 已知独立缺陷：零参 `println()` 报 `NO_MATCH_FUNCTION_DECLARATION_FOR_CALL`。
+     * 返回 `Unit` 的标准库顶层函数必须可解析，不报 `NO_MATCH_FUNCTION_DECLARATION_FOR_CALL`。
      *
-     * 与上面的重复挂载**无关** —— 2026-10-05 实测：把重复挂载修掉后本诊断依旧存在，
-     * 且在只有 builtins 一条通道的 light 夹具里同样出现。
+     * 回归背景（2026-10-05 定位并修复）：基础类型在语法层是独立的 `CjBasicType` 节点，
+     * 既不是 `CjUserType` 也没有 classId。stub 反序列化路径
+     * （`StubBasedCfirTypeDeserializer.simpleType`）此前只处理 function type 与 user type，
+     * `typeSymbol()` 对 `CjBasicType` 返回 null，于是 `Unit` 被兜底成 `ConeErrorType`。
+     * cjo 路径由 `CfirTypeDeserializer` 的 `TypeKind.Unit -> ConePrimitiveType.UNIT` 覆盖，
+     * 所以缺陷只在 IDE 的 stub 路径上暴露。
      *
-     * 官方 cjc 1.0.5 对 `println()` 零参调用编译通过（exit=0），官方文档也确认
-     * `public func println(): Unit` 是 `std.core` 的真实零参重载，所以这是我们侧的问题。
-     * 机制上 `NO_MATCH_FUNCTION_DECLARATION_FOR_CALL` 要求
-     * `candidates.isEmpty() && callableLookupOutcomes.isNotEmpty()`，而 `callableLookupOutcomes`
-     * 只收因可见性被判 `EXCLUDE_CALLABLE` 的候选 —— arity 不匹配走的是
-     * `TooManyArguments` / `NoValueForParameter`，到不了这里。
+     * 放大机制：`println` 有 16 个重载且返回类型全是 `Unit`，全部返回类型失效后
+     * `validCandidates` 为空，候选被打上 `InvalidCallableReturnTypeInOverloadSet`
+     * （`CfirCallResolver`），最终映射成调用级 no-match 诊断。
      *
-     * 修好前先用 @Ignore 挂起，避免在回归套件里长期挂红。
+     * 官方 cjc 1.0.5 / 1.1.3 对同样代码编译通过（exit=0）。
      */
-    @Ignore("零参 println 的可见性判定缺陷，尚未修复")
-    fun testZeroArgPrintlnResolves() {
+    fun testUnitReturningStdlibFunctionResolves() {
+        for ((label, body) in unitReturningCalls) {
+            val diagnostics = errorsFor(body)
+
+            assertTrue(
+                diagnostics.none { it.contains("NO_MATCH_FUNCTION_DECLARATION_FOR_CALL") },
+                "`$label` 不应报无匹配重载，实际为：\n${diagnostics.joinToString("\n") { "  - $it" }}",
+            )
+        }
+    }
+
+    /**
+     * 基础类型标注在各条类型来源下都应解析成功。
+     *
+     * 守住 `basicTypeOf` 的名称集合：语法层 `CjTokens.BASICTYPES` 里的每个 token 都要有
+     * 对应 primitive，否则同样会退化成 `?!id:0` 错误类型。
+     */
+    fun testBasicTypeAnnotationsResolve() {
         val diagnostics = errorsFor(
             """
-            func aaa(): String {
-                println()
-                return ""
-            }
+            func annotated(
+                i8: Int8, i16: Int16, i32: Int32, i64: Int64, iN: IntNative,
+                u8: UInt8, u16: UInt16, u32: UInt32, u64: UInt64, uN: UIntNative,
+                f16: Float16, f32: Float32, f64: Float64,
+                r: Rune, b: Bool, u: Unit, n: Nothing
+            ) {}
             """.trimIndent(),
         )
 
         assertTrue(
-            diagnostics.none { it.contains("NO_MATCH_FUNCTION_DECLARATION_FOR_CALL") },
-            "零参 `println()` 不应报无匹配重载，实际为：\n${diagnostics.joinToString("\n") { "  - $it" }}",
+            diagnostics.none { it.contains("UNRESOLVED_REFERENCE") || it.contains("NO_MATCH_FUNCTION_DECLARATION_FOR_CALL") },
+            "基础类型标注不应报未解析，实际为：\n${diagnostics.joinToString("\n") { "  - $it" }}",
         )
     }
+
+    /** 返回 `Unit` 的标准库顶层调用，覆盖零参与带参两种形态。 */
+    private val unitReturningCalls = listOf(
+        "println()" to "func t(): Unit {\n    println()\n}",
+        "println(str)" to "func t(): Unit {\n    println(\"hi\")\n}",
+        "返回 String 但体内调用 println" to
+            "func aaa(abb: Int64): String {\n    println()\n    return \"\"\n}",
+    )
 
     private fun errorsFor(text: String): List<String> {
         configureCangJieByText(text)
