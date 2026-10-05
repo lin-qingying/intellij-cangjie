@@ -15,6 +15,7 @@ import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.roots.libraries.Library
 import com.intellij.openapi.roots.libraries.LibraryTablesRegistrar
+import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.backend.workspace.virtualFile
 import com.intellij.platform.backend.workspace.workspaceModel
@@ -43,6 +44,7 @@ import org.cangnova.cangjie.analysis.api.projectStructure.CaModule
 import org.cangnova.cangjie.analysis.api.projectStructure.CaNotUnderContentRootModule
 import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
 import org.cangnova.cangjie.analysis.api.session.CaSessionProvider
+import org.cangnova.cangjie.analysis.decompiled.psi.BuiltinsVirtualFileProvider
 import org.cangnova.cangjie.config.CangJieSourceRootTypes
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.modules.CaIdeBuiltinsModule
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.modules.CaIdeLibraryFallbackDependenciesModule
@@ -52,6 +54,7 @@ import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.module
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.modules.librarySource.CaIdeLibrarySourceModule
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.modules.source.CaIdeSourceModule
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.modules.source.CaIdeSourceModuleBase
+import org.cangnova.cangjie.lang.declarations.CangJieBuiltInFileType
 import org.cangnova.cangjie.platform.CangJiePlatforms
 import org.cangnova.cangjie.platform.TargetPlatform
 import org.cangnova.cangjie.psi.CjCodeFragment
@@ -455,8 +458,10 @@ class CaIdeProjectStructureState(
      *
      * 这里不把依赖简单压成一组 VirtualFile，而是显式恢复：
      * - 项目 source module
-     * - library source module
-     * - library binary module
+     * - library binary module（内容已由 builtins 完整提供的库除外，见 [isBinaryContentCoveredByBuiltins]）
+     *
+     * 库源码模块不是依赖：它只是 library 模块的 `librarySources` 视图，由 `resolveCandidate`
+     * 在选中 use-site 模块时使用。
      *
      * 脚本依赖模块和 fallback 模块会在更外层再包装一次，避免上层误把它们当成源码 use-site 模块。
      */
@@ -472,14 +477,25 @@ class CaIdeProjectStructureState(
                 val classRoots = orderEntry.getFiles(OrderRootType.CLASSES).toList()
 
                 sourceRoots.forEach { root ->
-                    when {
-                        projectFileIndex.isInLibrarySource(root) -> dependencies += librarySourceModuleFor(root)
-                        projectFileIndex.getSourceRootForFile(root) != null -> dependencies += sourceModuleFor(root)
+                    /*
+                     * 对位 Kotlin：库源码模块只是 library 模块的 `librarySources` 属性，
+                     * 不是依赖图里的一条边。`LLResolutionFacadeService` 明确写着
+                     * "KaLibrarySourceModule should not be used as dependencies"，
+                     * 而低阶 session 工厂的 `computeDependencySessionsFromDependencyModules`
+                     * 也只认 CaLibraryModule —— 源码孪生一旦进入依赖集合会落到
+                     * `errorWithAttachment` 分支。需要源码视图时由 `resolveCandidate`
+                     * 按文件选中它作为 use-site 模块，而不是把它当依赖。
+                     */
+                    if (projectFileIndex.getSourceRootForFile(root) != null) {
+                        dependencies += sourceModuleFor(root)
                     }
                 }
 
                 classRoots.forEach { root ->
-                    dependencies += libraryBinaryModuleFor(root)
+                    val libraryModule = libraryBinaryModuleFor(root)
+                    if (!isBinaryContentCoveredByBuiltins(libraryModule)) {
+                        dependencies += libraryModule
+                    }
                 }
             }
         }
@@ -516,13 +532,11 @@ class CaIdeProjectStructureState(
             is ModuleDependency -> collectModuleDependencies(ownerKind, sink)
             is LibraryDependency -> {
                 when (scope) {
-                    DependencyScope.COMPILE, DependencyScope.PROVIDED -> {
-                        getLibraryBinaryModuleOrNull(library)?.let(sink::add)
-                    }
+                    DependencyScope.COMPILE, DependencyScope.PROVIDED -> addLibraryBinaryDependency(library, sink)
 
                     DependencyScope.TEST -> {
                         if (ownerKind == CaSourceModuleKind.TEST) {
-                            getLibraryBinaryModuleOrNull(library)?.let(sink::add)
+                            addLibraryBinaryDependency(library, sink)
                         }
                     }
 
@@ -532,6 +546,60 @@ class CaIdeProjectStructureState(
 
             is InheritedSdkDependency, is SdkDependency, is ModuleSourceDependency -> Unit
         }
+    }
+
+    /**
+     * 把库二进制模块挂进分析依赖图，跳过内容已由 builtins 通道完整提供的库。
+     *
+     * 详见 [isBinaryContentCoveredByBuiltins]。
+     */
+    private fun addLibraryBinaryDependency(library: LibraryId, sink: MutableSet<CaModule>) {
+        val libraryModule = getLibraryBinaryModuleOrNull(library) ?: return
+        if (isBinaryContentCoveredByBuiltins(libraryModule)) {
+            return
+        }
+        sink += libraryModule
+    }
+
+    /**
+     * 判断库模块的二进制声明是否已经由 builtins 通道完整提供。
+     *
+     * IDE 宿主把 `sdk.stdlibPath` 同时交给两条互不知情的通道：
+     * 1. builtins session 的搜索根（`IdeBuiltinsVirtualFileProviderImpl`）；
+     * 2. 项目级 stdlib 库的 COMPILED 根（`CjWorkspaceModelSync.syncProjectStdlibLibrary`）。
+     *
+     * 两者指向同一批 `.cjo`。低阶 session 工厂又会在每个 source session 的依赖 provider 里
+     * 无条件并入 builtins 的 symbol provider，于是同一个包会被反序列化两次：class-like 侧
+     * `CfirTypeResolver.classifierRedeclarationAmbiguity` 按候选数 ≥2 报 `AMBIGUOUS_USE`，
+     * callable 侧则因两份副本的可见性判定不一致而报 `NO_MATCH_FUNCTION_DECLARATION_FOR_CALL`。
+     *
+     * builtins 已经覆盖时，这类库不能再作为分析依赖。判据只看 `.cjo`：库侧独有的 `.cj` 源码根
+     * 与 `.a/.so/.dll` 原生产物在 builtins 侧没有对应物，但它们不参与符号解析，
+     * 保留 `LibraryEntity` 本身即可（导航、stub 索引、构建 classpath 仍需要它）。
+     *
+     * 这里按根路径覆盖判断而不是按库名特判，第三方依赖的根都在 SDK 之外，判据自然为假。
+     */
+    private fun isBinaryContentCoveredByBuiltins(module: CaIdeLibraryModule): Boolean {
+        val cjoExtension = CangJieBuiltInFileType.defaultExtension
+        val binaryRoots = module.binaryRoots.mapNotNull(PsiFileSystemItem::getVirtualFile)
+        // 库的 COMPILED 根既可能是逐个 `.cjo` 文件，也可能是包含它们的目录，两种粒度都要展开。
+        val cjoRoots = binaryRoots.flatMap { root ->
+            if (!root.isDirectory) {
+                listOf(root)
+            } else {
+                buildList {
+                    VfsUtilCore.iterateChildrenRecursively(root, null) { file ->
+                        if (file.extension.equals(cjoExtension, ignoreCase = true)) add(file)
+                        true
+                    }
+                }
+            }
+        }
+        if (cjoRoots.isEmpty()) {
+            return false
+        }
+        val builtinsProvider = BuiltinsVirtualFileProvider.getInstance()
+        return cjoRoots.all { file -> builtinsProvider.isInBuiltinRoot(file, project) }
     }
 
     private fun ModuleDependency.collectModuleDependencies(
