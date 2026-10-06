@@ -25,6 +25,8 @@
 package org.cangnova.cangjie.run
 
 import com.intellij.execution.configuration.EnvironmentVariablesComponent
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.invokeLater
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.options.SettingsEditor
 import com.intellij.openapi.project.Project
@@ -51,6 +53,21 @@ class CangJieProgramRunConfigurationEditor(private val project: Project) : Setti
     private val envVarsComponent = EnvironmentVariablesComponent()
 
     private var mainPanel: JComponent? = null
+
+    /** 后台计算出的模块快照（名称 -> 模块），仅在 EDT 上读写，用于 O(1) 查表 */
+    private var moduleSnapshot: Map<String, CjModule> = emptyMap()
+
+    /** [resetEditorFrom] 传入的期望选中模块名；模块列表异步就绪后补选 */
+    private var pendingSelection: String? = null
+
+    /** 程序化填充列表/恢复选中项期间抑制“自动更新工作目录”，避免覆盖配置自身的 workingDirectory */
+    private var restoringSelection = false
+
+    /** 刷新代次：仅最新一次后台刷新的结果生效，避免旧结果覆盖新选中状态 */
+    private var moduleRefreshGeneration: Int = 0
+
+    /** 模块列表是否已完成一次异步应用；未就绪时不改写既有配置中的模块名 */
+    private var moduleListApplied = false
 
     init {
         setupUI()
@@ -107,76 +124,68 @@ class CangJieProgramRunConfigurationEditor(private val project: Project) : Setti
     /**
      * 刷新可用模块列表
      *
-     * 从项目服务中获取所有可用的仓颉模块，并更新下拉框
+     * 项目模型读取（可能触发 cjpm.toml 解析 / workspace 构建）在后台线程执行，
+     * 完成后回到 EDT 填充下拉框，避免在 UI 线程执行重活。
      */
     private fun refreshModules() {
-        val projectsService = CjProjectsService.getInstance(project)
-        val cjProject = projectsService.cjProject
+        val generation = ++moduleRefreshGeneration
+        moduleListApplied = false
 
-        logDebugInfo(cjProject)
-
-        moduleComboBox.removeAllItems()
-
-        // 检查项目有效性
-        if (!cjProject.isValid) {
-            moduleComboBox.addItem(CjProjectBundle.message("run.configuration.editor.no.valid.project"))
-            return
-        }
-
-        // 获取模块列表
-        val modules = when {
-            cjProject.isWorkspace -> {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val cjProject = CjProjectsService.getInstance(project).cjProject
+            val hasValidProject = cjProject.isValid
+            val modules: List<CjModule> = when {
+                !hasValidProject -> emptyList()
                 // 工作区模式：获取所有子模块
-                val workspace = cjProject.workspace
-                if (workspace != null) {
-                    println("Debug: 使用工作区模块，数量 = ${workspace.modules.size}")
-                    workspace.modules
-                } else {
-                    println("Debug: 未找到工作区")
-                    emptyList()
-                }
-            }
-            else -> {
+                cjProject.isWorkspace -> cjProject.workspace?.modules ?: emptyList()
                 // 单模块模式
-                val module = cjProject.module
-                if (module != null) {
-                    println("Debug: 使用单模块: ${module.name}")
-                    listOf(module)
-                } else {
-                    println("Debug: 项目中未找到模块")
-                    emptyList()
-                }
+                else -> cjProject.module?.let { listOf(it) } ?: emptyList()
             }
-        }
 
-        // 填充下拉框
-        if (modules.isEmpty()) {
-            println("Debug: 未找到模块，添加占位符")
-            moduleComboBox.addItem(CjProjectBundle.message("run.configuration.editor.no.modules.found"))
-        } else {
-            modules.forEach { module ->
-                println("Debug: 添加模块: ${module.name} 位于 ${module.rootDir.path}")
-                moduleComboBox.addItem(module.name)
+            invokeLater {
+                if (project.isDisposed || generation != moduleRefreshGeneration) return@invokeLater
+                moduleSnapshot = modules.associateBy { it.name }
+                moduleListApplied = true
+                applyModuleList(hasValidProject, modules.map { it.name })
             }
         }
     }
 
     /**
-     * 输出调试信息
-     *
-     * @param cjProject 仓颉项目实例
+     * 在 EDT 上根据后台快照填充下拉框，并恢复待选中项
      */
-    private fun logDebugInfo(cjProject: org.cangnova.cangjie.project.model.CjProject) {
-        println("Debug: 项目名称 = ${cjProject.name}")
-        println("Debug: 项目是否有效 = ${cjProject.isValid}")
-        println("Debug: 是否为工作区 = ${cjProject.isWorkspace}")
-        println("Debug: 根目录 = ${cjProject.rootDir.path}")
+    private fun applyModuleList(hasValidProject: Boolean, moduleNames: List<String>) {
+        // 程序化填充与补选期间抑制“自动更新工作目录”，避免覆盖配置自身的 workingDirectory
+        restoringSelection = true
+        try {
+            moduleComboBox.removeAllItems()
+            when {
+                !hasValidProject ->
+                    moduleComboBox.addItem(CjProjectBundle.message("run.configuration.editor.no.valid.project"))
+
+                moduleNames.isEmpty() ->
+                    moduleComboBox.addItem(CjProjectBundle.message("run.configuration.editor.no.modules.found"))
+
+                else -> moduleNames.forEach(moduleComboBox::addItem)
+            }
+
+            pendingSelection?.let { name ->
+                val index = (0 until moduleComboBox.itemCount).find { moduleComboBox.getItemAt(it) == name }
+                if (index != null) {
+                    moduleComboBox.selectedIndex = index
+                }
+            }
+        } finally {
+            restoringSelection = false
+            pendingSelection = null
+        }
     }
 
     /**
      * 根据选中的模块刷新工作目录
      */
     private fun refreshWorkingDirectory() {
+        if (restoringSelection) return
         val selectedModule = getSelectedModule()
         if (selectedModule != null) {
             workingDirectoryField.text = selectedModule.rootDir.path
@@ -204,8 +213,7 @@ class CangJieProgramRunConfigurationEditor(private val project: Project) : Setti
             return null
         }
 
-        val projectsService = CjProjectsService.getInstance(project)
-        return projectsService.cjProject.findModule(selectedModuleName)
+        return moduleSnapshot[selectedModuleName]
     }
 
     /**
@@ -214,16 +222,9 @@ class CangJieProgramRunConfigurationEditor(private val project: Project) : Setti
      * @param configuration 运行配置实例
      */
     override fun resetEditorFrom(configuration: CangJieProgramRunConfiguration) {
+        // 模块列表在后台刷新，选中项待列表就绪后由 applyModuleList 补选
+        pendingSelection = configuration.moduleName
         refreshModules()
-
-        // 设置选中的模块
-        configuration.moduleName?.let { moduleName ->
-            val index = (0 until moduleComboBox.itemCount)
-                .find { moduleComboBox.getItemAt(it) == moduleName }
-            if (index != null) {
-                moduleComboBox.selectedIndex = index
-            }
-        }
 
         // 恢复其他配置项
         programArgsField.text = configuration.programArgs.orEmpty()
@@ -244,6 +245,8 @@ class CangJieProgramRunConfigurationEditor(private val project: Project) : Setti
         val noModulesText = CjProjectBundle.message("run.configuration.editor.no.modules.found")
 
         configuration.moduleName = when {
+            // 模块列表尚未异步就绪：不改写，避免误清空既有配置
+            !moduleListApplied -> configuration.moduleName
             selectedModuleName == invalidProjectText || selectedModuleName == noModulesText -> null
             selectedModuleName?.startsWith("<") == true -> null // 向后兼容
             else -> selectedModuleName

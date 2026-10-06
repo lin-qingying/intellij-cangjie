@@ -45,7 +45,7 @@ import org.cangnova.cangjie.project.service.CjProjectsService
 internal class CjProjectToolWindowFactory : ToolWindowFactory, DumbAware {
 
     companion object {
-        const val TOOL_WINDOW_ID = "CangJie"
+        const val TOOL_WINDOW_ID = "CangJie Projects"
     }
 
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
@@ -103,8 +103,9 @@ internal class CjProjectToolWindowFactory : ToolWindowFactory, DumbAware {
 
     override fun shouldBeAvailable(project: Project): Boolean {
         // 初始可见性：只要有仓颉项目就显示，不管是否有效
-        val service = project.getService(CjProjectsService::class.java)
-        return service?.cjProject != null
+        // 注意：cjProject 恒非 null（无项目时返回 noProjectMarker），需用恒等比较判断是否存在真实项目
+        val service = CjProjectsService.getInstance(project)
+        return service.cjProject !== service.noProjectMarker
     }
 
     @Deprecated("Use isApplicableAsync")
