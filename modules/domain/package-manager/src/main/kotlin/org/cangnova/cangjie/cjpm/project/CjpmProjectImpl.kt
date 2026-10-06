@@ -115,8 +115,26 @@ class CjpmProjectImpl(
         private val LOG = logger<CjpmProjectImpl>()
     }
 
+    /**
+     * 当前已知的有效性状态（cjpm.toml 是否解析成功）。
+     *
+     * 由 [config] 的解析过程写入：构造（Dispatchers.IO）与 [refresh]（后台同步任务）两条路径。
+     * [isValid] 只读该字段，保证任意线程（含 EDT）读取都不会触发解析或等待 [ResettableLazy] 的锁。
+     */
+    @Volatile
+    private var knownValid: Boolean = false
+
     private val config = resettableLazy {
-        CjpmTomlParser.parse(manifestFile)
+        CjpmTomlParser.parse(manifestFile).also { parsed ->
+            // 与解析在同一线程发布，保证状态与解析结果一致
+            knownValid = parsed != null
+        }
+    }
+
+    init {
+        // 预热：构造发生在 Dispatchers.IO（CjProjectsServiceImpl.discoverProject / loadState），
+        // 在此完成首次解析，避免首次访问落到 EDT 或阻塞在 ResettableLazy 的锁上
+        config.value
     }
 
     override val name: String
@@ -141,7 +159,7 @@ class CjpmProjectImpl(
 
 
     override val isValid: Boolean
-        get() = config.value != null
+        get() = knownValid
 
     private val indexableDirectoriesCache: ResettableLazy<List<VirtualFile>> = resettableLazy {
         buildIndexableDirectories()
@@ -159,6 +177,8 @@ class CjpmProjectImpl(
 
         // 清除配置缓存，强制重新解析 TOML
         config.reset()
+        // 立即在后台线程重新解析：更新有效性并预热 config（本流程后续步骤会使用）
+        config.value
 
         // 清除模块列表缓存，强制重新构建模块结构
         modulesCache.reset()
