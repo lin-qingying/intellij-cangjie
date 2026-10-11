@@ -90,6 +90,7 @@ reflections = { module = "org.reflections:reflections", version.ref = "reflectio
 # CangJie 上游 for-ide 系列依赖
 cangjieCommonForIde = { module = "org.cangnova.cangjie:cangjie-frontend-common-for-ide", version.ref = "cangjie" }
 cangjiePsiForIde = { module = "org.cangnova.cangjie:cangjie-frontend-psi-for-ide", version.ref = "cangjie" }
+cangjieCodeInsightCompletionForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-completion-for-ide", version.ref = "cangjie" }
 cangjieCodeInsightForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-for-ide", version.ref = "cangjie" }
 cangjieCodeInsightFormattingForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-formatting-for-ide", version.ref = "cangjie" }
 cangjieCodeInsightFoldingForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-folding-for-ide", version.ref = "cangjie" }

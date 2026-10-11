@@ -45,6 +45,10 @@ open class CangJieStdlibLightProjectDescriptor(
             "std.cjo",
             "std/std.core.cjo",
             "std/std.ast.cjo",
+            // std.ast 的声明大量引用 std.collection.ArrayList：缺这个模块时反编译文本会在类型位置
+            // 渲染出 <error>（实测 142 处），AST 与 compiled stub 树的节点数因此对不上，
+            // 平台 FileTrees.reconcilePsi 抛「PSI and index do not match」。
+            "std/std.collection.cjo",
             "std/std.objectpool.cjo",
         )
     }

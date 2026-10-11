@@ -32,7 +32,21 @@ plugins {
     id("org.jetbrains.intellij.platform.settings") version "2.10.5"
     id("org.gradle.toolchains.foojay-resolver-convention") version "0.5.0"
 }
-includeBuild("../") {
+// 工作树通过显式路径接入上游；普通 checkout 保留相邻主仓库的默认布局。
+val cangjieUpstreamRoot = file(
+    providers.gradleProperty("cangjie.upstream.root")
+        .orElse(providers.environmentVariable("CANGJIE_UPSTREAM_ROOT"))
+        .orElse("..")
+        .get()
+).canonicalFile
+if (!cangjieUpstreamRoot.resolve("settings.gradle.kts").isFile) {
+    throw GradleException(
+        "Cangjie upstream settings.gradle.kts not found in $cangjieUpstreamRoot. " +
+            "Set -Pcangjie.upstream.root=<upstream-checkout> or CANGJIE_UPSTREAM_ROOT."
+    )
+}
+
+includeBuild(cangjieUpstreamRoot) {
     dependencySubstitution {
         substitute(module("org.cangnova.cangjie:cangjie-frontend-common-for-ide"))
             .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-common-for-ide-module"))
@@ -40,6 +54,8 @@ includeBuild("../") {
             .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-psi-for-ide-module"))
         substitute(module("org.cangnova.cangjie:cangjie-frontend-code-insight-for-ide"))
             .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-code-insight-for-ide-module"))
+        substitute(module("org.cangnova.cangjie:cangjie-frontend-code-insight-completion-for-ide"))
+            .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-code-insight-completion-for-ide-module"))
         substitute(module("org.cangnova.cangjie:cangjie-frontend-code-insight-formatting-for-ide"))
             .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-code-insight-formatting-for-ide-module"))
         substitute(module("org.cangnova.cangjie:cangjie-frontend-code-insight-folding-for-ide"))
@@ -97,10 +113,10 @@ dependencyResolutionManagement {
 
     repositories {
         // 优先解析本地发布产物，支持与主仓库联调：
-        // 1. ../build/repo 是 cangjie 根工程默认 publish 落盘的位置
+        // 1. 所选上游的 build/repo 是 cangjie 根工程默认 publish 落盘的位置
         // 2. mavenLocal() 兼容显式执行 publishToMavenLocal 的场景
         maven {
-            url = uri("../build/repo")
+            url = uri(cangjieUpstreamRoot.resolve("build/repo"))
         }
         mavenLocal()
         mavenCentral()

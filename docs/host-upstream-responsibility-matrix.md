@@ -14,5 +14,7 @@ The IntelliJ host plugin and the main Cangjie repository are separate builds. Th
 | Diagnostics and Analysis API | Consumes | Owns `:common:diagnostics`, `:cfir:checkers`, `:analysis:*` |
 | Stubs, decompilation and light declarations | Consumes | Owns the corresponding `:analysis:*` modules |
 | Macro protocol, execution and source construction | Provides IDE-facing integration only | Owns `:macro:*` and the frontend construction boundary |
+| Completion (native pipeline) | Wires the shipped descriptor and dependencies; owns the kill switch (`useLegacyCompletion`, default off) | Owns the pipeline and its contracts (`:code-insight:completion:*`) |
+| Host symbol index | Owns the persistent index extensions, the write-side `StubIndexService` implementation and the `CaSymbolIndexQueryService` implementation | Provides the query contract and the session-only implementation |
 
 When an IntelliJ feature needs new language behavior, extend the upstream contract first and consume it from the host plugin. Do not copy upstream implementation into `intellij-ide/` to satisfy an extension point.
