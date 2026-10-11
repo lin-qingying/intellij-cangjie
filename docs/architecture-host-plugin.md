@@ -18,6 +18,23 @@ The root Cangjie repository is included as a composite build. Ordinary checkouts
 
 Its `:prepare:ide-plugin-dependencies-module:*` projects substitute the frontend artifacts used by the host plugin: common, PSI, code insight, CFIR, and Analysis API dependencies.
 
+### Completion capability: no upstream-change exception
+
+Native CangJie completion is consumed like the other code-insight capabilities: `:modules:ide:base` includes the upstream descriptor `META-INF/code-insight/cangjie-code-insight-completion.xml`, `:product:idea-plugin` declares the artifact as `runtimeOnly`, and the settings substitution resolves it to the `-module` project in source mode. The contributor itself is registered **by the upstream descriptor**, not by this repository.
+
+### Default completion path and kill switch
+
+The native pipeline is **the default** completion path in every shipped host. The independent disable path is the LSP descriptor
+flag `useLegacyCompletion` (default `false`): the two paths never mix, and `LspCompletionNewVsLegacyTest` pins that
+(the new candidate set must be a superset of the legacy one, and every default-path candidate must carry the pipeline marker).
+
+Flipping a *default* (for example making SMART completion native everywhere) is gated on the upstream acceptance items
+(14.1–14.5 of `align-cangjie-completion-with-kotlin-k2`); until those pass, this repository keeps the defaults as they are
+and documents that fact rather than changing behaviour on a stage boundary.
+
+**There is no "upstream extension-point exception" to register.** The upstream `PluginStructureProvider.allowedExtensionPointNames` whitelist governs the headless LSP loader only (`:lsp`), which in the chosen design (branch B, recorded in the upstream `implementation-log.md`) drives the completion pipeline directly and registers no `completion.contributor`. The IDE host loads plugin descriptors through the regular platform mechanism and therefore needs no whitelist entry. Registering an entry here would document a change that does not exist.
+
+
 The host plugin consumes those capabilities. It must not reintroduce local implementations of the parser, PSI, CFIR, type inference, Analysis API, stubs, decompilation, light declarations, or macro executor. IntelliJ extension declarations may wire upstream capabilities into the product, but do not change their ownership.
 
 ## Build boundary
