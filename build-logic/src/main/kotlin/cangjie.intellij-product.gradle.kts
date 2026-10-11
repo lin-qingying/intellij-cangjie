@@ -21,6 +21,16 @@ intellijPlatform {
     pluginConfiguration {
         name = "CangJie"
     }
+
+    // 任务 14.5 的「加载/结构面」机械化核验：对最终分发制品跑 JetBrains Plugin Verifier，
+    // 报告落在 product/idea-plugin/build/reports/pluginVerifier/（可复查记录）。
+    // 被测平台与声明矩阵同源（ideToRunType / ideRunVersion，即 sinceBuild=253 对应的那一个），
+    // 已测平台之外的兼容性不做声明，与 PlatformMatrixDeclarationTest 的口径一致。
+    pluginVerification {
+        ides {
+            ide(IntelliJPlatformType.fromCode(ideToRunType.get()), ideRunVersion.get())
+        }
+    }
 }
 
 dependencies {
