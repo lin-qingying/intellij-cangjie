@@ -37,6 +37,7 @@ import com.intellij.openapi.project.ModuleListener
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.RootsChangeRescanningInfo
 import com.intellij.openapi.project.ex.ProjectEx
+import com.intellij.openapi.project.guessProjectDir
 import com.intellij.openapi.roots.ex.ProjectRootManagerEx
 import com.intellij.openapi.util.EmptyRunnable
 import com.intellij.openapi.util.registry.Registry
@@ -675,7 +676,7 @@ internal class CjProjectsServiceImpl(
 
             if (!intellijProject.isDisposed) {
                 log.info("Starting delayed project discovery")
-                discoverProject(intellijProject.baseDir)
+                intellijProject.guessProjectDir()?.let(::discoverProject)
             }
         }
     }

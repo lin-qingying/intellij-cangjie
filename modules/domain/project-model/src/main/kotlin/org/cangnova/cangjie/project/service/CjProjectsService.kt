@@ -87,7 +87,8 @@ interface CjProjectsService {
                     get() = false
                 override val module: CjModule = object : CjModule {
                     override val name: String = "<no module>"
-                    override val rootDir: VirtualFile = intellijProject.guessProjectDir() ?: error("No project dir")
+                    override val rootDir: VirtualFile
+                        get() = intellijProject.guessProjectDir() ?: error("No project dir")
                     override val project: CjProject
                         get() = noProjectMarker
                     override val configFile: VirtualFile?
