@@ -52,6 +52,8 @@ class MacroExpansionSettings : PersistentStateComponent<MacroExpansionSettings.S
     data class State(
         @get:Attribute
         var preferredEngineId: String = "",
+        @get:Attribute
+        var keepCompilerMacroCallFiles: Boolean = false,
     )
 
     private var myState = State()
@@ -72,6 +74,13 @@ class MacroExpansionSettings : PersistentStateComponent<MacroExpansionSettings.S
         get() = myState.preferredEngineId
         set(value) {
             myState = myState.copy(preferredEngineId = value)
+        }
+
+    /** 是否保留 cjc 生成的 `.cj.macrocall` 文件，供项目视图和编辑器直接检查。 */
+    var keepCompilerMacroCallFiles: Boolean
+        get() = myState.keepCompilerMacroCallFiles
+        set(value) {
+            myState = myState.copy(keepCompilerMacroCallFiles = value)
         }
 
     companion object {

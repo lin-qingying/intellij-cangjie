@@ -2,10 +2,17 @@ package org.cangnova.cangjie.ide.completion
 
 import com.intellij.codeInsight.completion.CompletionContributor
 import com.intellij.codeInsight.completion.CompletionType
+import com.intellij.codeInsight.lookup.LookupElement
+import com.intellij.codeInsight.lookup.LookupElementDecorator
+import com.intellij.codeInsight.lookup.LookupEvent
+import com.intellij.codeInsight.lookup.LookupListener
 import com.intellij.codeInsight.lookup.LookupManager
 import com.intellij.openapi.actionSystem.IdeActions
 import org.cangnova.cangjie.lang.CangJieLanguage
 import org.cangnova.cangjie.ide.completion.impl.cfir.CfirCompletionServiceProvider
+import org.cangnova.cangjie.ide.completion.impl.shared.CompletionSnapshotData
+import org.cangnova.cangjie.ide.completion.impl.shared.insert.COMPLETION_SELECTION_DOCUMENT_STAMP
+import org.cangnova.cangjie.ide.completion.impl.shared.lookup.COMPLETION_SNAPSHOT
 import org.cangnova.cangjie.test.CANGJIE_WITH_STDLIB
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
 import org.cangnova.cangjie.test.ProjectDescriptorKind
@@ -106,6 +113,149 @@ class CangJieCompletionRegistrationTest : CangJieLightCodeInsightFixtureTestCase
             text.contains("return limit"),
             "接受候选后文档必须写入被接受的短名，实际：\n$text",
         )
+    }
+
+    /**
+     * 产品插件中的 lookup 选择必须保留类型候选快照里的声明类型参数。
+     */
+    fun testAcceptingGenericTypeCandidateInsertsTypeParameterPlaceholder() {
+        myFixture.configureByText(
+            "genericTypeInsertion.cj",
+            """
+            package sample.completion
+
+            class Stack<T> {}
+            class StackBuffer<T> {}
+
+            func consume(value: Sta<caret>): Int64 {
+                return 0
+            }
+            """.trimIndent(),
+        )
+
+        myFixture.completeBasic()
+        val lookup = LookupManager.getInstance(project).activeLookup
+        assertNotNull(lookup, "多个同前缀类型候选必须打开真实 lookup")
+        val stackCandidate = lookup!!.items.single { it.lookupString == "Stack" }
+        val snapshot = assertNotNull(stackCandidate.getUserData(COMPLETION_SNAPSHOT))
+        assertEquals("<T>", snapshot.insertion.typeParameterList)
+        var selectedStamp: Long? = null
+        lookup.addLookupListener(object : LookupListener {
+            override fun beforeItemSelected(event: LookupEvent): Boolean {
+                if (event.item === stackCandidate) {
+                    selectedStamp = event.item?.getUserData(COMPLETION_SELECTION_DOCUMENT_STAMP)
+                }
+                return true
+            }
+        })
+        lookup.currentItem = stackCandidate
+        myFixture.finishLookup('\n')
+
+        val actualSelectedStamp = assertNotNull(selectedStamp, "lookup 选择回调必须先捕获候选文档戳")
+        assertEquals(snapshot.insertion.documentStamp, actualSelectedStamp, "选择前文档戳必须与候选快照一致")
+        val typeUse = "value: Stack<T>"
+        val typeUseStart = myFixture.file.text.indexOf(typeUse)
+        assertTrue(
+            typeUseStart >= 0,
+            "选中泛型类型候选后必须插入类型参数占位符，实际：\n${myFixture.file.text}",
+        )
+        assertEquals(
+            typeUseStart + "value: Stack<T".length,
+            myFixture.editor.caretModel.offset,
+            "caret 必须落在类型占位符 T 之后、闭合 `>` 之前",
+        )
+    }
+
+    /** 产品 lookup 必须把泛型构造器候选的类型参数和调用括号一起插入。 */
+    fun testAcceptingGenericConstructorInsertsTypeArgumentsAndParentheses() {
+        myFixture.configureByText(
+            "genericConstructorInsertion.cj",
+            """
+            package sample.completion
+
+            class Stack<T> {
+                init(value: T) {}
+            }
+            class StackBuffer<T> {
+                init(value: T) {}
+            }
+
+            func create(): Stack<Int64> {
+                return Sta<caret>
+            }
+            """.trimIndent(),
+        )
+
+        myFixture.completeBasic()
+        val lookup = LookupManager.getInstance(project).activeLookup
+        assertNotNull(lookup, "多个同前缀泛型构造器必须打开真实 lookup")
+        val stackCandidate = lookup!!.items.single { it.lookupString == "Stack" }
+        val snapshot = assertNotNull(stackCandidate.getUserData(COMPLETION_SNAPSHOT))
+        assertEquals("<T>", snapshot.insertion.typeParameterList)
+        assertTrue(snapshot.insertion.insertParenthesis, "构造器候选必须携带调用括号插入策略")
+
+        lookup.currentItem = stackCandidate
+        myFixture.finishLookup('\n')
+
+        val insertedCall = "return Stack<T>()"
+        val callStart = myFixture.file.text.indexOf(insertedCall)
+        assertTrue(callStart >= 0, "选中构造器后必须插入 Stack<T>()，实际：\n${myFixture.file.text}")
+        assertEquals(
+            callStart + "return Stack<T".length,
+            myFixture.editor.caretModel.offset,
+            "caret 必须落在类型占位符 T 之后、闭合 `>` 之前",
+        )
+    }
+
+    /** 过期候选必须在 IntelliJ 替换查找串前被 lookup 监听器拒绝。 */
+    fun testStaleGenericTypeCandidateDoesNotReplaceLookupPrefix() {
+        myFixture.configureByText(
+            "staleGenericTypeInsertion.cj",
+            """
+            package sample.completion
+
+            class Stack<T> {}
+            class StackBuffer<T> {}
+
+            func consume(value: Sta<caret>): Int64 {
+                return 0
+            }
+            """.trimIndent(),
+        )
+
+        myFixture.completeBasic()
+        val lookup = LookupManager.getInstance(project).activeLookup
+        assertNotNull(lookup, "多个同前缀类型候选必须打开真实 lookup")
+        val stackCandidate = lookup!!.items.single { it.lookupString == "Stack" }
+        val snapshot = assertNotNull(stackCandidate.getUserData(COMPLETION_SNAPSHOT))
+        val snapshotData = snapshot as CompletionSnapshotData
+        // 真实文档编辑会关闭 IntelliJ lookup；这里保留活动 lookup，只把候选构造成旧版本，
+        // 从而直接验证 beforeItemSelected 能否在平台替换查找串前拒绝过期候选。
+        val staleSnapshot = snapshotData.copy(
+            insertion = snapshotData.insertion.copy(
+                documentStamp = lookup.editor.document.modificationStamp - 1,
+            ),
+        )
+        var candidate: LookupElement? = stackCandidate
+        while (candidate != null) {
+            candidate.putUserData(COMPLETION_SNAPSHOT, staleSnapshot)
+            candidate = (candidate as? LookupElementDecorator<*>)?.delegate
+        }
+
+        val textBeforeSelection = myFixture.file.text
+        lookup.currentItem = stackCandidate
+        myFixture.finishLookup('\n')
+
+        assertEquals(
+            "过期候选必须在平台替换查找串前被拒绝，文档不得改变",
+            textBeforeSelection,
+            myFixture.file.text,
+        )
+        assertTrue(
+            myFixture.file.text.contains("value: Sta"),
+            "过期候选不得让 IntelliJ 替换用户当前前缀，实际：\n${myFixture.file.text}",
+        )
+        LookupManager.getInstance(project).hideActiveLookup()
     }
 
     /**

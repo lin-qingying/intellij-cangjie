@@ -38,15 +38,8 @@
             <add-to-group group-id="NewGroup"   anchor="before" relative-to-action="NewFile" />
         </action>
 
-        <!-- 显示宏展开结果的动作 -->
-        <action id="CangJie.ShowMacroExpansion"
-                class="org.cangnova.cangjie.macro.ui.ShowMacroExpansionAction"
-                text="Show Macro Expansion"
-                description="显示宏展开后的代码">
-            <keyboard-shortcut first-keystroke="control alt M" keymap="$default"/>
-            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
-            <add-to-group group-id="ToolsMenu" anchor="last"/>
-        </action>
+        <!-- 显示宏展开结果的动作：注册在宏责任域（modules/ide/macro 的 cangjie-macro.xml）——
+             base 不依赖宏模块，动作描述符留在这里会指向未进入 base 类路径的类。 -->
 
         <!-- CJPM 相关动作 -->
 

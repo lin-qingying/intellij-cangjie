@@ -9,4 +9,7 @@ dependencies {
     implementation(project(":modules:ide:base"))
     compileOnly(libs.cangjieCommonForIde)
     compileOnly(libs.cangjiePsiForIde)
+
+    testImplementation(kotlin("test"))
+    testImplementation(libs.junit4)
 }

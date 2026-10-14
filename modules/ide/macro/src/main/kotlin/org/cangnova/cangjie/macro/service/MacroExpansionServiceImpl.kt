@@ -25,13 +25,29 @@
 package org.cangnova.cangjie.macro.service
 
 import com.intellij.openapi.components.Service
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
+import kotlinx.coroutines.CancellationException
+import org.cangnova.cangjie.debugger.macro.MacroDebugSessionLauncher
 import org.cangnova.cangjie.macro.cache.MacroExpansionCache
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.psi.CjMacroExpression
 import org.cangnova.cangjie.result.CjResult
+import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
+
+/** 按展开请求所需能力，从已确认可用的候选引擎中选择提供者。 */
+internal fun selectProviderForOptions(
+    configuredProvider: MacroExpansionProvider,
+    availableAlternatives: List<MacroExpansionProvider>,
+    options: MacroExpansionOptions,
+): MacroExpansionProvider? {
+    if (!options.recursive || configuredProvider.engine.supportsRecursiveExpansion) return configuredProvider
+    return availableAlternatives.firstOrNull { it.engine.supportsRecursiveExpansion }
+}
 
 /**
  * 宏展开服务实现
@@ -59,7 +75,7 @@ import org.cangnova.cangjie.result.CjResult
  * 注册后，用户可在设置中选择或通过 [MacroExpansionSettings] 编程切换。
  */
 @Service(Service.Level.PROJECT)
-internal class MacroExpansionServiceImpl(private val project: Project) : MacroExpansionService {
+internal class MacroExpansionServiceImpl(private val project: Project) : MacroExpansionService, Disposable {
 
     private val logger = Logger.getInstance(MacroExpansionServiceImpl::class.java)
 
@@ -71,7 +87,20 @@ internal class MacroExpansionServiceImpl(private val project: Project) : MacroEx
      * 懒创建：每个工厂首次被选中时调用 [org.cangnova.cangjie.macro.service.MacroExpansionProviderFactory.createProvider]。
      * 由于服务是项目级单例，此 Map 的生命周期与项目一致。
      */
-    private val providerCache = mutableMapOf<String, MacroExpansionProvider>()
+    private val providerCache = ConcurrentHashMap<String, MacroExpansionProvider>()
+
+    /** 最近宏展开请求仅保留有限数量，不保留调用源码或生成文本。 */
+    private val recentRequests = MacroExpansionRequestHistory()
+
+    /** 同一文件版本、选项和操作的并发展开共享一次 provider 执行。 */
+    private val singleRequestDeduplicator = MacroExpansionRequestDeduplicator<
+        MacroExpansionRequestKey,
+        CjResult<MacroExpansionResult, MacroExpansionError>,
+    >()
+    private val fileRequestDeduplicator = MacroExpansionRequestDeduplicator<
+        MacroExpansionRequestKey,
+        CjResult<List<MacroExpansionResult>, MacroExpansionError>,
+    >()
 
     /** 所有注册的工厂（从 EP 获取） */
     private val factories: List<MacroExpansionProviderFactory>
@@ -79,7 +108,7 @@ internal class MacroExpansionServiceImpl(private val project: Project) : MacroEx
 
     /** 获取或创建提供者实例 */
     private fun getOrCreateProvider(factory: MacroExpansionProviderFactory): MacroExpansionProvider {
-        return providerCache.getOrPut(factory.engineId) { factory.createProvider(project) }
+        return providerCache.computeIfAbsent(factory.engineId) { factory.createProvider(project) }
     }
 
     /**
@@ -120,6 +149,24 @@ internal class MacroExpansionServiceImpl(private val project: Project) : MacroEx
         return getDefaultProvider()
     }
 
+    /** 只选择明确实现宏函数级调试契约且当前可用的 provider。 */
+    private fun selectMacroFunctionDebugProvider(): MacroFunctionDebugProvider? {
+        if (MacroDebugSessionLauncher.EP_NAME.extensionList.size != 1) return null
+        val preferredId = MacroExpansionSettings.getInstance(project).preferredEngineId
+        val orderedFactories = buildList {
+            factories.firstOrNull { it.engineId == preferredId }?.let(::add)
+            factories.filterNot { it.engineId == preferredId }.forEach(::add)
+        }
+        return orderedFactories.asSequence()
+            .map(::getOrCreateProvider)
+            .mapNotNull { provider ->
+                (provider as? MacroFunctionDebugProvider)?.takeIf {
+                    provider.engine.supportsMacroFunctionDebugging && provider.isAvailable(project)
+                }
+            }
+            .firstOrNull()
+    }
+
     override suspend fun expandMacro(
         macroExpression: CjMacroExpression,
         options: MacroExpansionOptions,
@@ -136,21 +183,59 @@ internal class MacroExpansionServiceImpl(private val project: Project) : MacroEx
         offset: Int,
         options: MacroExpansionOptions,
     ): CjResult<MacroExpansionResult, MacroExpansionError> {
-        if (options.useCache) {
-            cache.get(file, offset)?.let { cached ->
+        val startedAt = Instant.now()
+        val startedNanos = System.nanoTime()
+        val sourceDocumentModificationStamp = cache.documentModificationStamp(file)
+        val preferredEngineId = MacroExpansionSettings.getInstance(project).preferredEngineId
+        if (options.useCache && !options.forceRecompile) {
+            cache.get(file, offset, options, preferredEngineId)?.let { cached ->
                 logger.debug("缓存命中: ${file.path}:$offset")
-                return CjResult.Ok(cached.copy(source = MacroExpansionSource.Cache(
-                    (cached.source as? MacroExpansionSource.Engine)?.engine
-                )))
+                val result = cached.asCachedResult()
+                recordRequest("single", file, options, startedAt, startedNanos, listOf(result), cacheHit = true)
+                return CjResult.Ok(result)
             }
         }
 
-        val result = executeWithFallback { provider ->
-            provider.expandMacroAtOffset(project, file, offset, options)
+        val sharedResult = try {
+            singleRequestDeduplicator.execute(requestKey("single", file, options, offset)) {
+                executeWithFallback(options) { provider ->
+                    provider.expandMacroAtOffset(project, file, offset, options)
+                }
+            }
+        } catch (canceled: CancellationException) {
+            recordRequest("single", file, options, startedAt, startedNanos, canceled = true)
+            throw canceled
+        } catch (canceled: ProcessCanceledException) {
+            recordRequest("single", file, options, startedAt, startedNanos, canceled = true)
+            throw canceled
+        } catch (failure: Exception) {
+            recordRequest("single", file, options, startedAt, startedNanos, unexpectedFailure = failure)
+            throw failure
         }
 
-        if (result is CjResult.Ok && options.useCache) {
-            cache.put(file, offset, result.ok)
+        val providerResult = sharedResult.value
+        val result = when (providerResult) {
+            is CjResult.Ok -> CjResult.Ok(
+                providerResult.ok.withSourceDocumentModificationStamp(sourceDocumentModificationStamp),
+            )
+            is CjResult.Err -> providerResult
+        }
+        when (result) {
+            is CjResult.Ok -> recordRequest(
+                "single", file, options, startedAt, startedNanos,
+                listOf(result.ok), coalesced = sharedResult.joinedExistingRequest
+            )
+            is CjResult.Err -> recordRequest(
+                "single", file, options, startedAt, startedNanos,
+                error = result.err, coalesced = sharedResult.joinedExistingRequest
+            )
+        }
+
+        if (result is CjResult.Ok &&
+            options.useCache &&
+            cache.documentModificationStamp(file) == sourceDocumentModificationStamp
+        ) {
+            cache.put(file, offset, result.ok, options, preferredEngineId)
         }
         return result
     }
@@ -159,23 +244,63 @@ internal class MacroExpansionServiceImpl(private val project: Project) : MacroEx
         file: VirtualFile,
         options: MacroExpansionOptions,
     ): CjResult<List<MacroExpansionResult>, MacroExpansionError> {
-        if (options.useCache) {
-            cache.getForFile(file)?.let { cached ->
+        val startedAt = Instant.now()
+        val startedNanos = System.nanoTime()
+        val sourceDocumentModificationStamp = cache.documentModificationStamp(file)
+        val preferredEngineId = MacroExpansionSettings.getInstance(project).preferredEngineId
+        if (options.useCache && !options.forceRecompile) {
+            cache.getForFile(file, options, preferredEngineId)?.let { cached ->
                 logger.debug("文件缓存命中: ${file.path}")
-                return CjResult.Ok(cached.map { r ->
-                    r.copy(source = MacroExpansionSource.Cache(
-                        (r.source as? MacroExpansionSource.Engine)?.engine
-                    ))
-                })
+                val results = cached.map { r ->
+                    r.asCachedResult()
+                }
+                recordRequest("file", file, options, startedAt, startedNanos, results, cacheHit = true)
+                return CjResult.Ok(results)
             }
         }
 
-        val result = executeWithFallback { provider ->
-            provider.expandAllMacrosInFile(project, file, options)
+        val sharedResult = try {
+            fileRequestDeduplicator.execute(requestKey("file", file, options)) {
+                executeWithFallback(options) { provider ->
+                    provider.expandAllMacrosInFile(project, file, options)
+                }
+            }
+        } catch (canceled: CancellationException) {
+            recordRequest("file", file, options, startedAt, startedNanos, canceled = true)
+            throw canceled
+        } catch (canceled: ProcessCanceledException) {
+            recordRequest("file", file, options, startedAt, startedNanos, canceled = true)
+            throw canceled
+        } catch (failure: Exception) {
+            recordRequest("file", file, options, startedAt, startedNanos, unexpectedFailure = failure)
+            throw failure
         }
 
-        if (result is CjResult.Ok && options.useCache) {
-            cache.putForFile(file, result.ok)
+        val providerResult = sharedResult.value
+        val result = when (providerResult) {
+            is CjResult.Ok -> CjResult.Ok(
+                providerResult.ok.map { expansion ->
+                    expansion.withSourceDocumentModificationStamp(sourceDocumentModificationStamp)
+                },
+            )
+            is CjResult.Err -> providerResult
+        }
+        when (result) {
+            is CjResult.Ok -> recordRequest(
+                "file", file, options, startedAt, startedNanos,
+                result.ok, coalesced = sharedResult.joinedExistingRequest
+            )
+            is CjResult.Err -> recordRequest(
+                "file", file, options, startedAt, startedNanos,
+                error = result.err, coalesced = sharedResult.joinedExistingRequest
+            )
+        }
+
+        if (result is CjResult.Ok &&
+            options.useCache &&
+            cache.documentModificationStamp(file) == sourceDocumentModificationStamp
+        ) {
+            cache.putForFile(file, result.ok, options, preferredEngineId)
         }
         return result
     }
@@ -186,24 +311,75 @@ internal class MacroExpansionServiceImpl(private val project: Project) : MacroEx
         }
     }
 
+    override fun isMacroFunctionDebugAvailable(): Boolean = selectMacroFunctionDebugProvider() != null
+
+    override suspend fun debugMacroAtOffset(
+        file: VirtualFile,
+        offset: Int,
+        options: MacroExpansionOptions,
+    ): CjResult<Unit, MacroExpansionError> {
+        val provider = selectMacroFunctionDebugProvider()
+            ?: return CjResult.Err(
+                MacroExpansionError.EngineCapabilityUnavailable(
+                    CangJieMacroBundle.message("macro.capability.function.debugging"),
+                    CangJieMacroBundle.message("macro.engine.lspMacroServer.name"),
+                ),
+            )
+        return provider.debugMacroAtOffset(project, file, offset, options)
+    }
+
     override fun clearCache() = cache.clearAll()
 
     override fun clearCacheForFile(file: VirtualFile) = cache.invalidateCacheForFile(file)
 
+    override fun dispose() {
+        providerCache.values.filterIsInstance<Disposable>().forEach(Disposable::dispose)
+        providerCache.clear()
+    }
+
     /**
-     * 执行展开操作，主引擎失败时自动回退到其他可用引擎
+     * 执行展开操作，并先满足请求声明的引擎能力，再按失败策略回退
      *
-     * 回退条件：
+     * 能力选择：
+     * - 递归请求要求引擎能递归展开并返回嵌套来源区间；配置引擎不具备该能力时，
+     *   选择首个可用且具备能力的引擎。
+     * - 没有可用的能力匹配引擎时返回能力缺失错误，不把单层结果伪装成递归结果。
+     *
+     * 失败回退条件：
      * - 用户**未**显式选择引擎（使用默认引擎）
      * - 主引擎返回 [MacroExpansionError.CompilerUnavailable]、
      *   [MacroExpansionError.InternalError] 或 [MacroExpansionError.Timeout]
      *
-     * 当用户显式选择了引擎时，不进行自动回退，直接返回该引擎的结果。
+     * 失败回退只会尝试满足本次请求能力要求的引擎。显式引擎偏好仍约束一般失败回退，
+     * 但不会让不支持递归的引擎假称满足递归请求。
      */
     private suspend fun <T> executeWithFallback(
+        options: MacroExpansionOptions,
         action: suspend (MacroExpansionProvider) -> CjResult<T, MacroExpansionError>,
     ): CjResult<T, MacroExpansionError> {
-        val primary = selectProvider()
+        val configuredPrimary = selectProvider()
+        val alternatives = if (options.recursive && !configuredPrimary.engine.supportsRecursiveExpansion) {
+            factories.asSequence()
+                .filter { it.engineId != configuredPrimary.engine.id }
+                .map(::getOrCreateProvider)
+                .filter { it.engine.supportsRecursiveExpansion && it.isAvailable(project) }
+                .toList()
+        } else {
+            emptyList()
+        }
+        val primary = selectProviderForOptions(configuredPrimary, alternatives, options)
+            ?: return CjResult.Err(
+                MacroExpansionError.EngineCapabilityUnavailable(
+                    CangJieMacroBundle.message("macro.capability.recursive.expansion"),
+                    configuredPrimary.name,
+                ),
+            )
+        if (primary !== configuredPrimary) {
+            logger.info(
+                "${configuredPrimary.name} does not support recursive macro expansion; " +
+                    "using ${primary.name} for this request",
+            )
+        }
         if (!primary.isAvailable(project)) {
             return CjResult.Err(MacroExpansionError.CompilerUnavailable(CangJieMacroBundle.message("macro.error.provider.unavailable", primary.name)))
         }
@@ -217,7 +393,9 @@ internal class MacroExpansionServiceImpl(private val project: Project) : MacroEx
             val fallbackProvider = factories
                 .filter { it.engineId != primary.engine.id }
                 .map { getOrCreateProvider(it) }
-                .firstOrNull { it.isAvailable(project) }
+                .firstOrNull {
+                    (!options.recursive || it.engine.supportsRecursiveExpansion) && it.isAvailable(project)
+                }
 
             if (fallbackProvider != null) {
                 logger.warn(
@@ -242,31 +420,95 @@ internal class MacroExpansionServiceImpl(private val project: Project) : MacroEx
     /**
      * 获取当前服务诊断信息
      */
-    fun getDiagnostics(): ServiceDiagnostics {
+    override fun getDiagnostics(): MacroExpansionDiagnostics {
+        val activeEngineId = selectProvider().engine.id
         val allEngines = factories.map { factory ->
             val provider = getOrCreateProvider(factory)
-            EngineStatus(
+            MacroEngineStatus(
                 engineId = factory.engineId,
                 available = provider.isAvailable(project),
                 isDefault = factory.isDefault,
-                isActive = factory.engineId == selectProvider().engine.id,
+                isActive = factory.engineId == activeEngineId,
             )
         }
-        return ServiceDiagnostics(
+        val cacheStats = cache.getStats()
+        return MacroExpansionDiagnostics(
+            capturedAt = Instant.now(),
             engines = allEngines,
-            cacheStats = cache.getStats(),
+            cacheStats = MacroCacheStatus(
+                singleMacroEntries = cacheStats.singleMacroCacheSize,
+                fileEntries = cacheStats.fileCacheSize,
+            ),
+            recentRequests = recentRequests.snapshot(),
         )
     }
 
-    data class EngineStatus(
-        val engineId: String,
-        val available: Boolean,
-        val isDefault: Boolean,
-        val isActive: Boolean,
+    private fun requestKey(
+        operation: String,
+        file: VirtualFile,
+        options: MacroExpansionOptions,
+        offset: Int? = null,
+    ): MacroExpansionRequestKey = MacroExpansionRequestKey(
+        operation = operation,
+        filePath = file.path,
+        modificationStamp = file.modificationStamp,
+        documentModificationStamp = cache.documentModificationStamp(file),
+        offset = offset,
+        options = options,
+        preferredEngineId = MacroExpansionSettings.getInstance(project).preferredEngineId,
     )
 
-    data class ServiceDiagnostics(
-        val engines: List<EngineStatus>,
-        val cacheStats: MacroExpansionCache.CacheStats,
+    private fun recordRequest(
+        operation: String,
+        file: VirtualFile,
+        options: MacroExpansionOptions,
+        startedAt: Instant,
+        startedNanos: Long,
+        results: List<MacroExpansionResult> = emptyList(),
+        error: MacroExpansionError? = null,
+        unexpectedFailure: Throwable? = null,
+        cacheHit: Boolean = false,
+        canceled: Boolean = false,
+        coalesced: Boolean = false,
+    ) {
+        val source = results.firstOrNull()?.source
+        val engineId = when (source) {
+            is MacroExpansionSource.Engine -> source.engine.id
+            is MacroExpansionSource.Cache -> source.originalEngine?.id
+            null -> null
+        }
+        val log = MacroExpansionRequestLog(
+            startedAt = startedAt,
+            operation = operation,
+            filePath = file.path,
+            durationMs = ((System.nanoTime() - startedNanos) / 1_000_000).coerceAtLeast(0),
+            outcome = when {
+                canceled -> MacroExpansionRequestLog.Outcome.CANCELED
+                cacheHit -> MacroExpansionRequestLog.Outcome.CACHE_HIT
+                coalesced -> MacroExpansionRequestLog.Outcome.COALESCED
+                error != null || unexpectedFailure != null -> MacroExpansionRequestLog.Outcome.FAILURE
+                else -> MacroExpansionRequestLog.Outcome.SUCCESS
+            },
+            engineId = engineId,
+            macroCount = results.size,
+            recursive = options.recursive,
+            timeoutMs = options.timeoutMs,
+            failureKind = error?.failureKind
+                ?: unexpectedFailure?.let { MacroFailureKind.UNKNOWN },
+            failureMessage = error?.message ?: unexpectedFailure?.let { failure ->
+                "${failure::class.simpleName}: ${failure.message.orEmpty()}"
+            },
+        )
+        recentRequests.add(log)
+    }
+
+    private data class MacroExpansionRequestKey(
+        val operation: String,
+        val filePath: String,
+        val modificationStamp: Long,
+        val documentModificationStamp: Long,
+        val offset: Int?,
+        val options: MacroExpansionOptions,
+        val preferredEngineId: String,
     )
 }

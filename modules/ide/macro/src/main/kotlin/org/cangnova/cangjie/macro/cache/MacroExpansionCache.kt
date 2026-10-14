@@ -25,7 +25,12 @@
 package org.cangnova.cangjie.macro.cache
 
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.components.Service
+import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.event.DocumentListener
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
@@ -34,6 +39,7 @@ import com.intellij.openapi.vfs.newvfs.events.VFileContentChangeEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileDeleteEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import org.cangnova.cangjie.macro.service.MacroExpansionResult
+import org.cangnova.cangjie.macro.service.MacroExpansionOptions
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -55,7 +61,8 @@ class MacroExpansionCache(private val project: Project) : Disposable {
     private data class CacheEntry(
         val result: MacroExpansionResult,
         val timestamp: Long,
-        val fileModificationStamp: Long
+        val fileModificationStamp: Long,
+        val documentModificationStamp: Long,
     ) {
         /**
          * 检查缓存是否过期
@@ -70,7 +77,10 @@ class MacroExpansionCache(private val project: Project) : Disposable {
      */
     private data class CacheKey(
         val filePath: String,
-        val offset: Int
+        val offset: Int,
+        val recursive: Boolean,
+        val autoCompileMacros: Boolean,
+        val preferredEngineId: String,
     )
 
     /**
@@ -81,7 +91,14 @@ class MacroExpansionCache(private val project: Project) : Disposable {
     /**
      * 文件级缓存（存储文件中所有宏的展开结果）
      */
-    private val fileMacroCache = ConcurrentHashMap<String, FileCacheEntry>()
+    private data class FileCacheKey(
+        val filePath: String,
+        val recursive: Boolean,
+        val autoCompileMacros: Boolean,
+        val preferredEngineId: String,
+    )
+
+    private val fileMacroCache = ConcurrentHashMap<FileCacheKey, FileCacheEntry>()
 
     /**
      * 文件缓存条目
@@ -89,7 +106,8 @@ class MacroExpansionCache(private val project: Project) : Disposable {
     private data class FileCacheEntry(
         val results: List<MacroExpansionResult>,
         val timestamp: Long,
-        val fileModificationStamp: Long
+        val fileModificationStamp: Long,
+        val documentModificationStamp: Long,
     ) {
         fun isExpired(ttlMs: Long): Boolean {
             return System.currentTimeMillis() - timestamp > ttlMs
@@ -117,6 +135,11 @@ class MacroExpansionCache(private val project: Project) : Disposable {
                 }
             }
         })
+        EditorFactory.getInstance().eventMulticaster.addDocumentListener(object : DocumentListener {
+            override fun documentChanged(event: DocumentEvent) {
+                FileDocumentManager.getInstance().getFile(event.document)?.let(::invalidateCacheForFile)
+            }
+        }, this)
     }
 
     /**
@@ -126,8 +149,13 @@ class MacroExpansionCache(private val project: Project) : Disposable {
      * @param offset 偏移量
      * @return 缓存的结果，如果不存在或已过期则返回 null
      */
-    fun get(file: VirtualFile, offset: Int): MacroExpansionResult? {
-        val key = CacheKey(file.path, offset)
+    fun get(
+        file: VirtualFile,
+        offset: Int,
+        options: MacroExpansionOptions = MacroExpansionOptions.DEFAULT,
+        preferredEngineId: String = "",
+    ): MacroExpansionResult? {
+        val key = CacheKey(file.path, offset, options.recursive, options.autoCompileMacros, preferredEngineId)
         val entry = singleMacroCache[key] ?: return null
 
         // 检查是否过期
@@ -137,7 +165,9 @@ class MacroExpansionCache(private val project: Project) : Disposable {
         }
 
         // 检查文件是否已修改
-        if (entry.fileModificationStamp != file.modificationStamp) {
+        if (entry.fileModificationStamp != file.modificationStamp ||
+            entry.documentModificationStamp != documentModificationStamp(file)
+        ) {
             singleMacroCache.remove(key)
             return null
         }
@@ -152,12 +182,19 @@ class MacroExpansionCache(private val project: Project) : Disposable {
      * @param offset 偏移量
      * @param result 展开结果
      */
-    fun put(file: VirtualFile, offset: Int, result: MacroExpansionResult) {
-        val key = CacheKey(file.path, offset)
+    fun put(
+        file: VirtualFile,
+        offset: Int,
+        result: MacroExpansionResult,
+        options: MacroExpansionOptions = MacroExpansionOptions.DEFAULT,
+        preferredEngineId: String = "",
+    ) {
+        val key = CacheKey(file.path, offset, options.recursive, options.autoCompileMacros, preferredEngineId)
         val entry = CacheEntry(
             result = result,
             timestamp = System.currentTimeMillis(),
-            fileModificationStamp = file.modificationStamp
+            fileModificationStamp = file.modificationStamp,
+            documentModificationStamp = documentModificationStamp(file),
         )
         singleMacroCache[key] = entry
     }
@@ -168,18 +205,25 @@ class MacroExpansionCache(private val project: Project) : Disposable {
      * @param file 源文件
      * @return 缓存的结果列表，如果不存在或已过期则返回 null
      */
-    fun getForFile(file: VirtualFile): List<MacroExpansionResult>? {
-        val entry = fileMacroCache[file.path] ?: return null
+    fun getForFile(
+        file: VirtualFile,
+        options: MacroExpansionOptions = MacroExpansionOptions.DEFAULT,
+        preferredEngineId: String = "",
+    ): List<MacroExpansionResult>? {
+        val key = FileCacheKey(file.path, options.recursive, options.autoCompileMacros, preferredEngineId)
+        val entry = fileMacroCache[key] ?: return null
 
         // 检查是否过期
         if (entry.isExpired(cacheTtlMs)) {
-            fileMacroCache.remove(file.path)
+            fileMacroCache.remove(key)
             return null
         }
 
         // 检查文件是否已修改
-        if (entry.fileModificationStamp != file.modificationStamp) {
-            fileMacroCache.remove(file.path)
+        if (entry.fileModificationStamp != file.modificationStamp ||
+            entry.documentModificationStamp != documentModificationStamp(file)
+        ) {
+            fileMacroCache.remove(key)
             return null
         }
 
@@ -192,21 +236,34 @@ class MacroExpansionCache(private val project: Project) : Disposable {
      * @param file 源文件
      * @param results 展开结果列表
      */
-    fun putForFile(file: VirtualFile, results: List<MacroExpansionResult>) {
+    fun putForFile(
+        file: VirtualFile,
+        results: List<MacroExpansionResult>,
+        options: MacroExpansionOptions = MacroExpansionOptions.DEFAULT,
+        preferredEngineId: String = "",
+    ) {
         val entry = FileCacheEntry(
             results = results,
             timestamp = System.currentTimeMillis(),
-            fileModificationStamp = file.modificationStamp
+            fileModificationStamp = file.modificationStamp,
+            documentModificationStamp = documentModificationStamp(file),
         )
-        fileMacroCache[file.path] = entry
+        fileMacroCache[FileCacheKey(file.path, options.recursive, options.autoCompileMacros, preferredEngineId)] = entry
 
         // 同时更新单个宏缓存
         for (result in results) {
-            val key = CacheKey(file.path, result.startOffset)
+            val key = CacheKey(
+                file.path,
+                result.startOffset,
+                options.recursive,
+                options.autoCompileMacros,
+                preferredEngineId,
+            )
             val singleEntry = CacheEntry(
                 result = result,
                 timestamp = System.currentTimeMillis(),
-                fileModificationStamp = file.modificationStamp
+                fileModificationStamp = file.modificationStamp,
+                documentModificationStamp = documentModificationStamp(file),
             )
             singleMacroCache[key] = singleEntry
         }
@@ -219,11 +276,16 @@ class MacroExpansionCache(private val project: Project) : Disposable {
      */
     fun invalidateCacheForFile(file: VirtualFile) {
         val filePath = file.path
-        fileMacroCache.remove(filePath)
+        fileMacroCache.keys.removeIf { it.filePath == filePath }
 
         // 移除该文件相关的单个宏缓存
         singleMacroCache.keys.removeIf { it.filePath == filePath }
     }
+
+    internal fun documentModificationStamp(file: VirtualFile): Long =
+        ReadAction.compute<Long, RuntimeException> {
+            FileDocumentManager.getInstance().getDocument(file)?.modificationStamp ?: file.modificationStamp
+        }
 
     /**
      * 清除所有缓存

@@ -24,6 +24,7 @@
 
 package org.cangnova.cangjie.macro.service
 
+import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.util.registry.Registry
 import org.cangnova.cangjie.macro.engine.MacroExpansionEngine
 
@@ -74,12 +75,60 @@ data class MacroExpansionResult(
     val diagnostics: List<MacroDiagnostic> = emptyList(),
 
     /**
+     * 展开代码逐行对应的源位置锚点
+     *
+     * 与 [expandedText] 的行一一对应（第 i 项对应展开文本第 i 行）；
+     * 编译器未输出行号前缀时为空列表。
+     */
+    val lineAnchors: List<MacroLineAnchor> = emptyList(),
+
+    /**
+     * 本次展开耗时（毫秒）
+     *
+     * 缓存命中时为 0（未发生实际展开），面板据此区分「引擎实时展开」与「缓存回放」。
+     */
+    val elapsedMs: Long = 0,
+
+    /**
      * 展开结果的来源
      *
      * 使用 [MacroExpansionSource] 而非简单枚举，以支持携带引擎元信息。
      */
-    val source: MacroExpansionSource
+    val source: MacroExpansionSource,
+
+    /** 与这份展开结果对应的完整宏调用源码，用于展开前后 diff。 */
+    val sourceText: String? = null,
+
+    /** 展开输入的 IntelliJ 文档修改戳；预览创建后可据此拒绝过期的源码导航。 */
+    val sourceDocumentModificationStamp: Long? = null,
+) {
+    /** 展开文本各片段所属的宏层级；仅用于预览着色，不参与编译器语义。 */
+    internal var sourceContributions: List<MacroExpansionContribution> = emptyList()
+
+    /** cjc 执行宏时写入 stdout 的日志；不进入数据类构造器以保持既有 ABI。 */
+    internal var compilerStdout: String? = null
+}
+
+/** 一段展开文本的宏来源，用于区分递归展开中不同宏生成的代码。 */
+internal data class MacroExpansionContribution(
+    val textRange: TextRange,
+    val macroName: String,
+    val expansionDepth: Int,
 )
+
+/** 通过数据类 copy 附加服务元数据时，保留不属于构造器的引擎结果信息。 */
+internal fun MacroExpansionResult.withSourceDocumentModificationStamp(stamp: Long?): MacroExpansionResult =
+    copy(sourceDocumentModificationStamp = stamp).also { copyTransientExpansionMetadataTo(it) }
+
+/** 缓存命中需更新来源元数据，同时保留引擎返回的非构造器展开元信息。 */
+internal fun MacroExpansionResult.asCachedResult(): MacroExpansionResult = copy(
+    source = MacroExpansionSource.Cache((source as? MacroExpansionSource.Engine)?.engine)
+).also { copyTransientExpansionMetadataTo(it) }
+
+private fun MacroExpansionResult.copyTransientExpansionMetadataTo(target: MacroExpansionResult) {
+    target.sourceContributions = sourceContributions
+    target.compilerStdout = compilerStdout
+}
 
 /**
  * 宏 Token
@@ -132,6 +181,13 @@ enum class MacroTokenType {
 
 /**
  * 宏展开诊断信息
+ *
+ * 诊断的来源有两处，字段按二者并集设计：
+ * - 编译器 `diagReport` / 原生报错：带 [fileName] / [line] / [column]（指向**调用点**）与 [hint]；
+ * - 引擎自报的粗粒度信息：只有 [message]（如非零退出码时抓到的 stderr）。
+ *
+ * 当编译器报告 `.macrocall` 展开代码错误时，[expandedOffset] / [expandedLength] 指向展开文本，
+ * [callSiteLine] / [callSiteColumn] 则由逐行源锚点映回调用点。
  */
 data class MacroDiagnostic(
     /**
@@ -152,7 +208,54 @@ data class MacroDiagnostic(
     /**
      * 相关位置的长度（可选）
      */
-    val length: Int? = null
+    val length: Int? = null,
+
+    /**
+     * 辅助提示（`diagReport` 的 hint，编译器报错里 `^` 之后的那行）
+     */
+    val hint: String? = null,
+
+    /**
+     * 诊断所属源文件名（编译器报错的 `==> file:line:col:` 段）
+     */
+    val fileName: String? = null,
+
+    /**
+     * 诊断所在行号（1-based）
+     */
+    val line: Int? = null,
+
+    /** cjc 诊断所在 UTF-8 字节列号（1-based）；映入 IntelliJ 文档前必须转换。 */
+    val column: Int? = null,
+
+    /** 展开文本中的错误偏移量；用于从调用点诊断动作直接定位展开结果。 */
+    val expandedOffset: Int? = null,
+
+    /** 展开文本中错误范围的长度。 */
+    val expandedLength: Int? = null,
+
+    /** 由展开行锚点映回调用方源码的行号（1-based）。 */
+    val callSiteLine: Int? = null,
+
+    /** 由展开行锚点映回调用方源码的 UTF-8 字节列号（1-based）。 */
+    val callSiteColumn: Int? = null,
+
+    /** 调用方源码中应标记的长度；无精确 token 信息时为 null。 */
+    val callSiteLength: Int? = null,
+)
+
+/**
+ * 展开代码行 → 源位置锚点
+ *
+ * `.macrocall` 里每一行都带 `/* line.col */` 前缀，指向该段展开代码在**源文件**中的位置。
+ * 解析时前缀被剥离，锚点单独保留，供「展开块 → 调用点」的点击跳转使用。
+ *
+ * @param sourceLine 源文件行号（1-based）
+ * @param sourceColumn cjc 源文件 UTF-8 字节列号（1-based）
+ */
+data class MacroLineAnchor(
+    val sourceLine: Int,
+    val sourceColumn: Int
 )
 
 /**

@@ -23,6 +23,8 @@ object MacroMsgCodec {
     const val TYPE_EXIT_TASK: UByte = 4u
 
     // MacroEvalStatus
+    /** LSPMacroServer 并行请求结束时以 EVAL 携带已完成的宏调用结果。 */
+    const val STATUS_EVAL: UByte = 2u
     const val STATUS_SUCCESS: UByte = 3u
     const val STATUS_FAIL: UByte = 4u
     const val STATUS_FINISH: UByte = 6u
@@ -221,7 +223,8 @@ object MacroMsgCodec {
         val tokens: List<ParsedToken>,
         val diagnostics: List<ParsedDiagnostic>,
     ) {
-        val isSuccess: Boolean get() = status == STATUS_SUCCESS || status == STATUS_FINISH
+        /** LSPMacroServer 的并行请求在完成后仍序列化为 EVAL；失败则返回 FAIL。 */
+        val isSuccess: Boolean get() = status == STATUS_EVAL || status == STATUS_SUCCESS || status == STATUS_FINISH
         val isFailed:  Boolean get() = status == STATUS_FAIL
 
         /**

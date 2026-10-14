@@ -57,6 +57,10 @@ object LspMacroServerEngine : MacroExpansionEngine {
 
     override val supportsStreaming: Boolean = true
 
+    override val supportsMacroFunctionDebugging: Boolean = true
+
+    override val supportsRecursiveExpansion: Boolean = true
+
     override val requiresMacroCompilation: Boolean = true
 
     override val expansionGranularity: ExpansionGranularity = ExpansionGranularity.MACRO_CALL

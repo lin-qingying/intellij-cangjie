@@ -1,10 +1,10 @@
 <idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude" package="org.cangnova.cangjie.macro">
-    <dependencies>
-        <module name="org.cangnova.cangjie.foundation"/>
-        <module name="org.cangnova.cangjie.ide.ux"/>
-        <module name="org.cangnova.cangjie.domain.toolchain"/>
-        <module name="org.cangnova.cangjie.domain.projectModel"/>
-    </dependencies>
-
+    <!--
+      聚合宏责任域的描述片段，与其它模块描述符同构：只有 xi:include，不写
+      `<dependencies><module name="..."/></dependencies>`——平台只在宿主插件自己的 jar 内
+      按 `META-INF/<name>.xml` 查找 content module，跨 jar 的 `<module>` 依赖解析不到
+      （同一坑在 modules/test-support 的宿主描述符里有记）。模块间的真实依赖由 Gradle
+      依赖图负责，描述符不重复表达。
+    -->
     <xi:include href="/META-INF/cangjie-macro.xml"/>
 </idea-plugin>

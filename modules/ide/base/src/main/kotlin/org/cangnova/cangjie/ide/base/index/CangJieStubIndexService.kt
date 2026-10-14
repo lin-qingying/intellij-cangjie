@@ -72,8 +72,10 @@ class CangJieStubIndexService : StubIndexService() {
     override fun indexMainFunction(stub: CangJieMainFunctionStub, sink: IndexSink) =
         indexTopLevelDeclaration(stub, sink, CangJieStubIndexKeys.TOP_LEVEL_CALLABLE)
 
-    override fun indexMacroFunction(stub: CangJieMacroStub, sink: IndexSink) =
+    override fun indexMacroFunction(stub: CangJieMacroStub, sink: IndexSink) {
         indexTopLevelDeclaration(stub, sink, CangJieStubIndexKeys.TOP_LEVEL_CALLABLE)
+        indexTopLevelDeclaration(stub, sink, CangJieStubIndexKeys.TOP_LEVEL_MACRO)
+    }
 
     /**
      * 顶层 `let` / `var` 也属 `CALLABLE`（契约把「顶层函数、属性与宏」归在同一类）。

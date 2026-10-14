@@ -118,9 +118,42 @@ private fun computeLocalDocumentation(
             }
         }
 
+        element is CjMacroExpression -> {
+            val declaration = element.references
+                .mapNotNull { it.resolve() as? CjMacroDeclaration }
+                .singleOrNull()
+                ?: return null
+            return computeLocalDocumentation(declaration, element, quickNavigation)
+        }
+
+        element is CjNameReferenceExpression -> {
+            val macroExpression = (element.parent as? CjMacroExpression)
+                ?.takeIf { it.referenceExpression == element }
+                ?: return null
+            val declaration = macroExpression.references
+                .mapNotNull { it.resolve() as? CjMacroDeclaration }
+                .singleOrNull()
+                ?: return null
+            return computeLocalDocumentation(declaration, macroExpression, quickNavigation)
+        }
+
         element is CjDeclaration -> {
             return buildString {
                 renderCangJieDeclaration(element, quickNavigation)
+                if (element is CjMacroDeclaration) {
+                    append(
+                        HtmlChunk.fragment(
+                            HtmlChunk.br(),
+                            HtmlChunk.text("Expansion preview: available when a valid Cangjie SDK and expansion engine are configured."),
+                            HtmlChunk.br(),
+                            HtmlChunk.text("debugMacro launch configuration: unavailable."),
+                            HtmlChunk.br(),
+                            HtmlChunk.text(
+                                "cjc debug-mode limits: newline-sensitive calls, macro calls inside macro definitions, and parenthesized macro calls are unsupported.",
+                            ),
+                        ).toString(),
+                    )
+                }
             }
         }
 

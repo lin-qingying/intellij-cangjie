@@ -17,12 +17,18 @@
 package org.cangnova.cangjie.macro.server
 
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.openapi.progress.ProgressIndicator
+import com.intellij.openapi.progress.ProgressManager
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.macro.server.protocol.MacroMsgCodec
 import org.cangnova.cangjie.macro.server.protocol.PipeTransport
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import java.io.Closeable
 import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.withLock
 
 /**
@@ -52,14 +58,26 @@ class LspMacroServerClient(
     private val logger = Logger.getInstance(LspMacroServerClient::class.java)
 
     private val lock = ReentrantLock()
+    @Volatile
     private var serverProcess: LspMacroServerProcess? = null
+    @Volatile
     private var transport: PipeTransport? = null
+    private val processOutputListeners = CopyOnWriteArrayList<(String) -> Unit>()
 
     /** 服务端当前已加载的宏库路径集合，用于避免重复发送 DefLib */
     private var loadedLibPaths: Set<String> = emptySet()
 
     /** 客户端是否已连接且可用 */
     val isConnected: Boolean get() = serverProcess?.isAlive == true && transport != null
+
+    /** 供宏函数调试器附加到实际执行宏代码的服务端进程。 */
+    val processId: Long
+        get() = serverProcess?.processId ?: error("LSPMacroServer 客户端未连接")
+
+    /** 注册服务端标准输出监听器，供宏作者调试会话显示编译期日志。 */
+    fun addProcessOutputListener(listener: (String) -> Unit) {
+        processOutputListeners.add(listener)
+    }
 
     /**
      * 启动 LSPMacroServer 进程并建立管道连接
@@ -73,7 +91,12 @@ class LspMacroServerClient(
     fun start() = lock.withLock {
         check(!isConnected) { "LSPMacroServer 客户端已连接" }
 
-        val proc = LspMacroServerProcess(sdk, enableParallel)
+        val proc = LspMacroServerProcess(sdk, enableParallel) { output ->
+            processOutputListeners.forEach { listener ->
+                runCatching { listener(output) }
+                    .onFailure { logger.warn("LSPMacroServer 输出监听器失败: ${it.message}", it) }
+            }
+        }
         proc.start()
 
         // unifiedInputStream / unifiedOutputStream 在 Windows 下使用 JNA HANDLE 包装流，
@@ -135,15 +158,48 @@ class LspMacroServerClient(
      */
     fun expandMacros(
         calls: List<MacroMsgCodec.MacroCallInfo>,
+        timeoutMs: Long = 0,
+        indicator: ProgressIndicator? = ProgressManager.getGlobalProgressIndicator(),
     ): List<MacroMsgCodec.ParsedMacroResult> = lock.withLock {
         checkConnected()
+        val requestTransport = transport!!
+        val requestProcess = serverProcess
+        val startedAtNanos = System.nanoTime()
+        val finished = AtomicBoolean(false)
+        val termination = AtomicReference<RequestTermination?>(null)
+        val monitor = Thread({
+            while (!finished.get()) {
+                val reason = when {
+                    indicator?.isCanceled == true -> RequestTermination.CANCELED
+                    timeoutMs > 0 && System.nanoTime() - startedAtNanos >= timeoutMs * 1_000_000 ->
+                        RequestTermination.TIMED_OUT
+                    else -> null
+                }
+                if (reason != null && termination.compareAndSet(null, reason)) {
+                    // 此路径不能获取客户端锁：expandMacros 持有该锁，可能正阻塞在管道读取上。
+                    runCatching { requestTransport.close() }
+                    runCatching { requestProcess?.forceStop() }
+                    return@Thread
+                }
+                try {
+                    Thread.sleep(25)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+            }
+        }, "CangJie macro request monitor").apply {
+            isDaemon = true
+            start()
+        }
+
         try {
             calls.map { callInfo ->
+                indicator?.checkCanceled()
                 // 每条宏调用单独发送，等待一条 MacroResult 响应
                 val payload = MacroMsgCodec.buildMultiMacroCalls(listOf(callInfo))
-                transport!!.send(payload)
+                requestTransport.send(payload)
 
-                val response = transport!!.receive()
+                val response = requestTransport.receive()
                 val msgType = MacroMsgCodec.getMsgType(response)
                 if (msgType != MacroMsgCodec.TYPE_MACRO_RESULT) {
                     throw LspMacroServerException(
@@ -158,10 +214,23 @@ class LspMacroServerClient(
         } catch (e: LspMacroServerException) {
             throw e
         } catch (e: java.io.IOException) {
+            when (termination.get()) {
+                RequestTermination.CANCELED -> throw ProcessCanceledException(e)
+                RequestTermination.TIMED_OUT -> throw LspMacroServerRequestTimeoutException(timeoutMs, e)
+                null -> Unit
+            }
             throw LspMacroServerException(
                 e.message ?: CangJieMacroBundle.message("macro.lsp.error.process.exited"), e
             )
+        } finally {
+            finished.set(true)
+            monitor.interrupt()
         }
+    }
+
+    private enum class RequestTermination {
+        CANCELED,
+        TIMED_OUT,
     }
 
     /**
@@ -207,6 +276,12 @@ class LspMacroServerClient(
         }
     }
 }
+
+/** LSP 宏请求超过 IDE 展开超时后用于恢复为结构化超时诊断。 */
+class LspMacroServerRequestTimeoutException(
+    val timeoutMs: Long,
+    cause: Throwable,
+) : Exception("LSPMacroServer request timed out after ${timeoutMs}ms", cause)
 
 /** LSPMacroServer 通信异常 */
 class LspMacroServerException(message: String, cause: Throwable? = null) :

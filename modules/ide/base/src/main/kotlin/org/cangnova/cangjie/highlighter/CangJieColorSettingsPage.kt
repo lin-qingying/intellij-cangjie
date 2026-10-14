@@ -54,7 +54,7 @@ class CangJieColorSettingsPage : ColorSettingsPage, RainbowColorSettingsPage {
 }
 
 // 宏调用
-<MACRO_CALL>@derive</MACRO_CALL>[<STRING>"a"</STRING>]
+<MACRO_CALL>@derive</MACRO_CALL>[<MACRO_ESCAPE>\@</MACRO_ESCAPE>]
 
 // 接口声明
 <KEYWORD>interface</KEYWORD> <INTERFACE>Printable</INTERFACE> {
@@ -246,6 +246,7 @@ class CangJieColorSettingsPage : ColorSettingsPage, RainbowColorSettingsPage {
             // 宏
             CangJieHighlightingBundle.message("highlighter.descriptor.text.macro.declaration") to CangJieHighlightingColors.MACRO_DECLARATION,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.macro.call") to CangJieHighlightingColors.MACRO_CALL,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.macro.escape") to CangJieHighlightingColors.MACRO_ESCAPE,
 
             // 其他
             CangJieHighlightingBundle.message("highlighter.descriptor.text.debug.info") to CangJieHighlightingColors.DEBUG_INFO,

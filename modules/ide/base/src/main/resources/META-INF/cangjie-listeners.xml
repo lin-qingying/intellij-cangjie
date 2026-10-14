@@ -26,7 +26,8 @@
 
 
     <projectListeners>
-
+        <listener class="org.cangnova.cangjie.ide.base.completion.CangJieCompletionLookupListener"
+                  topic="com.intellij.codeInsight.lookup.LookupManagerListener"/>
 
         <!--        <listener class="org.cangnova.cangjie.ide.status.CjExternalLinterWidgetUpdater"-->
         <!--                  topic="com.linqingying.cangjie.cjpm.project.model.CjpmProjectsService$CjpmProjectsListener"/>-->

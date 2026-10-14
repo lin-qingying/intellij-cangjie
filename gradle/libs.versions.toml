@@ -90,6 +90,9 @@ reflections = { module = "org.reflections:reflections", version.ref = "reflectio
 # CangJie 上游 for-ide 系列依赖
 cangjieCommonForIde = { module = "org.cangnova.cangjie:cangjie-frontend-common-for-ide", version.ref = "cangjie" }
 cangjiePsiForIde = { module = "org.cangnova.cangjie:cangjie-frontend-psi-for-ide", version.ref = "cangjie" }
+# flatbuffers 生成物（`MacroMsgFormat.*` 等）的唯一来源是上游 `:flatbuffers-gen`：
+# settings.gradle.kts 已把该坐标替换成上游工程，宿主侧不再另存一份生成源码。
+cangjieFlatbuffersGen = { module = "org.cangnova.cangjie:flatbuffers-gen", version.ref = "cangjie" }
 cangjieCodeInsightCompletionForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-completion-for-ide", version.ref = "cangjie" }
 cangjieCodeInsightForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-for-ide", version.ref = "cangjie" }
 cangjieCodeInsightFormattingForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-formatting-for-ide", version.ref = "cangjie" }
@@ -99,6 +102,7 @@ cangjieCodeInsightRefactoringForIde = { module = "org.cangnova.cangjie:cangjie-f
 cangjieCfirForIde = { module = "org.cangnova.cangjie:cangjie-frontend-cfir-for-ide", version.ref = "cangjie" }
 cangjieAnalysisApiForIde = { module = "org.cangnova.cangjie:cangjie-frontend-analysis-api-for-ide", version.ref = "cangjie" }
 cangjieAnalysisApiCfirForIde = { module = "org.cangnova.cangjie:cangjie-frontend-analysis-api-cfir-for-ide", version.ref = "cangjie" }
+cangjieMacroProcess = { module = "org.cangnova.cangjie:macro-process", version.ref = "cangjie" }
 cangjieAnalysisApiStandaloneForIde = { module = "org.cangnova.cangjie:cangjie-frontend-analysis-api-standalone-for-ide", version.ref = "cangjie" }
 
 # CangJie 上游测试依赖

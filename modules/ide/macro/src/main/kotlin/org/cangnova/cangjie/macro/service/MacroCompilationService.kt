@@ -154,7 +154,12 @@ data class MacroCompilationOptions(
     /**
      * 自定义输出目录，null 表示使用默认目录
      */
-    val outputDir: java.nio.file.Path? = null
+    val outputDir: java.nio.file.Path? = null,
+
+    /**
+     * 编译带调试信息的宏库（`-g -O0`），供宏函数断点和单步使用。
+     */
+    val debugSymbols: Boolean = false,
 ) {
     companion object {
         val DEFAULT get() = MacroCompilationOptions()

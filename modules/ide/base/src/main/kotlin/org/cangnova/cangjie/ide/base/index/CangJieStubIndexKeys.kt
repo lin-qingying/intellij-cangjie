@@ -21,7 +21,7 @@ import org.cangnova.cangjie.psi.CjDeclaration
 /**
  * 仓颉**宿主符号索引**的键（任务 6.6②，方案见 `design-6.6-persistent-symbol-index.md`）。
  *
- * 四个键与 `CaSymbolIndexEntryKind` 一一对应：读侧拿到命中元素就知道 kind，不必再判类型。
+ * 四个语义键与 `CaSymbolIndexEntryKind` 一一对应；宏专用键供 IDE 宏解析使用。
  * 键值只放**声明的短名**——包名、所属类型都能从命中元素的 stub/PSI 求出；放进键值只会让
  * 索引变大并增加失效面。
  *
@@ -34,7 +34,7 @@ object CangJieStubIndexKeys {
      * **任何影响「键 → 元素」映射的改动（写侧钩子语义、短名口径、键的增删）都必须 +1**：
      * 版本是平台重建索引的唯一依据，忘了升级的表现是「候选少或错」而没有任何报错。
      */
-    const val VERSION: Int = 1
+    const val VERSION: Int = 2
 
     /** 类、结构体、接口、枚举等类状顶层声明。 */
     val TOP_LEVEL_CLASS_LIKE: StubIndexKey<String, CjDeclaration> =
@@ -47,6 +47,10 @@ object CangJieStubIndexKeys {
     /** 顶层函数、属性与宏（`CaSymbolIndexEntryKind.CALLABLE` 的三类）。 */
     val TOP_LEVEL_CALLABLE: StubIndexKey<String, CjDeclaration> =
         StubIndexKey.createIndexKey("cangjie.toplevel.callable")
+
+    /** 顶层宏声明；与普通可调用声明分开，避免 completion 扫描所有函数和属性。 */
+    val TOP_LEVEL_MACRO: StubIndexKey<String, CjDeclaration> =
+        StubIndexKey.createIndexKey("cangjie.toplevel.macro")
 
     /** 枚举构造器（枚举值）。 */
     val ENUM_CONSTRUCTOR: StubIndexKey<String, CjDeclaration> =

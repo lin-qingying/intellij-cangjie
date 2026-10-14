@@ -27,11 +27,14 @@ package org.cangnova.cangjie.macro.compiler
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.CapturingProcessHandler
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.util.io.systemIndependentPath
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
@@ -81,6 +84,11 @@ class CompilerMacroCompilationProvider(private val project: Project) {
      */
     @Volatile
     var compiledMacroPackageDirs: List<String> = emptyList()
+        private set
+
+    /** 宏函数调试构建独立记录，避免覆盖普通展开引擎使用的宏库搜索路径。 */
+    @Volatile
+    var debugCompiledMacroPackageDirs: List<String> = emptyList()
         private set
 
     /**
@@ -138,6 +146,10 @@ class CompilerMacroCompilationProvider(private val project: Project) {
             }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
             CjResult.Err(MacroCompilationError.Timeout(options.timeoutMs))
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             CjResult.Err(MacroCompilationError.InternalError(e.message ?: CangJieMacroBundle.message("macro.error.unknown"), e))
         }
@@ -171,6 +183,10 @@ class CompilerMacroCompilationProvider(private val project: Project) {
             }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
             CjResult.Err(MacroCompilationError.Timeout(options.timeoutMs))
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             CjResult.Err(MacroCompilationError.InternalError(e.message ?: CangJieMacroBundle.message("macro.error.unknown"), e))
         }
@@ -246,7 +262,7 @@ class CompilerMacroCompilationProvider(private val project: Project) {
             .flatMap { it.sourceSets }
             .flatMap { it.outputDirectory }
 
-        val outputDir = if (existingOutputDirs.isNotEmpty()) {
+        val defaultOutputDir = if (existingOutputDirs.isNotEmpty()) {
             // 使用已存在的输出目录作为基础
             val baseDir = existingOutputDirs.first()
             if (targetPlatform != null) {
@@ -264,6 +280,8 @@ class CompilerMacroCompilationProvider(private val project: Project) {
         } else {
             Files.createTempDirectory("cj-macro-build").toFile()
         }
+        val outputDir = options.outputDir?.toFile()
+            ?: if (options.debugSymbols) File(defaultOutputDir, "macro-debug") else defaultOutputDir
         Files.createDirectories(outputDir.toPath())
 
         for (packageDir in packageDirs) {
@@ -277,11 +295,13 @@ class CompilerMacroCompilationProvider(private val project: Project) {
                 // cjc -p <src_dir> --compile-macro -o <target_dir>
                 val commandLine = GeneralCommandLine().apply {
                     exePath = sdk.getExecutable("cjc").systemIndependentPath
-                    addParameter("-p")
-                    addParameter(packageDir)
-                    addParameter("--compile-macro")
-                    addParameter("-o")
-                    addParameter(outputDir.absolutePath)
+                    addParameters(
+                        MacroCompilerArguments.compilePackage(
+                            packageDir = packageDir,
+                            outputDir = outputDir.toPath(),
+                            debugSymbols = options.debugSymbols,
+                        )
+                    )
 
                     // 设置工作目录为输出目录，避免编译器在 IDE 安装目录下生成中间文件
                     workDirectory = outputDir
@@ -293,10 +313,14 @@ class CompilerMacroCompilationProvider(private val project: Project) {
                 logger.debug("执行宏编译命令: ${commandLine.commandLineString}")
 
                 val handler = CapturingProcessHandler(commandLine)
-                val output = handler.runProcess(
-                    (options.timeoutMs.takeIf { it > 0 }
-                        ?: Registry.intValue("cangjie.macro.compilation.timeout.ms").toLong()).toInt()
-                )
+                val timeoutMs = (options.timeoutMs.takeIf { it > 0 }
+                    ?: Registry.intValue("cangjie.macro.compilation.timeout.ms").toLong()).toInt()
+                val indicator = ProgressManager.getGlobalProgressIndicator()
+                val output = if (indicator != null) {
+                    handler.runProcessWithProgressIndicator(indicator, timeoutMs)
+                } else {
+                    handler.runProcess(timeoutMs)
+                }
 
                 if (output.exitCode != 0) {
                     logger.warn("宏包编译失败 ($packageDir): ${output.stderr}")
@@ -307,14 +331,22 @@ class CompilerMacroCompilationProvider(private val project: Project) {
                 allCompiledOutputDirs.add(outputDir.absolutePath)
                 allOutput.appendLine(output.stdout)
                 allOutput.appendLine(output.stderr)
+            } catch (e: ProcessCanceledException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logger.warn("编译宏包失败 ($packageDir): ${e.message}")
                 allOutput.appendLine(CangJieMacroBundle.message("macro.compilation.output.exception", packageDir, e.message ?: ""))
             }
         }
 
-        // 更新已编译的宏包输出目录列表（用于添加到 import path）
-        compiledMacroPackageDirs = allCompiledOutputDirs
+        // 普通与调试产物分开记录，避免 attach 调试所需的 -g -O0 输出污染普通展开路径。
+        if (options.debugSymbols) {
+            debugCompiledMacroPackageDirs = allCompiledOutputDirs
+        } else {
+            compiledMacroPackageDirs = allCompiledOutputDirs
+        }
 
         val compilationTime = System.currentTimeMillis() - startTime
 

@@ -48,6 +48,14 @@ if (!cangjieUpstreamRoot.resolve("settings.gradle.kts").isFile) {
 
 includeBuild(cangjieUpstreamRoot) {
     dependencySubstitution {
+        // flatbuffers 生成物：宏 LSP 协议（MacroMsgFormat）的 Kotlin 源码由上游
+        // `:flatbuffers-gen` 从 .fbs 生成并入库，宿主侧只消费，不复制。
+        substitute(module("org.cangnova.cangjie:flatbuffers-gen"))
+            .using(project(":flatbuffers-gen"))
+        // 宏语义构造直接复用上游协议执行器；从同一 composite build 解析，避免 IDE 插件
+        // 为该一方模块依赖私有 Maven 仓库凭据。
+        substitute(module("org.cangnova.cangjie:macro-process"))
+            .using(project(":macro:macro-process"))
         substitute(module("org.cangnova.cangjie:cangjie-frontend-common-for-ide"))
             .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-common-for-ide-module"))
         substitute(module("org.cangnova.cangjie:cangjie-frontend-psi-for-ide"))

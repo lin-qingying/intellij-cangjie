@@ -75,6 +75,16 @@ interface MacroExpansionService {
         options: MacroExpansionOptions = MacroExpansionOptions.DEFAULT
     ): CjResult<MacroExpansionResult, MacroExpansionError>
 
+    /** 当前是否存在可完成 attach、执行与进程回收的宏函数调试引擎。 */
+    fun isMacroFunctionDebugAvailable(): Boolean
+
+    /** 在宏函数执行前启动调试会话，并在该调用实际运行期间保留执行进程。 */
+    suspend fun debugMacroAtOffset(
+        file: VirtualFile,
+        offset: Int,
+        options: MacroExpansionOptions = MacroExpansionOptions.DEFAULT,
+    ): CjResult<Unit, MacroExpansionError>
+
     /**
      * 展开文件中的所有宏
      *
@@ -86,6 +96,9 @@ interface MacroExpansionService {
         file: VirtualFile,
         options: MacroExpansionOptions = MacroExpansionOptions.DEFAULT
     ): CjResult<List<MacroExpansionResult>, MacroExpansionError>
+
+    /** 获取当前引擎、缓存和最近宏展开请求的诊断快照。 */
+    fun getDiagnostics(): MacroExpansionDiagnostics
 
     /**
      * 检查服务是否可用

@@ -20,7 +20,7 @@ import com.intellij.psi.stubs.StubIndexKey
 import org.cangnova.cangjie.psi.CjDeclaration
 
 /**
- * 四个索引扩展：把 [CangJieStubIndexKeys] 的键接到平台的字符串 stub 索引上。
+ * 索引扩展：把 [CangJieStubIndexKeys] 的键接到平台的字符串 stub 索引上。
  *
  * 形如「一个类一个文件」是平台的既有形状（`StringStubIndexExtension` 一族），
  * 这里不抽象公共基类：四个类的差异只有键，多一层间接反而让注册 XML 与键对不上号。
@@ -41,6 +41,13 @@ class CangJieTopLevelTypeAliasIndex : StringStubIndexExtension<CjDeclaration>() 
 /** 顶层可调用（函数 / 属性 / 宏）索引。 */
 class CangJieTopLevelCallableIndex : StringStubIndexExtension<CjDeclaration>() {
     override fun getKey(): StubIndexKey<String, CjDeclaration> = CangJieStubIndexKeys.TOP_LEVEL_CALLABLE
+
+    override fun getVersion(): Int = CangJieStubIndexKeys.VERSION
+}
+
+/** 顶层宏声明专用索引。 */
+class CangJieTopLevelMacroIndex : StringStubIndexExtension<CjDeclaration>() {
+    override fun getKey(): StubIndexKey<String, CjDeclaration> = CangJieStubIndexKeys.TOP_LEVEL_MACRO
 
     override fun getVersion(): Int = CangJieStubIndexKeys.VERSION
 }

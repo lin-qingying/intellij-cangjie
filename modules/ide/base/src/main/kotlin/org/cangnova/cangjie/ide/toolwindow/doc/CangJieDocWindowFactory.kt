@@ -60,6 +60,7 @@ class CangJieDocWindowFactory : ToolWindowFactory, DumbAware {
 //                versionRef.set(urls?.keySet()?.firstOrNull() ?: "")
             } catch (e: Exception) {
                 e.printStackTrace()
+
             }
 
             SwingUtilities.invokeLater {

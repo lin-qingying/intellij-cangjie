@@ -3,7 +3,7 @@
         <fileType name="CangJie"
                   language="CangJie"
                   implementationClass="org.cangnova.cangjie.lang.CangJieFileType"
-                  extensions="cj"
+                  extensions="cj;macrocall"
                   fieldName="INSTANCE"/>
 
         <!-- 双后缀必须使用 patterns，不能注册为单后缀 d 或 cjd。 -->

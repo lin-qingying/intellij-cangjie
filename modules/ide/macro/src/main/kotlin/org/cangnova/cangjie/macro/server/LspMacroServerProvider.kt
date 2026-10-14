@@ -25,18 +25,23 @@
 package org.cangnova.cangjie.macro.server
 
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.editor.Document
+import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiManager
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.lang.ASTNode
+import com.intellij.openapi.Disposable
 import com.intellij.psi.PsiElement
 import org.cangnova.cangjie.macro.engine.MacroExpansionEngine
+import org.cangnova.cangjie.debugger.macro.MacroDebugSessionLauncher
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.macro.server.protocol.MacroMsgCodec
 import org.cangnova.cangjie.macro.service.*
@@ -50,6 +55,8 @@ import org.cangnova.cangjie.result.CjResult
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import java.io.File
+import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 基于 LSPMacroServer 的宏展开提供者
@@ -75,7 +82,7 @@ import java.io.File
  * @see LspMacroServerEngine 引擎元信息（委托给此 object）
  */
 class LspMacroServerProvider(private val project: Project) :
-    MacroExpansionProvider, MacroExpansionEngine by LspMacroServerEngine {
+    MacroExpansionProvider, MacroFunctionDebugProvider, MacroExpansionEngine by LspMacroServerEngine, Disposable {
 
     private val logger = Logger.getInstance(LspMacroServerProvider::class.java)
 
@@ -87,6 +94,9 @@ class LspMacroServerProvider(private val project: Project) :
     // 懒初始化：首次展开时启动
     @Volatile
     private var client: LspMacroServerClient? = null
+
+    /** 调试专用连接与普通预览隔离，并由 DAP session 停止事件释放。 */
+    private val debugClient = AtomicReference<LspMacroServerClient?>()
 
     override val name: String = LspMacroServerEngine.displayName
 
@@ -169,6 +179,12 @@ class LspMacroServerProvider(private val project: Project) :
 
                 return@withContext result
 
+            } catch (e: LspMacroServerRequestTimeoutException) {
+                CjResult.Err(MacroExpansionError.Timeout(e.timeoutMs))
+            } catch (e: ProcessCanceledException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: LspMacroServerException) {
                 logger.warn("LSPMacroServer 通信异常: ${e.message}")
                 CjResult.Err(
@@ -187,6 +203,103 @@ class LspMacroServerProvider(private val project: Project) :
                 // 避免残留进程占用 DLL 文件锁或系统资源
                 resetClient()
             }
+        }
+    }
+
+    override suspend fun debugMacroAtOffset(
+        project: Project,
+        file: VirtualFile,
+        offset: Int,
+        options: MacroExpansionOptions,
+    ): CjResult<Unit, MacroExpansionError> = withContext(Dispatchers.IO) {
+        val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk()
+            ?: return@withContext CjResult.Err(MacroExpansionError.SdkNotConfigured())
+        if (!sdk.isValid) {
+            return@withContext CjResult.Err(
+                MacroExpansionError.CompilerUnavailable(CangJieMacroBundle.message("macro.error.sdk.invalid")),
+            )
+        }
+        if (!hasMacroCallAtOffset(file, offset)) {
+            return@withContext CjResult.Err(MacroExpansionError.MacroNotFound("offset=$offset"))
+        }
+        val launcher = MacroDebugSessionLauncher.EP_NAME.extensionList.singleOrNull()
+            ?: return@withContext CjResult.Err(
+                MacroExpansionError.EngineCapabilityUnavailable(
+                    CangJieMacroBundle.message("macro.capability.function.debugging"),
+                    LspMacroServerEngine.displayName,
+                ),
+            )
+
+        val compileResult = MacroCompilationService.getInstance(project).compileAllMacrosInProject(
+            MacroCompilationOptions(
+                forceRecompile = true,
+                timeoutMs = options.timeoutMs,
+                debugSymbols = true,
+            ),
+        )
+        if (compileResult is CjResult.Err) {
+            return@withContext CjResult.Err(
+                MacroExpansionError.InternalError(compileResult.err.message, compileResult.err),
+            )
+        }
+
+        val macroLibPaths = findMacroLibsFromProjectOutput(sdk, debugSymbols = true)
+        if (macroLibPaths.isEmpty()) {
+            return@withContext CjResult.Err(
+                MacroExpansionError.CompilerUnavailable(CangJieMacroBundle.message("macro.error.no.macro.libs")),
+            )
+        }
+
+        val sessionClient = LspMacroServerClient(sdk, enableParallel = true)
+        if (!debugClient.compareAndSet(null, sessionClient)) {
+            return@withContext CjResult.Err(
+                MacroExpansionError.UnsupportedOperation("A macro function debug session is already active"),
+            )
+        }
+        var sessionOwnsClient = false
+        try {
+            sessionClient.start()
+            sessionClient.loadLibs(macroLibPaths)
+            val serverExecutable = resolveExecutable(sdk).toPath()
+            val workingDirectory = Path.of(file.parent?.path ?: project.basePath ?: ".")
+            val outputSink = launcher.attachToMacroProcess(
+                project = project,
+                processId = sessionClient.processId,
+                executable = serverExecutable,
+                workingDirectory = workingDirectory,
+                onSessionStopped = { closeDebugClient(sessionClient) },
+            )
+            sessionClient.addProcessOutputListener(outputSink::publish)
+            sessionOwnsClient = true
+
+            val result = expandViaMultiMacroCalls(
+                project = project,
+                file = file,
+                sdk = sdk,
+                lspClient = sessionClient,
+                options = options.copy(recursive = false, autoCompileMacros = false, useCache = false),
+                macroLibPaths = macroLibPaths,
+                targetOffset = offset,
+            )
+            when (result) {
+                is CjResult.Err -> CjResult.Err(result.err)
+                is CjResult.Ok -> if (result.ok.isEmpty()) {
+                    CjResult.Err(MacroExpansionError.MacroNotFound("offset=$offset"))
+                } else {
+                    CjResult.Ok(Unit)
+                }
+            }
+        } catch (e: LspMacroServerRequestTimeoutException) {
+            CjResult.Err(MacroExpansionError.Timeout(e.timeoutMs))
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("宏函数调试启动或执行失败: ${e.message}", e)
+            CjResult.Err(MacroExpansionError.InternalError(e.message ?: CangJieMacroBundle.message("macro.error.unknown"), e))
+        } finally {
+            if (!sessionOwnsClient) closeDebugClient(sessionClient)
         }
     }
 
@@ -214,9 +327,28 @@ class LspMacroServerProvider(private val project: Project) :
      *
      * 应在项目关闭时调用（由 [LspMacroServerService] 负责）。
      */
-    fun dispose() {
+    override fun dispose() {
         resetClient()
+        debugClient.getAndSet(null)?.let { sessionClient ->
+            runCatching { sessionClient.close() }
+                .onFailure { logger.warn("关闭宏函数调试服务端失败: ${it.message}", it) }
+        }
     }
+
+    private fun closeDebugClient(expected: LspMacroServerClient) {
+        if (debugClient.compareAndSet(expected, null)) {
+            runCatching { expected.close() }
+                .onFailure { logger.warn("关闭宏函数调试服务端失败: ${it.message}", it) }
+        }
+    }
+
+    private fun hasMacroCallAtOffset(file: VirtualFile, offset: Int): Boolean =
+        ReadAction.compute<Boolean, RuntimeException> {
+            val cjFile = PsiManager.getInstance(project).findFile(file) as? CjFile ?: return@compute false
+            PsiTreeUtil.findChildrenOfType(cjFile, CjMacroExpression::class.java).any { expression ->
+                offset >= expression.textRange.startOffset && offset <= expression.textRange.endOffset
+            }
+        }
 
     // ─── 私有方法 ──────────────────────────────────────────────────────────────
 
@@ -297,12 +429,18 @@ class LspMacroServerProvider(private val project: Project) :
         sdk: CjSdk,
         lspClient: LspMacroServerClient,
         options: MacroExpansionOptions,
+        macroLibPaths: List<String> = findMacroLibsFromProjectOutput(sdk),
+        targetOffset: Int? = null,
     ): CjResult<List<MacroExpansionResult>, MacroExpansionError> {
         // Step 1: PSI 提取（ReadAction 中执行）
         val extractedCalls = try {
             ReadAction.compute<List<ExtractedMacroCall>, Exception> {
-                extractMacroCallsFromPsi(project, file, sdk)
+                extractMacroCallsFromPsi(project, file, sdk, macroLibPaths)
             }
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("从 PSI 提取宏调用失败: ${e.message}", e)
             return CjResult.Err(
@@ -310,16 +448,22 @@ class LspMacroServerProvider(private val project: Project) :
             )
         }
 
-        if (extractedCalls.isEmpty()) {
+        val callsToExpand = if (targetOffset == null) extractedCalls else extractedCalls.filter { call ->
+            targetOffset >= call.startOffset && targetOffset <= call.endOffset
+        }
+        if (callsToExpand.isEmpty()) {
             return CjResult.Ok(emptyList())
         }
 
         // Step 2: 逐条发送宏调用请求（协议要求每条单独发送，每次接收一条 MacroResult 响应）
         // LspMacroServerException（含管道断开）由外层 expandAllMacrosInFile 统一处理并 resetClient
-        val lspResults = lspClient.expandMacros(extractedCalls.map { it.callInfo })
+        val lspResults = lspClient.expandMacros(
+            callsToExpand.map { it.callInfo },
+            timeoutMs = options.timeoutMs,
+        )
 
         // Step 3: 转换结果（跳过展开失败的宏调用）
-        val results = extractedCalls.zip(lspResults).mapNotNull { (extracted, lspResult) ->
+        val results = callsToExpand.zip(lspResults).mapNotNull { (extracted, lspResult) ->
             if (lspResult.isFailed) {
                 logger.debug("宏调用展开失败 (${extracted.callInfo.methodName}): ${lspResult.diagnostics}")
                 null
@@ -331,7 +475,10 @@ class LspMacroServerProvider(private val project: Project) :
                             1 -> DiagnosticLevel.WARNING
                             else -> DiagnosticLevel.ERROR
                         },
-                        message = if (d.hint.isNotEmpty()) "${d.message} (${d.hint})" else d.message,
+                        message = d.message,
+                        // hint 单独保留：annotator 用 tooltip 呈现，不把它揉进 message，
+                        // 否则「诊断落在调用点」时正文里会混着两种语义。
+                        hint = d.hint.takeIf { it.isNotEmpty() },
                     )
                 }
                 MacroExpansionResult(
@@ -342,6 +489,7 @@ class LspMacroServerProvider(private val project: Project) :
                     macroName = extracted.callInfo.idName,
                     diagnostics = diagnostics,
                     source = MacroExpansionSource.Engine(LspMacroServerEngine),
+                    sourceText = extracted.sourceText,
                 )
             }
         }
@@ -349,15 +497,26 @@ class LspMacroServerProvider(private val project: Project) :
         // Step 4: 递归展开嵌套宏（如果启用）
         if (!options.recursive) return CjResult.Ok(results)
 
-        val macroLibs = findMacroLibsFromProjectOutput(sdk)
         val resolvedResults = results.map { result ->
-            val fullyExpanded = resolveNestedMacros(
-                result.expandedText, lspClient, macroLibs,
+            val nestedExpansion = resolveNestedMacros(
+                result.expandedText, lspClient, macroLibPaths,
                 parentNames = listOfNotNull(result.macroName),
-                depth = 1
+                depth = 1,
+                timeoutMs = options.timeoutMs,
             )
-            if (fullyExpanded != result.expandedText) {
-                result.copy(expandedText = fullyExpanded)
+            if (nestedExpansion.text != result.expandedText || nestedExpansion.contributions.isNotEmpty()) {
+                result.copy(expandedText = nestedExpansion.text).also { expanded ->
+                    expanded.sourceContributions = buildList {
+                        result.macroName?.let { macroName ->
+                            add(MacroExpansionContribution(
+                                TextRange(0, nestedExpansion.text.length),
+                                macroName,
+                                expansionDepth = 0,
+                            ))
+                        }
+                        addAll(nestedExpansion.contributions)
+                    }
+                }
             } else {
                 result
             }
@@ -377,7 +536,8 @@ class LspMacroServerProvider(private val project: Project) :
      * @param macroLibs 宏动态库路径列表
      * @param parentNames 父级宏名称链（传递给 C++ 侧用于上下文断言）
      * @param depth 当前嵌套深度
-     * @return 完全展开后的文本
+     * @param timeoutMs 每一轮 LSP 展开请求的超时
+     * @return 展开文本与各层宏来源区间
      */
     private fun resolveNestedMacros(
         text: String,
@@ -385,54 +545,57 @@ class LspMacroServerProvider(private val project: Project) :
         macroLibs: List<String>,
         parentNames: List<String>,
         depth: Int,
-    ): String {
-        if (depth > MAX_NESTING_DEPTH || text.isBlank()) return text
-
-        val innerCalls = try {
-            ReadAction.compute<List<ExtractedMacroCall>, Exception> {
-                extractMacroCallsFromText(text, macroLibs)
-            }
-        } catch (e: Exception) {
-            logger.debug("解析嵌套宏失败 (depth=$depth): ${e.message}")
-            return text
-        }
-
-        if (innerCalls.isEmpty()) return text
-
-        val callInfos = innerCalls.map { it.callInfo.copy(parentNames = parentNames) }
-        val innerResults = try {
-            lspClient.expandMacros(callInfos)
-        } catch (e: Exception) {
-            logger.debug("嵌套宏展开通信失败 (depth=$depth): ${e.message}")
-            return text
-        }
-
-        val successPairs = innerCalls.zip(innerResults)
-            .filter { (_, result) -> result.isSuccess }
-        if (successPairs.isEmpty()) return text
-
-        // 从后往前替换，避免偏移漂移
-        val sb = StringBuilder(text)
-        successPairs
-            .sortedByDescending { (call, _) -> call.startOffset }
-            .forEach { (call, result) ->
-                // 递归展开此内部宏的展开结果
-                val innerExpanded = resolveNestedMacros(
-                    result.toExpandedText(), lspClient, macroLibs,
-                    parentNames = parentNames + call.callInfo.idName,
-                    depth = depth + 1
-                )
-                sb.replace(call.startOffset, call.endOffset, innerExpanded)
-            }
-
-        return sb.toString()
+        timeoutMs: Long,
+    ): ResolvedNestedExpansion {
+        if (depth > MAX_NESTING_DEPTH || text.isBlank()) return ResolvedNestedExpansion(text, emptyList())
+        val resolver = NestedMacroExpansionResolver(
+            extractCalls = { currentText, libraries, currentDepth ->
+                try {
+                    ReadAction.compute<List<ExtractedMacroCall>, Exception> {
+                        extractMacroCallsFromText(currentText, libraries)
+                    }.map { call -> NestedMacroCall(call.callInfo, call.startOffset, call.endOffset) }
+                } catch (e: ProcessCanceledException) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: LspMacroServerRequestTimeoutException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.warn("解析嵌套宏失败 (depth=$currentDepth): ${e.message}", e)
+                    throw e
+                }
+            },
+            expandCalls = { calls, requestTimeoutMs, currentDepth ->
+                try {
+                    lspClient.expandMacros(calls, timeoutMs = requestTimeoutMs)
+                } catch (e: ProcessCanceledException) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: LspMacroServerRequestTimeoutException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.warn("嵌套宏展开通信失败 (depth=$currentDepth): ${e.message}", e)
+                    throw e
+                }
+            },
+            maxNestingDepth = MAX_NESTING_DEPTH,
+        )
+        val resolved = resolver.resolve(text, macroLibs, parentNames, depth, timeoutMs)
+        return ResolvedNestedExpansion(resolved.text, resolved.contributions)
     }
+
+    private data class ResolvedNestedExpansion(
+        val text: String,
+        val contributions: List<MacroExpansionContribution>,
+    )
 
     /** PSI 提取结果：宏调用信息 + 在源文件中的字节偏移量（用于 MacroExpansionResult） */
     private data class ExtractedMacroCall(
         val callInfo: MacroMsgCodec.MacroCallInfo,
         val startOffset: Int,
         val endOffset: Int,
+        val sourceText: String,
     )
 
     /**
@@ -444,15 +607,14 @@ class LspMacroServerProvider(private val project: Project) :
         project: Project,
         file: VirtualFile,
         sdk: CjSdk,
+        macroLibPaths: List<String>,
     ): List<ExtractedMacroCall> {
         val psiManager = PsiManager.getInstance(project)
         val cjFile = psiManager.findFile(file) as? CjFile ?: return emptyList()
         val document = PsiDocumentManager.getInstance(project).getDocument(cjFile)
 
-        val macroLibs = findMacroLibsFromProjectOutput(sdk)
-
         return PsiTreeUtil.findChildrenOfType(cjFile, CjMacroExpression::class.java)
-            .mapNotNull { macroExpr -> buildExtractedCall(macroExpr, document, macroLibs) }
+            .mapNotNull { macroExpr -> buildExtractedCall(macroExpr, document, macroLibPaths) }
     }
 
     /**
@@ -566,7 +728,7 @@ class LspMacroServerProvider(private val project: Project) :
             end = MacroMsgCodec.PositionInfo(0, endLine, endCol),
         )
 
-        return ExtractedMacroCall(callInfo, startOffset, endOffset)
+        return ExtractedMacroCall(callInfo, startOffset, endOffset, macroExpr.text)
     }
 
     /**
@@ -675,7 +837,7 @@ class LspMacroServerProvider(private val project: Project) :
      * 与 cjc 引擎保持一致，不依赖 compiledMacroPackageDirs 实例状态，
      * 直接扫描项目的构建输出目录查找 `lib-macro_*` 文件。
      */
-    private fun findMacroLibsFromProjectOutput(sdk: CjSdk): List<String> {
+    private fun findMacroLibsFromProjectOutput(sdk: CjSdk, debugSymbols: Boolean = false): List<String> {
         val projectsService = CjProjectsService.getInstance(project)
         val cjProject = projectsService.cjProject
         val allModules = buildList {
@@ -690,19 +852,29 @@ class LspMacroServerProvider(private val project: Project) :
 
         val dirsToCheck = if (outputDirs.isNotEmpty()) {
             outputDirs.flatMap { baseDir ->
-                buildList {
-                    if (targetPlatform != null) {
-                        add(File(baseDir.path, "release/$targetPlatform"))
+                if (debugSymbols) {
+                    buildList {
+                        if (targetPlatform != null) add(File(baseDir.path, "release/$targetPlatform/macro-debug"))
+                        add(File(baseDir.path, "macro-debug"))
                     }
-                    add(File(baseDir.path))
+                } else {
+                    buildList {
+                        if (targetPlatform != null) add(File(baseDir.path, "release/$targetPlatform"))
+                        add(File(baseDir.path))
+                    }
                 }
             }
         } else if (cjProject.isValid) {
             buildList {
-                if (targetPlatform != null) {
-                    add(File(cjProject.rootDir.path, "target/release/$targetPlatform"))
+                if (debugSymbols) {
+                    if (targetPlatform != null) add(File(cjProject.rootDir.path, "target/release/$targetPlatform/macro-debug"))
+                    add(File(cjProject.rootDir.path, "target/macro-debug"))
+                } else {
+                    if (targetPlatform != null) {
+                        add(File(cjProject.rootDir.path, "target/release/$targetPlatform"))
+                    }
+                    add(File(cjProject.rootDir.path, "target"))
                 }
-                add(File(cjProject.rootDir.path, "target"))
             }
         } else {
             emptyList()

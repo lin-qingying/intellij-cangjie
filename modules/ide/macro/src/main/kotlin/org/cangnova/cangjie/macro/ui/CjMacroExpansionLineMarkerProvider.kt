@@ -28,24 +28,28 @@ import com.intellij.codeInsight.daemon.GutterIconNavigationHandler
 import com.intellij.codeInsight.daemon.LineMarkerInfo
 import com.intellij.codeInsight.daemon.LineMarkerProvider
 import com.intellij.openapi.editor.markup.GutterIconRenderer
+import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.psi.PsiElement
 import com.intellij.psi.search.GlobalSearchScope
+import com.intellij.psi.stubs.StubIndex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.cangnova.cangjie.icon.CangJieBaseResourcesIcons
+import org.cangnova.cangjie.ide.base.index.CangJieStubIndexKeys
 import org.cangnova.cangjie.lexer.CjTokens
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.macro.psi.MacroPsiExpansionService
 import org.cangnova.cangjie.macro.service.MacroExpansionResult
 import org.cangnova.cangjie.macro.service.MacroExpansionService
+import org.cangnova.cangjie.psi.CjDeclaration
+import org.cangnova.cangjie.psi.CjMacroDeclaration
 import org.cangnova.cangjie.psi.CjMacroExpression
 import org.cangnova.cangjie.result.CjResult
-import org.cangnova.cangjie.stubindex.CangJieMacroDeclarationShortNameIndex
 import java.awt.event.MouseEvent
 
 /**
@@ -59,7 +63,11 @@ internal class CjMacroExpansionLineMarkerProvider : LineMarkerProvider {
      *
      * 判断依据（满足任一即为宏）：
      * 1. 宏展开服务已返回展开结果
-     * 2. 名字在 Stub 索引中匹配到 CjMacroDeclaration
+     * 2. 名字命中宿主符号索引中的顶层可调用声明，且该声明是 `CjMacroDeclaration`
+     *
+     * 索引来自 `CangJieStubIndexKeys.TOP_LEVEL_CALLABLE`（写侧见
+     * `CangJieStubIndexService.indexMacroFunction`）：宏、函数、顶层属性同键，
+     * 因此必须再按元素类型收敛到宏声明，否则同名函数会让注解误判为宏。
      */
     private fun isRealMacro(macroExpr: CjMacroExpression): Boolean {
         val project = macroExpr.project ?: return false
@@ -67,10 +75,16 @@ internal class CjMacroExpansionLineMarkerProvider : LineMarkerProvider {
         if (expansionService.isEnabled() && expansionService.getExpansionResult(macroExpr) != null) {
             return true
         }
-        // 通过 Stub 索引查找名字是否对应宏声明
+
         val shortName = macroExpr.shortName?.asString() ?: return false
+        if (DumbService.isDumb(project)) {
+            // 索引不可读时保守返回 false：宁可少一个 gutter 图标，也不给注解挂上宏图标。
+            return false
+        }
         val scope = GlobalSearchScope.allScope(project)
-        return CangJieMacroDeclarationShortNameIndex[shortName, project, scope].isNotEmpty()
+        return StubIndex.getElements(
+            CangJieStubIndexKeys.TOP_LEVEL_CALLABLE, shortName, project, scope, CjDeclaration::class.java
+        ).any { it is CjMacroDeclaration }
     }
 
     override fun getLineMarkerInfo(element: PsiElement): LineMarkerInfo<*>? {
@@ -116,13 +130,29 @@ internal class CjMacroExpansionLineMarkerProvider : LineMarkerProvider {
             val file = macroExpression.containingFile.virtualFile ?: return
             val offset = macroExpression.textOffset
 
+            expandAndShow(project, e, service, file, offset, macroExpression)
+        }
+
+        /**
+         * 展开并展示；失败时按分类给出 quick fix，并把「重试」接回同一条路径。
+         */
+        private fun expandAndShow(
+            project: Project,
+            e: MouseEvent,
+            service: MacroExpansionService,
+            file: com.intellij.openapi.vfs.VirtualFile,
+            offset: Int,
+            sourceContext: CjMacroExpression,
+        ) {
             CoroutineScope(Dispatchers.Default).launch {
                 val result = service.expandMacroAtOffset(file, offset)
 
                 withContext(Dispatchers.Main) {
                     when (result) {
-                        is CjResult.Ok -> showExpansionPopup(project, e, result.ok)
-                        is CjResult.Err -> showErrorPopup(project, e, result.err.message)
+                        is CjResult.Ok -> showExpansionPopup(project, e, result.ok, sourceContext)
+                        is CjResult.Err -> MacroFailureNotification.report(project, result.err, file) {
+                            expandAndShow(project, e, service, file, offset, sourceContext)
+                        }
                     }
                 }
             }
@@ -131,9 +161,10 @@ internal class CjMacroExpansionLineMarkerProvider : LineMarkerProvider {
         private fun showExpansionPopup(
             project: Project,
             e: MouseEvent,
-            result: MacroExpansionResult
+            result: MacroExpansionResult,
+            sourceContext: CjMacroExpression,
         ) {
-            val panel = MacroExpansionPanel(project, result)
+            val panel = MacroExpansionPanel(project, result, sourceContext = sourceContext)
 
             val popup = JBPopupFactory.getInstance()
                 .createComponentPopupBuilder(panel, panel.getPreferredFocusableComponent())
@@ -144,6 +175,7 @@ internal class CjMacroExpansionLineMarkerProvider : LineMarkerProvider {
                 .setRequestFocus(true)
                 .createPopup()
 
+            popup.disposeExpansionPanelOnClose(panel::dispose)
             popup.show(com.intellij.ui.awt.RelativePoint(e))
         }
 

@@ -89,6 +89,12 @@ interface MacroExpansionEngine {
      */
     val supportsStreaming: Boolean get() = false
 
+    /** 引擎是否能递归展开嵌套宏调用，并返回嵌套来源区间。 */
+    val supportsRecursiveExpansion: Boolean get() = false
+
+    /** 引擎是否能在宏函数执行前 attach 调试器并保留执行进程。 */
+    val supportsMacroFunctionDebugging: Boolean get() = false
+
     /**
      * 展开前是否需要先编译宏包动态库
      *

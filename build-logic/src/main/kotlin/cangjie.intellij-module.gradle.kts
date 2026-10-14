@@ -1,4 +1,5 @@
 import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
+import org.jetbrains.intellij.platform.gradle.extensions.intellijPlatform
 
 plugins {
     id("cangjie.kotlin-module")

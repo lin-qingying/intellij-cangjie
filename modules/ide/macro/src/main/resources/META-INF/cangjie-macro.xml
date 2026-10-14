@@ -37,6 +37,14 @@
 
     <extensions defaultExtensionNs="com.intellij">
 
+        <!-- 宏调用引用进入仓颉 reference service，统一支持导航与 Find Usages。 -->
+        <completion.contributor language="CangJie"
+                                implementationClass="org.cangnova.cangjie.macro.references.CjMacroCompletionContributor"/>
+
+        <!-- 在 LSP4IJ 文档符号树中合并 LL-CFIR 宏生成声明，并将节点导航回宏调用。 -->
+        <lang.psiStructureViewFactory language="CangJie" order="first"
+                                      implementationClass="org.cangnova.cangjie.macro.analysis.CjMacroGeneratedStructureViewFactory"/>
+
         <!-- 宏展开设置页面（顶层 Configurable） -->
         <projectConfigurable instance="org.cangnova.cangjie.macro.configurable.CangJieMacroConfigurable"
                              parentId="language.cangjie"
@@ -130,12 +138,47 @@
                 language="CangJie"
                 implementationClass="org.cangnova.cangjie.macro.ui.CjMacroExpansionLineMarkerProvider"/>
 
+        <!-- 宏诊断落在调用点（规格 #18 / #19）：
+             只读 MacroPsiExpansionService 的展开缓存，缓存未命中时不产出任何标注 -->
+        <annotator language="CangJie"
+                   implementationClass="org.cangnova.cangjie.macro.analysis.MacroCallSiteAnnotator"/>
+
+        <!-- 宏调用的属性 Tokens 形态必须与已解析声明的一参/二参签名一致 -->
+        <annotator language="CangJie"
+                   implementationClass="org.cangnova.cangjie.macro.analysis.MacroCallSignatureAnnotator"/>
+
+        <!-- 宏声明必须位于宏包、公开导出，并遵循 Tokens 参数与返回类型约束 -->
+        <annotator language="CangJie"
+                   implementationClass="org.cangnova.cangjie.macro.analysis.MacroDeclarationSignatureAnnotator"/>
+
+        <!-- 编译器禁止在宏声明所属的同一宏包内调用该宏。 -->
+        <annotator language="CangJie"
+                   implementationClass="org.cangnova.cangjie.macro.analysis.MacroPackageConstraintAnnotator"/>
+
+        <!-- 宏定义中的上下文 API 为调用点提供外层宏约束和子宏消息来源提示 -->
+        <annotator language="CangJie"
+                   implementationClass="org.cangnova.cangjie.macro.analysis.MacroContextAnnotator"/>
+
+        <!-- 未导入宏、宏名拼写及宏包未编译时提供对应调用点 quick fix -->
+        <annotator language="CangJie"
+                   implementationClass="org.cangnova.cangjie.macro.analysis.MacroCallQuickFixAnnotator"/>
+
+        <!-- 合法宏 Tokens 转义只在对应输入上下文中使用专属高亮 -->
+        <annotator language="CangJie"
+                   implementationClass="org.cangnova.cangjie.macro.analysis.MacroTokenEscapeAnnotator"/>
+
         <!-- 宏管线通知组 -->
         <notificationGroup id="CangJie Macro"
                            displayType="BALLOON"
                            bundle="messages.CangJieMacroBundle"
                            key="macro.notification.group.title"/>
 
+    </extensions>
+
+    <extensions defaultExtensionNs="org.cangnova.cangjie">
+        <psiReferenceProvider implementation="org.cangnova.cangjie.macro.references.CjMacroReferenceProvider"/>
+        <generatedReferenceSearchProvider
+                implementation="org.cangnova.cangjie.macro.analysis.LLCfirMacroGeneratedReferenceSearchProvider"/>
     </extensions>
 
     <!-- 宏展开提供者工厂注册 -->
@@ -151,7 +194,43 @@
         <!-- 全量宏包声明定位器（不依赖语义分析，编译项目所有宏） -->
         <macroDeclarationLocator
                 implementation="org.cangnova.cangjie.macro.compiler.FullProjectMacroDeclarationLocator"/>
+
+        <!-- LL-CFIR 源码 session 的宏构造与最终语义快照发布 -->
+        <llCfirSessionConfigurator
+                implementation="org.cangnova.cangjie.macro.analysis.LLCfirMacroSessionConfigurator"/>
     </extensions>
+
+    <!-- 显示宏展开结果的动作（原先挂在 base 的 cangjie-actions.xml，指向未打包进 base 类路径的类） -->
+    <actions>
+        <action id="CangJie.ShowMacroExpansion"
+                class="org.cangnova.cangjie.macro.ui.ShowMacroExpansionAction"
+                text="Show Macro Expansion"
+                description="显示宏展开后的代码">
+            <keyboard-shortcut first-keystroke="control alt M" keymap="$default"/>
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+        <action id="CangJie.DebugMacroFunction"
+                class="org.cangnova.cangjie.macro.ui.DebugMacroFunctionAction"
+                text="Debug Macro Function"
+                description="Attach the CangJie debugger before executing this macro function">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+        <action id="CangJie.CopyMacroExpansionDiagnostics"
+                class="org.cangnova.cangjie.macro.ui.CopyMacroExpansionDiagnosticsAction"
+                text="Copy Macro Expansion Diagnostics"
+                description="Copy recent macro expansion request and engine diagnostics">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+        <action id="CangJie.ToggleMacroDebugBuildOption"
+                class="org.cangnova.cangjie.macro.ui.ToggleMacroDebugBuildOptionAction"
+                text="Enable --debug-macro"
+                description="Toggle --debug-macro in the current CJPM package compile options">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+    </actions>
 
     <!-- 宏管线项目同步监听器：项目同步完成后通过协调器触发全量管线（编译 → 展开） -->
     <!-- 宏管线文件变更监听器：.cj 文件变更后通过协调器触发增量管线（按需编译 → 展开变更文件） -->

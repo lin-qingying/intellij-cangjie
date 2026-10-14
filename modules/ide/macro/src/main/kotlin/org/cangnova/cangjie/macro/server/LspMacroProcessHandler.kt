@@ -31,6 +31,7 @@ import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.process.ProcessOutputType
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.util.Key
+import com.intellij.openapi.util.SystemInfo
 import com.intellij.util.io.BaseOutputReader
 
 /**
@@ -40,7 +41,8 @@ import com.intellij.util.io.BaseOutputReader
  * 用于接入 IDE 生命周期管理。
  */
 class LspMacroProcessHandler(
-    commandLine: GeneralCommandLine
+    commandLine: GeneralCommandLine,
+    private val onProcessOutput: (String) -> Unit = {},
 ) : KillableProcessHandler(commandLine) {
 
     private val logger = Logger.getInstance(LspMacroProcessHandler::class.java)
@@ -60,8 +62,11 @@ class LspMacroProcessHandler(
             override fun onTextAvailable(event: ProcessEvent, outputType: Key<*>) {
                 if (ProcessOutputType.isStderr(outputType)) {
                     logger.warn("[LSP STDERR] ${event.text.trim()}")
+                    // stderr 是宏执行日志通道；Unix 的 stdout 承载协议，Windows 独立句柄下才转发 stdout。
+                    onProcessOutput(event.text)
+                } else if (SystemInfo.isWindows && ProcessOutputType.isStdout(outputType)) {
+                    onProcessOutput(event.text)
                 }
-                // stdout 不消费，保留给 LSP 通信线程
             }
         })
     }

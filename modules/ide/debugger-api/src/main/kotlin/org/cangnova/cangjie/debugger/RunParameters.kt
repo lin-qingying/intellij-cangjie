@@ -58,7 +58,11 @@ data class RunParameters(
      * 运行状态对象
      * 包含当前运行会话的状态信息和配置
      */
-    val state: RunProfileState,
+    /** 目标由调试器直接启动时提供；attach 到已有宏执行进程时为空。 */
+    val state: RunProfileState?,
 
-    val debuggerProvider:DebuggerProvider
+    val debuggerProvider:DebuggerProvider,
+
+    /** 非空时 attach 到既有进程；为空时按 [runExecutable] 启动目标进程。 */
+    val attachProcessId: Long? = null,
 )

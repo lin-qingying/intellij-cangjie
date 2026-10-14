@@ -1,4 +1,9 @@
 <idea-plugin>
+    <extensionPoints>
+        <extensionPoint qualifiedName="org.cangnova.cangjie.macroDebugSessionLauncher"
+                        interface="org.cangnova.cangjie.debugger.macro.MacroDebugSessionLauncher"
+                        dynamic="true"/>
+    </extensionPoints>
     <extensions defaultExtensionNs="com.intellij">
         <projectConfigurable instance="org.cangnova.cangjie.debugger.configurable.DebuggerConfigurable"
                              parentId="language.cangjie"
@@ -9,5 +14,6 @@
         <applicationService
                 serviceInterface="org.cangnova.cangjie.ide.debugger.CodeFragmentContextTuner"
                 serviceImplementation="org.cangnova.cangjie.ide.debugger.CangJieCodeFragmentContextTuner"/>
+        <projectService serviceImplementation="org.cangnova.cangjie.debugger.macro.MacroDebugPositionSynchronizer"/>
     </extensions>
 </idea-plugin>

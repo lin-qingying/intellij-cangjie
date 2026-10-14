@@ -23,11 +23,12 @@
         <stubElementTypeHolder
                 class="org.cangnova.cangjie.psi.stubs.elements.CjStubElementTypes"
                 externalIdPrefix="cangjie."/>
-        <!-- 仓颉宿主符号索引（任务 6.6②）：写侧把顶层短名写进四个键，读侧按前缀还原为 CaSymbolIndexEntry。
+        <!-- 仓颉宿主符号索引：写侧把顶层短名写入语义键；宏专用键供宏 IDE 解析与补全使用。
              键与种类一一对应；版本常量在 CangJieStubIndexKeys.VERSION，改动键语义必须升版本。 -->
         <stubIndex implementation="org.cangnova.cangjie.ide.base.index.CangJieTopLevelClassLikeIndex"/>
         <stubIndex implementation="org.cangnova.cangjie.ide.base.index.CangJieTopLevelTypeAliasIndex"/>
         <stubIndex implementation="org.cangnova.cangjie.ide.base.index.CangJieTopLevelCallableIndex"/>
+        <stubIndex implementation="org.cangnova.cangjie.ide.base.index.CangJieTopLevelMacroIndex"/>
         <stubIndex implementation="org.cangnova.cangjie.ide.base.index.CangJieEnumConstructorIndex"/>
         <applicationService
                 serviceInterface="org.cangnova.cangjie.psi.stubs.elements.StubIndexService"

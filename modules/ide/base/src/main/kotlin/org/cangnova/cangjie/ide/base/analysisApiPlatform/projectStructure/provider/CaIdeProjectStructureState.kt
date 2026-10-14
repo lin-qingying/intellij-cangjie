@@ -5,6 +5,7 @@
 
 package org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.provider
 
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.roots.ModuleRootManager
@@ -85,6 +86,7 @@ class CaIdeProjectStructureState(
     private val projectFileIndex = ProjectFileIndex.getInstance(project)
     private val projectRootManager = ProjectRootManager.getInstance(project)
     private val cache = project.getService(CaIdeProjectStructureProviderCache::class.java)
+    private val LOG = logger<CaIdeProjectStructureState>()
 
     private val explicitGlobalInvalidationCount = AtomicLong(0)
     private val explicitModuleInvalidationCounts = ConcurrentHashMap<CaModule, AtomicLong>()
@@ -147,14 +149,25 @@ class CaIdeProjectStructureState(
             return null
         }
 
+        val binaryRoots = libraryEntity.roots
+            .filter { root -> root.type == LibraryRootTypeId.COMPILED }
+            .mapNotNull { root -> root.url.virtualFile }
+            .mapNotNull(::toPsiFileSystemItem)
+
+        // 库实体在 workspace model 里存在、但 COMPILED 根解析不出 VirtualFile，是一个可恢复的中间态：
+        // VFS 对尚未加载完成、路径刚被替换或正处于 refresh 竞态的路径都会返回 null，而 workspace model
+        // 同步与 VFS 加载本来就是两条独立的链。此处按“没有这个库”降级（调用方本就以 null 收口），
+        // 而不是抛异常打断整个文件的 highlighting；下一次快照重建会重新尝试解析。
+        // 判定放在缓存之前，避免把退化结果写进缓存后不再重试。
+        if (binaryRoots.isEmpty()) {
+            LOG.warn(
+                "库 `${libraryEntity.name}` 没有可用的二进制根，本轮不作为分析依赖；" +
+                    "COMPILED 根共 ${libraryEntity.roots.count { it.type == LibraryRootTypeId.COMPILED }} 个。",
+            )
+            return null
+        }
+
         val libraryModule = cache.cachedLibraryBinaryModule(libraryId) {
-            val binaryRoots = libraryEntity.roots
-                .filter { root -> root.type == LibraryRootTypeId.COMPILED }
-                .mapNotNull { root -> root.url.virtualFile }
-                .mapNotNull(::toPsiFileSystemItem)
-            check(binaryRoots.isNotEmpty()) {
-                "库 `${libraryEntity.name}` 没有可用的二进制根，无法构建 IDE 库模块。"
-            }
             CaIdeLibraryModule(
                 project = project,
                 entityId = libraryId,
@@ -598,8 +611,10 @@ class CaIdeProjectStructureState(
         if (cjoRoots.isEmpty()) {
             return false
         }
-        val builtinsProvider = BuiltinsVirtualFileProvider.getInstance()
-        return cjoRoots.all { file -> builtinsProvider.isInBuiltinRoot(file, project) }
+        // 走批量判定：根只解析一次。逐个 `.cjo` 调 isInBuiltinRoot 会让同一个 SDK 根被重复
+        // 解析上百次（每次一次服务查找 + Files.exists + VFS 查找），而本方法在每次按键的写动作
+        // 尾部都会随 buildSnapshot 跑一遍，直接把打字变成磁盘 I/O。
+        return BuiltinsVirtualFileProvider.getInstance().areAllInBuiltinRoot(cjoRoots, project)
     }
 
     private fun ModuleDependency.collectModuleDependencies(

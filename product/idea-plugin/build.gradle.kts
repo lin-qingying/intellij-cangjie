@@ -24,6 +24,7 @@ dependencies {
     implementation(project(":modules:ide:debugger-api"))
     implementation(project(":modules:ide:debugger-dap"))
     implementation(project(":modules:ide:debugger-proto"))
+    implementation(project(":modules:ide:macro"))
 
     // 产品层统一声明并打包外部运行时制品。
     // 业务模块只声明编译所需依赖，真正随插件分发的第三方与前端产物在这里收口。
@@ -65,4 +66,6 @@ dependencies {
     testImplementation(libs.cangjieAnalysisApiForIde)
     testImplementation(libs.cangjieAnalysisApiCfirForIde)
     testImplementation(libs.cangjieAnalysisApiStandaloneForIde)
+    // 产品宿主的宏语义集成测试需要注入协议级 MacroExecutor，而不是调用外部 server。
+    testImplementation(libs.cangjieMacroProcess)
 }

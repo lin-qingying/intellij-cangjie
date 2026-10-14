@@ -28,17 +28,23 @@ import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.CapturingProcessHandler
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.psi.PsiManager
+import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.util.io.systemIndependentPath
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.cangnova.cangjie.macro.engine.MacroExpansionEngine
 import org.cangnova.cangjie.macro.service.*
 import org.cangnova.cangjie.project.service.CjProjectsService
+import org.cangnova.cangjie.psi.CjMacroExpression
 import org.cangnova.cangjie.result.CjResult
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
 import org.cangnova.cangjie.toolchain.api.CjSdk
@@ -194,6 +200,10 @@ class CompilerMacroExpansionProvider(private val project: Project) :
             }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
             CjResult.Err(MacroExpansionError.Timeout(options.timeoutMs))
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             CjResult.Err(MacroExpansionError.InternalError(e.message ?: CangJieMacroBundle.message("macro.error.unknown"), e))
         }
@@ -281,11 +291,6 @@ class CompilerMacroExpansionProvider(private val project: Project) :
                 // 添加项目相关的导入路径
                 addImportPaths(this, file, sdk)
 
-                // 添加并行宏展开选项（如果支持）
-                if (options.recursive) {
-                    addParameter("--parallel-macro-expansion")
-                }
-
                 // 添加源文件路径
                 addParameter(filePath)
 
@@ -297,14 +302,26 @@ class CompilerMacroExpansionProvider(private val project: Project) :
 
             logger.debug("执行宏展开命令: ${commandLine.commandLineString}")
 
+            val startedAt = System.currentTimeMillis()
             val handler = CapturingProcessHandler(commandLine)
-            val output = handler.runProcess(
-                (options.timeoutMs.takeIf { it > 0 }
-                    ?: Registry.intValue("cangjie.macro.expansion.timeout.ms").toLong()).toInt()
-            )
+            val timeoutMs = (options.timeoutMs.takeIf { it > 0 }
+                ?: Registry.intValue("cangjie.macro.expansion.timeout.ms").toLong()).toInt()
+            val indicator = ProgressManager.getGlobalProgressIndicator()
+            val output = if (indicator != null) {
+                handler.runProcessWithProgressIndicator(indicator, timeoutMs)
+            } else {
+                handler.runProcess(timeoutMs)
+            }
+            val elapsedMs = System.currentTimeMillis() - startedAt
 
             // 收集编译器错误信息（即使失败，.macrocall 文件可能已生成）
-            val compilerDiagnostics = mutableListOf<MacroDiagnostic>()
+            // 优先按「diagReport / 原生报错」的结构化格式解析：只有结构化解析能拿到
+            // 调用点的文件:行:列 与 hint，后续 annotator 靠它把诊断贴回源码位置。
+            val rawCompilerOutput = listOfNotNull(
+                output.stderr.takeIf { it.isNotBlank() },
+                output.stdout.takeIf { it.isNotBlank() }
+            ).joinToString("\n")
+            val parsedDiagnostics = MacroCompilerOutputParser.parse(rawCompilerOutput)
 
             // 查找 .macrocall 文件：优先 outputDir（--output-dir 生效时），回退到源文件旁边
             val macroCallFile = when {
@@ -313,37 +330,40 @@ class CompilerMacroExpansionProvider(private val project: Project) :
                 else -> null
             }
 
-            if (output.exitCode != 0) {
-                val stderr = output.stderr
-                val errorMessage = when {
-                    stderr.contains("can not find package") -> {
-                        val packageMatch = Regex("can not find package '([^']+)'").find(stderr)
-                        val packageName = packageMatch?.groupValues?.getOrNull(1)
-                            ?: CangJieMacroBundle.message("macro.unknown")
-                        CangJieMacroBundle.message("macro.error.compiler.package.not.found", packageName, stderr)
-                    }
-                    else -> stderr
-                }
-
-                // 即使编译器返回错误，只要 .macrocall 文件已生成，仍视为展开成功
-                if (macroCallFile == null) {
-                    return@withContext CjResult.Err(
-                        MacroExpansionError.ProcessExecutionError(
-                            commandLine = commandLine.commandLineString,
-                            exitCode = output.exitCode,
-                            stderr = errorMessage
-                        )
-                    )
-                }
-
-                // .macrocall 文件存在，将错误信息记录到诊断中
-                logger.warn("宏展开命令返回非零退出码 (${output.exitCode})，但 .macrocall 文件已生成: $stderr")
-                compilerDiagnostics.add(
-                    MacroDiagnostic(
+            val fileLevelDiagnostics = mutableListOf<MacroDiagnostic>()
+            if (parsedDiagnostics.isEmpty()) {
+                // 无法结构化解析时退回整段 stderr：宁可给一条粗糙诊断，也不要静默。
+                val errorMessage = packageNotFoundMessage(output.stderr)
+                    ?: output.stderr.takeIf { it.isNotBlank() }
+                if (output.exitCode != 0 && errorMessage != null) {
+                    fileLevelDiagnostics += MacroDiagnostic(
                         level = DiagnosticLevel.ERROR,
                         message = errorMessage
                     )
-                )
+                }
+            }
+
+            if (output.exitCode != 0) {
+                val errorMessage = packageNotFoundMessage(output.stderr) ?: output.stderr
+
+                // 即使编译器返回错误，只要 .macrocall 文件已生成，仍视为展开成功
+                if (macroCallFile == null) {
+                    val error = MacroExpansionError.ProcessExecutionError(
+                            commandLine = commandLine.commandLineString,
+                            exitCode = output.exitCode,
+                            stderr = errorMessage
+                        ).also { it.stdout = output.stdout }
+                    return@withContext CjResult.Err(error)
+                }
+
+                // .macrocall 文件存在，将错误信息记录到诊断中
+                logger.warn("宏展开命令返回非零退出码 (${output.exitCode})，但 .macrocall 文件已生成: ${output.stderr}")
+                if (fileLevelDiagnostics.isEmpty() && parsedDiagnostics.isEmpty()) {
+                    fileLevelDiagnostics += MacroDiagnostic(
+                        level = DiagnosticLevel.ERROR,
+                        message = errorMessage
+                    )
+                }
             }
 
             // 读取编译器生成的 .macrocall 文件
@@ -365,16 +385,23 @@ class CompilerMacroExpansionProvider(private val project: Project) :
                     startOffset = 0,
                     endOffset = 0,
                     expandedText = expandedCode,
-                    diagnostics = compilerDiagnostics,
+                    diagnostics = fileLevelDiagnostics + parsedDiagnostics,
+                    elapsedMs = elapsedMs,
                     source = MacroExpansionSource.Engine(CompilerFrontendEngine)
-                )
+                ).also { it.compilerStdout = output.stdout }
                 CjResult.Ok(listOf(result))
             } else {
                 // 读取源文件内容用于计算偏移量
-                val sourceContent = sourceFile.readText(Charsets.UTF_8)
+                val sourceContent = normalizeLineEndings(sourceFile.readText(Charsets.UTF_8))
+                val sourceCallSites = findSourceCallSites(file, sourceContent, parsedBlocks)
+
+                // source-file 诊断按调用点行归块；.macrocall 语义诊断保留展开偏移并映回 source anchor。
+                val assignment = MacroExpansionDiagnosticMapper.assignToBlocks(parsedDiagnostics, parsedBlocks)
 
                 val results = parsedBlocks.map { block ->
-                    val (startOff, endOff) = calculateOffsets(sourceContent, block.line, block.column)
+                    val sourceCallSite = sourceCallSites[block]
+                    val (startOff, endOff) = sourceCallSite?.let { it.startOffset to it.endOffset }
+                        ?: calculateOffsets(sourceContent, block.line, block.column)
                     MacroExpansionResult(
                         filePath = filePath,
                         startOffset = startOff,
@@ -382,12 +409,19 @@ class CompilerMacroExpansionProvider(private val project: Project) :
                         expandedText = block.expandedText,
                         macroName = block.macroName,
                         sourceFileName = block.sourceFileName,
-                        diagnostics = compilerDiagnostics,
-                        source = MacroExpansionSource.Engine(CompilerFrontendEngine)
-                    )
+                        diagnostics = fileLevelDiagnostics + assignment.orphaned + assignment.byBlock[block].orEmpty(),
+                        lineAnchors = block.lineAnchors,
+                        elapsedMs = elapsedMs,
+                        source = MacroExpansionSource.Engine(CompilerFrontendEngine),
+                        sourceText = sourceCallSite?.text,
+                    ).also { it.compilerStdout = output.stdout }
                 }
                 CjResult.Ok(results)
             }
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             CjResult.Err(
                 MacroExpansionError.InternalError(
@@ -396,15 +430,60 @@ class CompilerMacroExpansionProvider(private val project: Project) :
                 )
             )
         } finally {
-            // 处理完成后删除 .macrocall 文件，避免 IntelliJ 将其作为源码分析
-            // 清理两个可能的位置（--output-dir 生效时在 outputDir，不生效时在源文件旁边）
-            if (macroCallFileInOutputDir.exists()) {
-                macroCallFileInOutputDir.delete()
-            }
-            if (macroCallFileInSourceDir.exists()) {
-                macroCallFileInSourceDir.delete()
+            if (!MacroExpansionSettings.getInstance(project).keepCompilerMacroCallFiles) {
+                // 默认清理编译器临时产物；项目设置允许保留，以供只读文件类型打开与检查。
+                if (macroCallFileInOutputDir.exists()) {
+                    macroCallFileInOutputDir.delete()
+                }
+                if (macroCallFileInSourceDir.exists()) {
+                    macroCallFileInSourceDir.delete()
+                }
             }
         }
+    }
+
+    /** 只在 PSI 与编译器读取的文件文本一致时，提取完整调用范围用于 diff。 */
+    private fun findSourceCallSites(
+        file: VirtualFile,
+        sourceContent: String,
+        blocks: List<MacroCallFileParser.ParsedMacroBlock>,
+    ): Map<MacroCallFileParser.ParsedMacroBlock, SourceCallSite> = runReadAction {
+        val psiFile = PsiManager.getInstance(project).findFile(file) ?: return@runReadAction emptyMap()
+        if (psiFile.text != sourceContent) return@runReadAction emptyMap()
+
+        val macroExpressions = PsiTreeUtil.findChildrenOfType(psiFile, CjMacroExpression::class.java)
+        blocks.mapNotNull { block ->
+            val markerOffset = calculateOffsets(sourceContent, block.line, block.column).first
+            val expression = macroExpressions
+                .asSequence()
+                .filter { it.textRange.startOffset == markerOffset }
+                .minByOrNull { it.textRange.length }
+                ?: return@mapNotNull null
+            block to SourceCallSite(
+                startOffset = expression.textRange.startOffset,
+                endOffset = expression.textRange.endOffset,
+                text = expression.text,
+            )
+        }.toMap()
+    }
+
+    private data class SourceCallSite(
+        val startOffset: Int,
+        val endOffset: Int,
+        val text: String,
+    )
+
+    private fun normalizeLineEndings(content: String): String =
+        content.replace("\r\n", "\n").replace("\r", "\n")
+
+    /**
+     * 「找不到宏包」的本地化提示；不是该错误时返回 null。
+     */
+    private fun packageNotFoundMessage(stderr: String): String? {
+        if (!stderr.contains("can not find package")) return null
+        val packageName = MacroFailureClassifier.extractPackageName(stderr)
+            ?: CangJieMacroBundle.message("macro.unknown")
+        return CangJieMacroBundle.message("macro.error.compiler.package.not.found", packageName, stderr)
     }
 
     /**

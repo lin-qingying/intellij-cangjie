@@ -20,8 +20,9 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.registry.Registry
-import org.cangnova.cangjie.psi.CjMacroExpression
 import org.cangnova.cangjie.macro.service.MacroExpansionResult
+import org.cangnova.cangjie.psi.CjFile
+import org.cangnova.cangjie.psi.CjMacroExpression
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -69,9 +70,16 @@ class MacroPsiExpansionService(private val project: Project) {
      */
     fun getExpansionResult(macroExpr: CjMacroExpression): MacroExpansionResult? {
         if (!isEnabled()) return null
-        val file = macroExpr.containingFile?.virtualFile ?: return null
-        val results = expansionResultsCache[file.path] ?: return null
+        val file = macroExpr.containingFile as? CjFile ?: return null
+        val results = getExpansionResults(file)
         return matchResultToExpression(macroExpr, results)
+    }
+
+    /** 读取文件级展示缓存；诊断聚合等消费者可按精确调用范围关联多个结果。 */
+    fun getExpansionResults(file: CjFile): List<MacroExpansionResult> {
+        if (!isEnabled()) return emptyList()
+        val filePath = file.virtualFile?.path ?: return emptyList()
+        return expansionResultsCache[filePath].orEmpty()
     }
 
     /**

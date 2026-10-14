@@ -74,10 +74,12 @@ import java.io.OutputStream
 class LspMacroServerProcess(
     private val sdk: CjSdk,
     private val enableParallel: Boolean = true,
+    private val onProcessOutput: (String) -> Unit = {},
 ) : Closeable {
 
     private val logger = Logger.getInstance(LspMacroServerProcess::class.java)
 
+    @Volatile
     private var processHandler: LspMacroProcessHandler? = null
 
     /**
@@ -99,6 +101,11 @@ class LspMacroServerProcess(
     /** 进程是否正在运行 */
     val isAlive: Boolean
         get() = processHandler?.process?.isAlive == true
+
+    /** DAP attach 使用正在执行宏函数的 LSPMacroServer 进程号。 */
+    val processId: Long
+        get() = processHandler?.process?.takeIf { it.isAlive }?.pid()
+            ?: error("LSPMacroServer 进程尚未启动或已经退出")
 
     /**
      * Unix 下子进程的 stdin（客户端写入 → 服务端读取）。
@@ -246,7 +253,7 @@ class LspMacroServerProcess(
             withEnvironment(sdk.getEnvironment())
         }
 
-        processHandler = LspMacroProcessHandler(commandLine).also { it.startNotify() }
+        processHandler = LspMacroProcessHandler(commandLine, onProcessOutput).also { it.startNotify() }
 
         // 子进程已启动，关闭父进程持有的子进程那端句柄
         // 不关闭会导致管道引用计数不归零，子进程退出后 ReadFile/WriteFile 永不返回 EOF
@@ -275,7 +282,7 @@ class LspMacroServerProcess(
             )
             withEnvironment(sdk.getEnvironment())
         }
-        processHandler = LspMacroProcessHandler(commandLine).also { it.startNotify() }
+        processHandler = LspMacroProcessHandler(commandLine, onProcessOutput).also { it.startNotify() }
         logger.info("LSPMacroServer 已启动（Unix）")
     }
 

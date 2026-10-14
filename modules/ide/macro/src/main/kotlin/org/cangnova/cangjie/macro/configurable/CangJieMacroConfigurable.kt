@@ -26,8 +26,10 @@ package org.cangnova.cangjie.macro.configurable
 
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogPanel
+import com.intellij.openapi.util.registry.Registry
 import com.intellij.ui.SimpleListCellRenderer
 import com.intellij.ui.dsl.builder.bindItem
+import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.builder.panel
 import org.cangnova.cangjie.configurable.CjConfigurableBase
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
@@ -73,6 +75,37 @@ internal class CangJieMacroConfigurable(override val project: Project) : CjConfi
                 }
                 row {
                     comment(CangJieMacroBundle.message("macro.configurable.engine.description"))
+                }
+            }
+            group(CangJieMacroBundle.message("macro.configurable.output.group")) {
+                row {
+                    checkBox(CangJieMacroBundle.message("macro.configurable.output.visible"))
+                        .bindSelected(
+                            getter = { Registry.`is`("cangjie.macro.expansion.file.visible", false) },
+                            setter = { value -> Registry.get("cangjie.macro.expansion.file.visible").setValue(value) },
+                        )
+                }
+                row {
+                    checkBox(CangJieMacroBundle.message("macro.configurable.output.keep"))
+                        .bindSelected(
+                            getter = { settings.keepCompilerMacroCallFiles },
+                            setter = { settings.keepCompilerMacroCallFiles = it },
+                        )
+                }
+                row {
+                    comment(CangJieMacroBundle.message("macro.configurable.output.description"))
+                }
+            }
+            group(CangJieMacroBundle.message("macro.configurable.expansion.group")) {
+                row {
+                    checkBox(CangJieMacroBundle.message("macro.configurable.expansion.recursive"))
+                        .bindSelected(
+                            getter = { Registry.`is`("cangjie.macro.expansion.recursive", true) },
+                            setter = { value -> Registry.get("cangjie.macro.expansion.recursive").setValue(value) },
+                        )
+                }
+                row {
+                    comment(CangJieMacroBundle.message("macro.configurable.expansion.description"))
                 }
             }
         }

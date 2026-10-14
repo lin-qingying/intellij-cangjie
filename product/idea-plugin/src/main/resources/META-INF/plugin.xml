@@ -23,4 +23,5 @@
     <xi:include href="/org.cangnova.cangjie.ide.debuggerApi.xml"/>
     <xi:include href="/org.cangnova.cangjie.ide.debuggerDap.xml"/>
     <xi:include href="/org.cangnova.cangjie.ide.debuggerProto.xml"/>
+    <xi:include href="/org.cangnova.cangjie.ide.macro.xml"/>
 </idea-plugin>
