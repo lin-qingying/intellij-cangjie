@@ -120,7 +120,8 @@ class CangJieProgramRunner : CjExecutableRunner(
      * @return 如果可以运行则返回 true
      */
     override fun canRun(executorId: String, profile: RunProfile): Boolean {
-        return profile is CangJieProgramRunConfiguration && super.canRun(executorId, profile)
+        return profile is CangJieProgramRunConfiguration && profile.macroDebugOverride != true &&
+                super.canRun(executorId, profile)
     }
 
     /**

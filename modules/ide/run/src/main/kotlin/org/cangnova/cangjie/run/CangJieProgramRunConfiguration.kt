@@ -62,6 +62,9 @@ class CangJieProgramRunConfiguration(
      */
     var programArgs: String? = null
 
+    /** CJPM `package.compile-option` 的宏调试覆盖值；null 表示沿用项目配置。 */
+    var macroDebugOverride: Boolean? = null
+
     /**
      * 获取此配置的目标 CjModule
      */
@@ -139,11 +142,13 @@ class CangJieProgramRunConfiguration(
         super.writeExternal(element)
         moduleName?.let { element.writeString("moduleName", it) }
         programArgs?.let { element.writeString("programArgs", it) }
+        macroDebugOverride?.let { element.writeString("macroDebugOverride", it.toString()) }
     }
 
     override fun readExternal(element: Element) {
         super.readExternal(element)
         element.readString("moduleName")?.let { moduleName = it }
         element.readString("programArgs")?.let { programArgs = it }
+        macroDebugOverride = element.readString("macroDebugOverride")?.toBooleanStrictOrNull()
     }
 }

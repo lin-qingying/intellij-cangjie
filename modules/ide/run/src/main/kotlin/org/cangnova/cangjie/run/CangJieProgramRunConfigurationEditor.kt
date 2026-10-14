@@ -48,6 +48,7 @@ class CangJieProgramRunConfigurationEditor(private val project: Project) : Setti
 
     // UI 组件
     private val moduleComboBox = ComboBox<String>()
+    private val macroDebugModeComboBox = ComboBox<MacroDebugMode>()
     private val programArgsField = JBTextField()
     private val workingDirectoryField = com.intellij.openapi.ui.TextFieldWithBrowseButton()
     private val envVarsComponent = EnvironmentVariablesComponent()
@@ -117,6 +118,11 @@ class CangJieProgramRunConfigurationEditor(private val project: Project) : Setti
         // 环境变量配置
         row(envVarsComponent.label) {
             cell(envVarsComponent.component)
+                .align(AlignX.FILL)
+        }
+
+        row(CjProjectBundle.message("run.configuration.editor.macro.debug.label")) {
+            cell(macroDebugModeComboBox)
                 .align(AlignX.FILL)
         }
     }
@@ -230,6 +236,7 @@ class CangJieProgramRunConfigurationEditor(private val project: Project) : Setti
         programArgsField.text = configuration.programArgs.orEmpty()
         workingDirectoryField.text = configuration.workingDirectory?.toString().orEmpty()
         envVarsComponent.envData = configuration.env
+        macroDebugModeComboBox.selectedItem = MacroDebugMode.from(configuration.macroDebugOverride)
     }
 
     /**
@@ -257,6 +264,7 @@ class CangJieProgramRunConfigurationEditor(private val project: Project) : Setti
         configuration.workingDirectory = workingDirectoryField.text
             .takeIf { it.isNotBlank() }?.let { java.nio.file.Paths.get(it) }
         configuration.env = envVarsComponent.envData
+        configuration.macroDebugOverride = (macroDebugModeComboBox.selectedItem as? MacroDebugMode)?.enabled
     }
 
     /**
@@ -268,5 +276,33 @@ class CangJieProgramRunConfigurationEditor(private val project: Project) : Setti
         return mainPanel ?: createMainPanel().also {
             mainPanel = it
         }
+    }
+
+    private enum class MacroDebugMode(val enabled: Boolean?) {
+        PROJECT_DEFAULT(null),
+        ENABLE(true),
+        DISABLE(false);
+
+        override fun toString(): String = CjProjectBundle.message(
+            when (this) {
+                PROJECT_DEFAULT -> "run.configuration.editor.macro.debug.project.default"
+                ENABLE -> "run.configuration.editor.macro.debug.enable"
+                DISABLE -> "run.configuration.editor.macro.debug.disable"
+            }
+        )
+
+        companion object {
+            fun from(enabled: Boolean?): MacroDebugMode = when (enabled) {
+                true -> ENABLE
+                false -> DISABLE
+                null -> PROJECT_DEFAULT
+            }
+        }
+    }
+
+    init {
+        macroDebugModeComboBox.addItem(MacroDebugMode.PROJECT_DEFAULT)
+        macroDebugModeComboBox.addItem(MacroDebugMode.ENABLE)
+        macroDebugModeComboBox.addItem(MacroDebugMode.DISABLE)
     }
 }

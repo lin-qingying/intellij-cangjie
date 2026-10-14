@@ -80,13 +80,19 @@ object CjDebugRunnerUtils {
     fun <T : CangJieRunConfigurationBase> showRunContent(
         state: CangJieRunState<T>,
         environment: ExecutionEnvironment,
-        runExecutable: GeneralCommandLine
+        runExecutable: GeneralCommandLine,
+        attachProcessId: Long? = null,
     ): RunContentDescriptor {
+        val debuggerEngine = CangJieDebuggerEngineServices.getInstance(state.project).debuggerEngine
+        require(attachProcessId == null || debuggerEngine == DAP) {
+            "Attaching to a macro execution process requires the DAP debugger engine"
+        }
         val runParameters = RunParameters(
             runExecutable.commandLineString,
             runExecutable,
             state,
-            state.project.getDebuggerProvider()
+            state.project.getDebuggerProvider(),
+            attachProcessId,
         )
 
         // 启动调试会话并返回运行内容描述符
@@ -99,7 +105,7 @@ object CjDebugRunnerUtils {
                  * @return 创建的仓颉调试进程实例
                  */
                 override fun start(session: XDebugSession): XDebugProcess =
-                    when (CangJieDebuggerEngineServices.getInstance(state.project).debuggerEngine) {
+                    when (debuggerEngine) {
                         DAP -> DapDebugProcess(
                             runParameters, session,
                         ).apply {

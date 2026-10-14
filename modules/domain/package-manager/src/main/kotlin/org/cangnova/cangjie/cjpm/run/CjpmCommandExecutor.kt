@@ -27,6 +27,7 @@ package org.cangnova.cangjie.cjpm.run
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.openapi.util.SystemInfo
 import org.cangnova.cangjie.cjpm.project.CjpmBuildSystemId
+import org.cangnova.cangjie.cjpm.toml.CjpmMacroDebugOption
 import org.cangnova.cangjie.project.extension.ProjectBuildSystemId
 import org.cangnova.cangjie.run.CangJieCommandExecutor
 import org.cangnova.cangjie.run.CangJieCommandRunConfiguration
@@ -53,6 +54,12 @@ class CjpmCommandExecutor : CangJieCommandExecutor {
 
         val workingDir = configuration.workingDirectory ?: return null
         val project = configuration.project
+
+        if (configuration.command == "build") {
+            configuration.macroDebugOverride?.let { enabled ->
+                CjpmMacroDebugOption.apply(project, workingDir, enabled)
+            }
+        }
 
         // Get SDK from toolchain
         val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk() ?: return null

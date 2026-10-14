@@ -14,4 +14,7 @@ dependencies {
     implementation(libs.cangjieCommonForIde)
     implementation(libs.cangjiePsiForIde)
     implementation(libs.bundles.jackson)
+
+    testImplementation(kotlin("test"))
+    testImplementation(libs.junit4)
 }

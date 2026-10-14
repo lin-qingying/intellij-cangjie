@@ -107,6 +107,7 @@ object CangJieBuildManager {
                     buildConfig.command = "build"
                     buildConfig.workingDirectory = configuration.workingDirectory
                     buildConfig.env = configuration.env
+                    buildConfig.macroDebugOverride = configuration.macroDebugOverride
                     buildConfig
                 }
             }
@@ -122,6 +123,7 @@ object CangJieBuildManager {
                 buildConfig.command = "build"
                 buildConfig.workingDirectory = configuration.workingDirectory
                 buildConfig.env = configuration.env
+                buildConfig.macroDebugOverride = configuration.macroDebugOverride
                 buildConfig
             }
 

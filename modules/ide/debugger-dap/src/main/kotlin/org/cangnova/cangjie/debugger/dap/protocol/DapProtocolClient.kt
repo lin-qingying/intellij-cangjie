@@ -614,7 +614,15 @@ class DapProtocolClient(
  * CompletableFuture 扩展函数，用于等待结果
  */
 private suspend fun <T> CompletableFuture<T>.await(): T {
-    return withContext(Dispatchers.IO) {
-        get()
+    return suspendCancellableCoroutine { continuation ->
+        whenComplete { value, failure ->
+            val cause = failure?.cause ?: failure
+            continuation.resumeWith(
+                if (cause == null) Result.success(value) else Result.failure(cause),
+            )
+        }
+        continuation.invokeOnCancellation {
+            cancel(true)
+        }
     }
 }

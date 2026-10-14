@@ -72,6 +72,7 @@ import org.cangnova.cangjie.debugger.protobuf.settings.ArchitectureType
 
 import org.cangnova.cangjie.debugger.protobuf.settings.ProtoDebuggerService
 import org.cangnova.cangjie.debugger.protobuf.transport.isTest
+import org.cangnova.cangjie.debugger.macro.MacroDebugPositionSynchronizer
 import org.jetbrains.annotations.NonNls
 import java.io.OutputStream
 import java.util.concurrent.CompletableFuture
@@ -161,6 +162,8 @@ class ProtoDebugProcess(
             }
 
             // 其他策略（THREAD/ALL）：通知会话到达断点
+            MacroDebugPositionSynchronizer.getInstance(session.project)
+                .updateFromDebugPosition(suspendContext.activeExecutionStack.topFrame?.sourcePosition)
             val shouldSuspend = session.breakpointReached(breakpoint, evaluatedLogExpression, suspendContext)
             if (!shouldSuspend) {
                 // 条件不满足或其他原因不需要暂停
@@ -290,9 +293,10 @@ class ProtoDebugProcess(
 
         /** 处理程序暂停事件（断点命中、单步等） */
         override fun handleStopped(debugPausePoint: DebugPausePoint) {
-            session.positionReached(
-                debugPausePoint.toCangJieSuspendContext(facade)
-            )
+            val suspendContext = debugPausePoint.toCangJieSuspendContext(facade)
+            MacroDebugPositionSynchronizer.getInstance(session.project)
+                .updateFromDebugPosition(suspendContext.activeExecutionStack.topFrame?.sourcePosition)
+            session.positionReached(suspendContext)
         }
 
         /** 处理模块加载事件 */

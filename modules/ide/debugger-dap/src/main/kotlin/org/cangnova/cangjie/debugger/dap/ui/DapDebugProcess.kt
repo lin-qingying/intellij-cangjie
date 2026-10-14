@@ -35,12 +35,14 @@ import com.intellij.xdebugger.evaluation.XDebuggerEditorsProvider
 import com.intellij.xdebugger.frame.XSuspendContext
 import kotlinx.coroutines.*
 import org.cangnova.cangjie.debugger.RunParameters
+import org.cangnova.cangjie.debugger.dap.core.AttachArguments
 import org.cangnova.cangjie.debugger.dap.core.AdapterEvent
 import org.cangnova.cangjie.debugger.dap.core.LaunchArguments
 import org.cangnova.cangjie.debugger.dap.provider.DapDebuggerProvider
 import org.cangnova.cangjie.debugger.dap.server.PortStrategy
 import org.cangnova.cangjie.debugger.dap.server.ServerConfig
 import org.cangnova.cangjie.debugger.dap.session.*
+import org.cangnova.cangjie.debugger.macro.MacroDebugPositionSynchronizer
 import kotlin.io.path.absolutePathString
 
 /**
@@ -92,6 +94,13 @@ class DapDebugProcess(
     // launch完成的 Deferred
     private val launchDeferred = CompletableDeferred<Unit>()
 
+    /** 等待 attach 与 configurationDone 完成后，调用方才可触发宏执行。 */
+    private val configurationDeferred = CompletableDeferred<Unit>()
+
+    suspend fun awaitConfigurationDone() {
+        configurationDeferred.await()
+    }
+
     init {
         // 在构造函数中同步执行服务器连接和initialize
         runBlocking {
@@ -106,6 +115,7 @@ class DapDebugProcess(
             } catch (e: Exception) {
                 LOG.error("Failed to initialize in constructor", e)
                 initializeDeferred.completeExceptionally(e)
+                configurationDeferred.completeExceptionally(e)
                 // 在EDT上报告错误
                 ApplicationManager.getApplication().invokeLater {
                     session.reportError("Failed to start debugger: ${e.message}")
@@ -218,28 +228,33 @@ class DapDebugProcess(
                     // 等待 initialize 完成
                     initializeDeferred.await()
 
-                    LOG.info("Sending launch request")
-
                     val debugSession = requireSession()
+                    val attachProcessId = runConfig.attachProcessId
+                    val action = if (attachProcessId == null) "launch" else "attach"
+                    LOG.info("Sending $action request")
 
-                    // 发送launch请求
-                    debugSession.adapter.launch(createSessionConfig().launchArguments).getOrElse { error ->
-                        LOG.error("Launch request failed", error)
+                    val targetResult = if (attachProcessId == null) {
+                        debugSession.adapter.launch(createSessionConfig().launchArguments)
+                    } else {
+                        debugSession.adapter.attach(AttachArguments(attachProcessId))
+                    }
+                    targetResult.getOrElse { error ->
+                        LOG.error("$action request failed", error)
                         run {
-                            session.reportError("Failed to launch: ${error.message}")
+                            session.reportError("Failed to $action debug target: ${error.message}")
                             session.stop()
                         }
                         throw error
                     }
 
-                    LOG.info("Launch request sent, waiting for program to start")
+                    LOG.info("$action request sent, waiting for target to start")
 
                     launched = true
                     launchDeferred.complete(Unit)
 
                     run {
                         session.consoleView?.print(
-                            "Program launched\n",
+                            if (attachProcessId == null) "Program launched\n" else "Attached to macro execution process\n",
                             ConsoleViewContentType.SYSTEM_OUTPUT
                         )
                     }
@@ -277,6 +292,7 @@ class DapDebugProcess(
                     debugSession.adapter.configurationDone()
                         .onSuccess {
                             LOG.info("configurationDone sent successfully, debugging started")
+                            configurationDeferred.complete(Unit)
                             run  {
                                 this@DapDebugProcess.session.consoleView?.print(
                                     "Debugging session ready\n",
@@ -286,12 +302,14 @@ class DapDebugProcess(
                         }
                         .onFailure { error ->
                             LOG.error("Failed to send configurationDone", error)
+                            configurationDeferred.completeExceptionally(error)
                             run {
                                 this@DapDebugProcess.session.reportError("Failed to complete debugger configuration: ${error.message}")
                             }
                         }
                 } catch (e: Exception) {
                     LOG.error("Error in sessionInitialized", e)
+                    configurationDeferred.completeExceptionally(e)
                     run{
                         this@DapDebugProcess.session.reportError("Debugger initialization failed: ${e.message}")
                         this@DapDebugProcess.session.stop()
@@ -360,6 +378,10 @@ class DapDebugProcess(
                                 threads = threads,
                                 frames = frames
                             )
+                            MacroDebugPositionSynchronizer.getInstance(session.project)
+                                .updateFromDebugPosition(
+                                    suspendContext.activeExecutionStack?.topFrame?.sourcePosition,
+                                )
                             this@DapDebugProcess.session.positionReached(suspendContext)
                         }
                     }

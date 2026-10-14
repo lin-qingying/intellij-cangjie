@@ -54,6 +54,9 @@ class CangJieCommandRunConfiguration(
      */
     var args: String = ""
 
+    /** 从程序调试配置传递给 CJPM 构建阶段的宏调试覆盖值。 */
+    var macroDebugOverride: Boolean? = null
+
     /**
      * 创建运行状态
      *
@@ -126,6 +129,7 @@ class CangJieCommandRunConfiguration(
         super.writeExternal(element)
         element.writeString("command", command)
         args.let { element.writeString("args", it) }
+        macroDebugOverride?.let { element.writeString("macroDebugOverride", it.toString()) }
     }
 
     /**
@@ -137,5 +141,6 @@ class CangJieCommandRunConfiguration(
         super.readExternal(element)
         element.readString("command")?.let { command = it }
         element.readString("args")?.let { args = it }
+        macroDebugOverride = element.readString("macroDebugOverride")?.toBooleanStrictOrNull()
     }
 }
