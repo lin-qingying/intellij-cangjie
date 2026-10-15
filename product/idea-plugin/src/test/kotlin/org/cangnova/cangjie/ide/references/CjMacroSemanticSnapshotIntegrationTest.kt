@@ -28,8 +28,10 @@ import com.intellij.ide.structureView.StructureViewTreeElement
 import com.intellij.ide.structureView.TreeBasedStructureViewBuilder
 import com.intellij.lang.LanguageStructureViewBuilder
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.ex.EditorEx
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.vfs.VirtualFile
@@ -221,6 +223,16 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         val success = construction as MacroConstructionResult.Success
         assertTrue(executor.calls.isNotEmpty(), "construction 必须实际调用注入的宏执行后端。")
         assertTrue(llSession.publishMacroSemanticSnapshot(pre, success), "同一 LL source session 应接受本批完整快照。")
+        val publishedSnapshot = assertNotNull(llSession.macroSemanticSnapshot)
+        assertFalse(
+            llSession.publishMacroSemanticSnapshot(pre, success),
+            "同一构造结果不能在同一个 LL source session 中重复发布。",
+        )
+        assertSame(
+            publishedSnapshot,
+            llSession.macroSemanticSnapshot,
+            "拒绝重复发布后必须继续使用原子发布的那份快照。",
+        )
 
         val macroSurface = pre.allSurfaces.single()
         val macroCallNavigationElement = assertNotNull(macroSurface.sourceRange?.source?.psiOrNull)
@@ -402,6 +414,85 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             )
             assertEquals("generated", resolvedGeneratedName)
             assertEquals("Int64", generatedCallType)
+
+            val macroSourceFile = assertNotNull(runProjectStructureReadAction {
+                val macroRoot = ModuleRootManager.getInstance(module).sourceRoots.single {
+                    it.findFileByRelativePath("Macros.cj") != null
+                }
+                PsiManager.getInstance(project).findFile(assertNotNull(macroRoot.findFileByRelativePath("Macros.cj"))) as? CjFile
+            })
+            val macroVirtualFile = assertNotNull(macroSourceFile.virtualFile)
+            val macroDocument = assertNotNull(PsiDocumentManager.getInstance(project).getDocument(macroSourceFile))
+            val originalMacroText = runProjectStructureReadAction { macroSourceFile.text }
+            val changedMacroText = originalMacroText.replace(
+                "public func generated(): Int64",
+                "public func generatedFromUpdatedArtifact(): Int64",
+            )
+            assertTrue(changedMacroText != originalMacroText, "测试必须实际改变宏 artifact 的生成声明名称。")
+            runOnEdt {
+                WriteCommandAction.runWriteCommandAction(project) {
+                    macroDocument.setText(changedMacroText)
+                    PsiDocumentManager.getInstance(project).commitDocument(macroDocument)
+                    FileDocumentManager.getInstance().saveDocument(macroDocument)
+                }
+            }
+            assertEquals(changedMacroText, Files.readString(Path.of(macroVirtualFile.path)))
+
+            awaitSessionInvalidation(session, "已保存的宏源码变更必须使旧 LL session 与宏快照失效。")
+            val artifactUpdatedSession = runProjectStructureReadAction {
+                LLCfirSessionCache.getInstance(project).getSession(sourceModule) as LLCfirResolvableModuleSession
+            }
+            assertNotSame(session, artifactUpdatedSession, "宏 artifact 源码变化后必须创建新的源模块 LL session。")
+            val artifactUpdatedSnapshot = awaitMacroSemanticSnapshot(artifactUpdatedSession, timeoutSeconds = 60)
+            assertTrue(
+                Name.identifier("generatedFromUpdatedArtifact") in
+                    artifactUpdatedSnapshot.macroGeneratedCallableNames(FqName("sample")),
+                "保存宏源码后应重新编译 `.cjo` 并发布新生成声明；" +
+                    "generatedNames=${artifactUpdatedSnapshot.macroGeneratedCallableNames(FqName("sample"))}",
+            )
+            assertFalse(
+                Name.identifier("generated") in artifactUpdatedSnapshot.macroGeneratedCallableNames(FqName("sample")),
+                "新宏 artifact 的快照不能残留旧 generated 声明。",
+            )
+
+            val hostDocument = assertNotNull(PsiDocumentManager.getInstance(project).getDocument(file))
+            val hostVirtualFile = assertNotNull(file.virtualFile)
+            val originalHostText = runProjectStructureReadAction { file.text }
+            val changedHostText = originalHostText.replace(
+                "@Generate\npublic func carrier(): Unit {}",
+                "public func carrier(): Unit {}",
+            )
+            assertTrue(changedHostText != originalHostText, "测试必须实际移除宿主 PSI 中的宏调用。")
+            runOnEdt {
+                WriteCommandAction.runWriteCommandAction(project) {
+                    hostDocument.setText(changedHostText)
+                    PsiDocumentManager.getInstance(project).commitDocument(hostDocument)
+                }
+            }
+            assertTrue(
+                FileDocumentManager.getInstance().isFileModified(hostVirtualFile),
+                "本次语义重建应读取未保存的 IDE Document/PSI 缓冲区。",
+            )
+
+            awaitSessionInvalidation(
+                artifactUpdatedSession,
+                "宿主宏调用的未保存编辑必须使旧 LL session 与宏快照失效。",
+            )
+
+            val updatedSession = runProjectStructureReadAction {
+                LLCfirSessionCache.getInstance(project).getSession(sourceModule) as LLCfirResolvableModuleSession
+            }
+            assertNotSame(artifactUpdatedSession, updatedSession, "未保存 PSI 缓冲区改变后必须构造新的源模块 LL session。")
+            val updatedSnapshot = awaitMacroSemanticSnapshot(updatedSession, timeoutSeconds = 60)
+            assertFalse(
+                Name.identifier("generatedFromUpdatedArtifact") in
+                    updatedSnapshot.macroGeneratedCallableNames(FqName("sample")),
+                "新快照不能继续暴露已从未保存 PSI 缓冲区中移除的宏生成声明。",
+            )
+            assertFalse(
+                Name.identifier("generatedFromUpdatedArtifact") in updatedSnapshot.callableNames(FqName("sample")),
+                "新快照必须整体替换旧展开结果，不能重复注入旧宏生成声明。",
+            )
         } finally {
             if (existingSdk == null) {
                 externalSdk?.let { registry.unregisterSdk(it.id) }
@@ -646,6 +737,15 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             result,
             "已注册的 LL session 配置器应在后台发布完整宏语义快照；sessionValid=${session.isValid}",
         )
+    }
+
+    private fun awaitSessionInvalidation(
+        session: LLCfirResolvableModuleSession,
+        message: String,
+    ) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (session.isValid && System.nanoTime() < deadline) Thread.sleep(10)
+        assertFalse(session.isValid, message)
     }
 
     private fun sourceFile(module: Module): CjFile {

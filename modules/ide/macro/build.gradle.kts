@@ -28,7 +28,11 @@ dependencies {
     compileOnly(libs.cangjieAnalysisApiCfirForIde)
     compileOnly(libs.cangjieCfirForIde)
     // 语义 construction 复用协议 executor；预览 MacroExpansionProvider 不承担 CFIR expansion。
-    implementation(libs.cangjieMacroProcess)
+    implementation(libs.cangjieMacroProcess) {
+        // IntelliJ 已在宿主类加载器初始化 JNA；插件再次打包 jna 核心会在 Windows 命名管道初始化时
+        // 由隔离的插件类加载器重复加载 jnidispatch.dll，导致 JNA 报无法定位本机支持库。
+        exclude(group = "net.java.dev.jna", module = "jna")
+    }
     // 合法 Tokens 转义由 PSI 上下文 annotator 应用共享高亮 key。
     compileOnly(libs.cangjieCodeInsightHighlightingForIde)
     implementation(libs.flatbuffers.java)

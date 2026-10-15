@@ -36,12 +36,14 @@ import com.intellij.openapi.editor.Document
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiManager
+import com.intellij.psi.TokenType
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.lang.ASTNode
 import com.intellij.openapi.Disposable
 import com.intellij.psi.PsiElement
 import org.cangnova.cangjie.macro.engine.MacroExpansionEngine
 import org.cangnova.cangjie.debugger.macro.MacroDebugSessionLauncher
+import org.cangnova.cangjie.macro.MacroTokenKind
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.macro.server.protocol.MacroMsgCodec
 import org.cangnova.cangjie.macro.service.*
@@ -647,15 +649,13 @@ class LspMacroServerProvider(private val project: Project) :
         val result = mutableListOf<MacroMsgCodec.TokenInfo>()
         for (token in tokens) {
             val node = token.node
-            val tokenType = node.elementType as? CjToken ?: continue
-            val tokenId = tokenType.tokenId
-            if (tokenId < 0 || tokenId > 255) continue
+            val encoded = encodeMacroToken(node.elementType, node.text) ?: continue
             val (beginLine, beginCol) = offsetToLineCol(document, node.startOffset)
             val (endLine, endCol) = offsetToLineCol(document, node.startOffset + node.textLength)
             result.add(
                 MacroMsgCodec.TokenInfo(
-                    kind = tokenId.toUByte(),
-                    value = node.text,
+                    kind = encoded.kind,
+                    value = encoded.value,
                     begin = MacroMsgCodec.PositionInfo(0, beginLine, beginCol),
                     end = MacroMsgCodec.PositionInfo(0, endLine, endCol),
                 )
@@ -731,11 +731,7 @@ class LspMacroServerProvider(private val project: Project) :
         return ExtractedMacroCall(callInfo, startOffset, endOffset, macroExpr.text)
     }
 
-    /**
-     * 递归收集 ASTNode 下所有叶子 Token 的位置和类型信息
-     *
-     * 只收集 [CjToken.tokenId] >= 0 的有效编译器 Token（跳过复合节点和无效 tokenId 的叶子）。
-     */
+    /** 递归收集 ASTNode 下所有可映射叶子 Token 的位置和 CJC 协议类型。 */
     private fun collectLeafTokenInfos(root: ASTNode, document: Document?): List<MacroMsgCodec.TokenInfo> {
         val result = mutableListOf<MacroMsgCodec.TokenInfo>()
         collectLeafTokenInfosImpl(root, document, result)
@@ -748,15 +744,13 @@ class LspMacroServerProvider(private val project: Project) :
         result: MutableList<MacroMsgCodec.TokenInfo>,
     ) {
         if (node.firstChildNode == null) {
-            val tokenType = node.elementType as? CjToken ?: return
-            val tokenId = tokenType.tokenId
-            if (tokenId < 0 || tokenId > 255) return
+            val encoded = encodeMacroToken(node.elementType, node.text) ?: return
             val (beginLine, beginCol) = offsetToLineCol(document, node.startOffset)
             val (endLine, endCol) = offsetToLineCol(document, node.startOffset + node.textLength)
             result.add(
                 MacroMsgCodec.TokenInfo(
-                    kind = tokenId.toUByte(),
-                    value = node.text,
+                    kind = encoded.kind,
+                    value = encoded.value,
                     begin = MacroMsgCodec.PositionInfo(0, beginLine, beginCol),
                     end = MacroMsgCodec.PositionInfo(0, endLine, endCol),
                 )
@@ -768,6 +762,16 @@ class LspMacroServerProvider(private val project: Project) :
                 child = child.treeNext
             }
         }
+    }
+
+    /** 把 PSI token kind 映射为 CJC TokenKind，并保留源码换行分隔。 */
+    private fun encodeMacroToken(
+        elementType: com.intellij.psi.tree.IElementType,
+        text: String,
+    ): MacroTokenKind.EncodedMacroToken? = when {
+        elementType is CjToken -> MacroTokenKind.fromLexerToken(elementType.toString(), text)
+        elementType == TokenType.WHITE_SPACE -> MacroTokenKind.fromLexerToken("WHITE_SPACE", text)
+        else -> null
     }
 
     /**

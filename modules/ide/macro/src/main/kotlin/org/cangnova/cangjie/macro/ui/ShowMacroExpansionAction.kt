@@ -224,7 +224,6 @@ ShowMacroExpansionAction : DumbAwareAction() {
         var result: T? = null
         ProgressManager.getInstance().run(object : Task.Backgroundable(project, title, true) {
             override fun run(indicator: ProgressIndicator) {
-                indicator.isIndeterminate = true
                 indicator.text = title
                 indicator.checkCanceled()
                 result = runBlocking {

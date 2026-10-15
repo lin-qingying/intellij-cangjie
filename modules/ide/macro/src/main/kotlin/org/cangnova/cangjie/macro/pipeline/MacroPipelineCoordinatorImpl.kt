@@ -20,6 +20,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.notification.NotificationGroupManager
@@ -71,9 +72,11 @@ internal class MacroPipelineCoordinatorImpl(
     @Volatile
     private var compilationGate: CompletableDeferred<Boolean>? = null
 
-    /** 当前全量管线 Job，可取消旧的（快速连续触发时） */
+    /** 当前全量管线 Job；项目同步的重复回调共享同一轮工作。 */
     @Volatile
     private var fullPipelineJob: Job? = null
+
+    private val fullPipelineScheduleLock = Any()
 
     /** 缓存已知宏包目录路径，避免频繁扫描 */
     @Volatile
@@ -84,36 +87,40 @@ internal class MacroPipelineCoordinatorImpl(
         val expansionAnalysis = isExpansionAnalysisEnabled()
         if (!autoCompile && !expansionAnalysis) return
 
-        // 取消旧的全量管线
-        fullPipelineJob?.cancel()
+        synchronized(fullPipelineScheduleLock) {
+            if (fullPipelineJob?.isActive == true) {
+                LOG.debug("全量宏管线已在运行，忽略重复项目同步回调")
+                return
+            }
 
-        fullPipelineJob = scope.launch {
-            LOG.info("全量管线启动: 编译=${autoCompile}, 展开=${expansionAnalysis}")
+            fullPipelineJob = scope.launch {
+                LOG.info("全量管线启动: 编译=${autoCompile}, 展开=${expansionAnalysis}")
 
-            // 等待索引完成，避免 Stub 访问时出现 Outdated stub 异常
-            DumbService.getInstance(project).waitForSmartMode()
+                // 等待索引完成，避免 Stub 访问时出现 Outdated stub 异常
+                DumbService.getInstance(project).waitForSmartMode()
 
-            // 编译阶段
-            if (autoCompile) {
-                val compilationService = MacroCompilationService.getInstance(project)
-                if (compilationService.isAvailable()) {
-                    val compiled = executeCompilation(forceRecompile = false)
-                    if (!compiled) {
-                        LOG.warn("宏编译失败，LspMacroServer 引擎仍可继续展开")
+                // 编译阶段
+                if (autoCompile) {
+                    val compilationService = MacroCompilationService.getInstance(project)
+                    if (compilationService.isAvailable()) {
+                        val compiled = executeCompilation(forceRecompile = false)
+                        if (!compiled) {
+                            LOG.warn("宏编译失败，LspMacroServer 引擎仍可继续展开")
+                        }
+                    } else {
+                        LOG.info("宏编译服务不可用，跳过编译阶段")
                     }
-                } else {
-                    LOG.info("宏编译服务不可用，跳过编译阶段")
                 }
-            }
 
-            // 展开阶段
-            if (expansionAnalysis) {
-                MacroExpansionService.getInstance(project).clearCache()
-                MacroPsiExpansionService.getInstance(project).clearCache()
-                MacroExpansionBackgroundTask.runForProject(project)
-            }
+                // 展开阶段
+                if (expansionAnalysis) {
+                    MacroExpansionService.getInstance(project).clearCache()
+                    MacroPsiExpansionService.getInstance(project).clearCache()
+                    MacroExpansionBackgroundTask.runForProject(project)
+                }
 
-            LOG.info("全量管线完成")
+                LOG.info("全量管线完成")
+            }
         }
     }
 
@@ -221,6 +228,12 @@ internal class MacroPipelineCoordinatorImpl(
 
                 gate.complete(success)
                 success
+            } catch (e: ProcessCanceledException) {
+                gate.cancel(e)
+                throw e
+            } catch (e: CancellationException) {
+                gate.cancel(e)
+                throw e
             } catch (e: Exception) {
                 LOG.warn("宏编译过程中发生异常", e)
                 notifyCompilationFailed(e)

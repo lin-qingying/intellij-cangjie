@@ -53,9 +53,8 @@ import org.cangnova.cangjie.analysis.api.diagnostics.getDefaultMessageWithFactor
 import org.cangnova.cangjie.codeinsight.api.applicators.fixes.CangJieQuickFixService
 import org.cangnova.cangjie.analysis.injectionRequiresOnlyEssentialHighlighting
 import org.cangnova.cangjie.analysis.isInjectedFileShouldBeAnalyzed
-import org.cangnova.cangjie.psi.CjElement
 import org.cangnova.cangjie.psi.CjFile
-import org.cangnova.cangjie.psi.CjTypeStatement
+import org.cangnova.cangjie.psi.CjElement
 
 internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRangeExtension {
     /**
@@ -154,28 +153,18 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
 
     override fun isForceHighlightParents(file: PsiFile): Boolean = file is CjFile
 
-    /**
-     * 提前预热诊断缓存，减少首次进入编辑器时的停顿。
-     * 与 Kotlin K2 的 visitor 一样，按声明容器递归触发 analysis-api 诊断计算。
-     */
+    /** 在后台按文件预热一次诊断，避免为每个嵌套声明并发重建整份 CFIR。 */
     @OptIn(CaExperimentalApi::class)
-    private fun triggerCollectingDiagnostics(element: CjElement) {
-        val pointer = element.createSmartPointer()
+    private fun triggerCollectingDiagnostics(file: CjFile) {
+        val pointer = file.createSmartPointer()
         coroutineScope!!.launch {
             readAction {
-                val declaration = pointer.element ?: return@readAction
-                analyze(declaration) {
-                    declaration.diagnostics(CaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
+                val currentFile = pointer.element as? CjFile ?: return@readAction
+                analyze(currentFile) {
+                    currentFile.collectDiagnostics(CaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
                 }
             }
         }
-
-        val declarations = when (element) {
-            is CjFile -> element.declarations
-            is CjTypeStatement -> element.declarations
-            else -> null
-        }
-        declarations?.forEach(::triggerCollectingDiagnostics)
     }
 
     private fun CaDiagnosticWithPsi<*>.effectiveRanges(): List<TextRange> {
