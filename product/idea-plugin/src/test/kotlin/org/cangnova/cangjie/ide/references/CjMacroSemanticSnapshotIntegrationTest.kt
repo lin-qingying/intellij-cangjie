@@ -47,6 +47,8 @@ import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.testFramework.IndexingTestUtil
 import com.intellij.util.Processor
 import org.cangnova.cangjie.analysis.api.analyze
+import org.cangnova.cangjie.analysis.api.components.CaDiagnosticCheckerFilter
+import org.cangnova.cangjie.analysis.api.diagnostics.CaDiagnosticWithPsi
 import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
 import org.cangnova.cangjie.analysis.api.platform.projectStructure.CangJieProjectStructureProvider
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirResolvableModuleSession
@@ -341,7 +343,7 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                             package sample
                             import macros.Generate
 
-                            public func target(): Int64 { return 42 }
+                            public func ideTarget(): Int64 { return 42 }
                             @Generate
                             public func carrier(): Unit {}
                             public func useGenerated(): Int64 { return generated() }
@@ -361,7 +363,7 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                     import std.ast.*
 
                     public macro Generate(input: Tokens): Tokens {
-                        return quote(public func generated(): Int64 { return target() })
+                        return quote(public func generated(): Int64 { return ideTarget() })
                     }
                     """.trimIndent(),
                 )
@@ -387,6 +389,23 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                 "真实宏 artifact 展开后应发布带宏来源标记的 generated callable；" +
                     "sampleCallables=${snapshot.callableNames(FqName("sample"))}, " +
                     "diagnostics=${snapshot.registry.diagnostics}",
+            )
+            val ideTargetOverloadDiagnostics = analyzeOffEdt {
+                analyze(file) {
+                    file.collectDiagnostics(CaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
+                        .filter { it.factoryName == "CONFLICTING_OVERLOADS" }
+                        .map { diagnostic ->
+                            val declarationText = (diagnostic as? CaDiagnosticWithPsi<*>)?.psi?.text
+                            "${diagnostic.defaultMessage} at '$declarationText'"
+                        }
+                        .toList()
+                }
+            }
+            assertTrue(
+                ideTargetOverloadDiagnostics.isEmpty(),
+                "一个 source ideTarget 被宏生成函数体引用时不能报告重载冲突；" +
+                    "actual=$ideTargetOverloadDiagnostics, " +
+                    "snapshotCallables=${snapshot.callableNames(FqName("sample"))}",
             )
 
             val (generatedReference, generatedCall) = runProjectStructureReadAction {
