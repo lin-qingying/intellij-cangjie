@@ -35,7 +35,7 @@ import org.cangnova.cangjie.psi.CjPsiFactory
 import org.cangnova.cangjie.lexer.CjTokens
 import com.intellij.psi.PsiDocumentManager
 
-/** 在宏名位置提供可见公共宏，并在插入时维护宏包 wildcard import。 */
+/** 在宏名位置提供可见公共宏，并为选中的宏插入精确导入。 */
 class CjMacroCompletionContributor : CompletionContributor() {
     init {
         extend(
@@ -104,7 +104,7 @@ private class MacroImportInsertHandler(
     override fun handleInsert(context: InsertionContext, item: LookupElement) {
         val file = context.file as? CjFile ?: return
         PsiDocumentManager.getInstance(context.project).commitDocument(context.document)
-        MacroImportEditor.addWildcardImport(file, macroPackage, organizationName, macroFqName)
+        MacroImportEditor.addMacroImport(file, macroPackage, organizationName, macroFqName)
     }
 }
 
@@ -121,7 +121,7 @@ internal object MacroImportEditor {
                 (!item.isAllUnder && item.importedFqName == macroFqName && item.aliasName == null))
     }
 
-    fun addWildcardImport(
+    fun addMacroImport(
         file: CjFile,
         macroPackage: FqName,
         organizationName: org.cangnova.cangjie.name.Name?,
@@ -131,7 +131,7 @@ internal object MacroImportEditor {
 
         val factory = CjPsiFactory(file.project)
         val directive = factory.createImportDirective(
-            ImportPath(macroPackage, isAllUnder = true, alias = null, organizationName = organizationName),
+            ImportPath(macroFqName, isAllUnder = false, alias = null, organizationName = organizationName),
         )
         val importList = file.importList
         if (importList == null) {

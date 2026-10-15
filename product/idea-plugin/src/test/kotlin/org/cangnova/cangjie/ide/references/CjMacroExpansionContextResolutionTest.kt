@@ -22,6 +22,7 @@ import com.intellij.psi.search.LocalSearchScope
 import com.intellij.psi.search.searches.ReferencesSearch
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.ui.components.JBLabel
+import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.macro.service.MacroExpansionResult
@@ -40,10 +41,14 @@ import org.cangnova.cangjie.test.ProjectDescriptorKind
 import org.cangnova.cangjie.utils.runReadActionInSmartMode
 import java.awt.Component
 import java.awt.Container
+import java.awt.BorderLayout
+import java.awt.FlowLayout
+import javax.swing.JPanel
 import javax.swing.JButton
 import kotlin.test.assertNotNull
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 /** 生成预览文件必须继承调用点模块，使其中的仓颉引用能解析回项目源码。 */
 class CjMacroExpansionContextResolutionTest : CangJieLightCodeInsightFixtureTestCase() {
@@ -71,6 +76,24 @@ class CjMacroExpansionContextResolutionTest : CangJieLightCodeInsightFixtureTest
 
         try {
             UIUtil.invokeAndWaitIfNeeded {
+                val popupSize = panel.preferredSize
+                assertEquals(JBUI.scale(820), popupSize.width, "展开预览弹窗应使用稳定的可读宽度。")
+                assertTrue(popupSize.height <= JBUI.scale(720), "长展开结果不能让弹窗超过高度上限。")
+
+                panel.setSize(popupSize)
+                panel.doLayout()
+                val borderLayout = panel.layout as BorderLayout
+                val header = assertNotNull(borderLayout.getLayoutComponent(BorderLayout.NORTH))
+                val expansionEditor = assertNotNull(borderLayout.getLayoutComponent(BorderLayout.CENTER))
+                assertTrue(expansionEditor.height > 0, "弹窗布局应为展开代码编辑器保留可见区域。")
+                val overflowingRows = flowLayoutPanels(header)
+                    .filter { it.preferredSize.width > panel.width }
+                assertTrue(
+                    overflowingRows.isEmpty(),
+                    "弹窗信息行不能超过展开面板宽度；实际宽度=${overflowingRows.map { it.preferredSize.width }}，" +
+                        "面板宽度=${panel.width}。",
+                )
+
                 val openButton = assertNotNull(findOpenEditorButton(panel))
                 assertSame(CangJieMacroBundle.message("macro.expansion.panel.open.editor"), openButton.text)
                 assertNotNull(findButton(panel, "macro.expansion.panel.snapshot.save"))
@@ -118,6 +141,13 @@ class CjMacroExpansionContextResolutionTest : CangJieLightCodeInsightFixtureTest
         if (component !is Container) return null
         return component.components.firstNotNullOfOrNull { child ->
             findContributionLegend(child, macroName, layer)
+        }
+    }
+
+    private fun flowLayoutPanels(component: Component): List<JPanel> = buildList {
+        if (component is JPanel && component.layout is FlowLayout) add(component)
+        if (component is Container) {
+            component.components.forEach { child -> addAll(flowLayoutPanels(child)) }
         }
     }
 }

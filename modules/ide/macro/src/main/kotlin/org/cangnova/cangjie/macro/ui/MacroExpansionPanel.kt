@@ -53,6 +53,7 @@ import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.DialogWrapper
@@ -163,8 +164,9 @@ class MacroExpansionPanel(
         add(headerPanel, BorderLayout.NORTH)
         add(editor.component, BorderLayout.CENTER)
 
-        // 设置首选大小
-        preferredSize = Dimension(600, 400)
+        // 预览文本较短时缩小窗口；较长展开仍在有上限的编辑器区域中滚动查看。
+        val editorHeight = (currentContributionView.text.lineSequence().count() * 18 + 60).coerceIn(140, 520)
+        preferredSize = Dimension(JBUI.scale(820), JBUI.scale((editorHeight + 150).coerceAtMost(720)))
         border = JBUI.Borders.empty(5)
     }
 
@@ -407,7 +409,10 @@ class MacroExpansionPanel(
      * 报 0ms 会被误读成「展开飞快」。
      */
     private fun createInfoPanel(): JPanel {
-        val panel = JPanel(BorderLayout())
+        val panel = JPanel().apply {
+            layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
+            alignmentX = LEFT_ALIGNMENT
+        }
         panel.border = BorderFactory.createEmptyBorder(0, 0, 5, 0)
 
         val sourceLabel = JBLabel(
@@ -416,7 +421,7 @@ class MacroExpansionPanel(
                 getSourceDisplayName(result.source)
             )
         )
-        sourceLabel.border = JBUI.Borders.emptyRight(10)
+        sourceLabel.border = JBUI.Borders.emptyRight(8)
 
         val macroName = currentContributionView.macroName
         val locationLabel = if (macroName != null) {
@@ -430,7 +435,7 @@ class MacroExpansionPanel(
                 )
             )
         }
-        locationLabel.border = JBUI.Borders.emptyRight(10)
+        locationLabel.border = JBUI.Borders.emptyRight(8)
 
         val callSiteLabel = sourceNavigator?.let { navigator ->
             JBLabel(
@@ -445,47 +450,41 @@ class MacroExpansionPanel(
             CangJieMacroBundle.message("macro.expansion.panel.callsite.unknown")
         )
 
-        val infoBox = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0))
-        infoBox.add(sourceLabel)
-        infoBox.add(locationLabel)
-        infoBox.add(callSiteLabel)
-        infoBox.add(staleIndicator.label)
+        panel.add(createInfoRow(sourceLabel, locationLabel, staleIndicator.label))
+        panel.add(createInfoRow(callSiteLabel))
 
-        panel.add(infoBox, BorderLayout.WEST)
-
-        // 右侧：耗时 / 诊断数 / 复制与导出
-        val trailing = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0))
-        trailing.add(
-            JBLabel(
-                CangJieMacroBundle.message(
-                    "macro.expansion.panel.elapsed.label",
-                    elapsedDisplay(result)
-                )
+        val executionDetails = mutableListOf<JComponent>()
+        executionDetails += JBLabel(
+            CangJieMacroBundle.message(
+                "macro.expansion.panel.elapsed.label",
+                elapsedDisplay(result)
             )
         )
         if (result.diagnostics.isNotEmpty()) {
-            trailing.add(
-                JBLabel(
-                    CangJieMacroBundle.message(
-                        "macro.expansion.panel.diagnostics.warning",
-                        result.diagnostics.size
-                    )
+            executionDetails += JBLabel(
+                CangJieMacroBundle.message(
+                    "macro.expansion.panel.diagnostics.warning",
+                    result.diagnostics.size
                 )
             )
         }
         if (!result.compilerStdout.isNullOrBlank()) {
-            trailing.add(createMacroExecutionLogButton())
+            executionDetails += createMacroExecutionLogButton()
         }
-        trailing.add(createOpenEditorButton())
-        trailing.add(createDiffButton())
-        trailing.add(createSnapshotButton())
-        trailing.add(createSnapshotCompareButton())
-        trailing.add(createCopyButton())
-        trailing.add(createExportButton())
-        panel.add(trailing, BorderLayout.EAST)
+        panel.add(createInfoRow(*executionDetails.toTypedArray()))
+        panel.add(createInfoRow(createOpenEditorButton(), createDiffButton(), createSnapshotButton()))
+        panel.add(createInfoRow(createSnapshotCompareButton(), createCopyButton(), createExportButton()))
 
         return panel
     }
+
+    /** 元信息和操作分行排列，避免窄弹窗中左右两组控件互相挤压或裁切。 */
+    private fun createInfoRow(vararg components: JComponent): JPanel =
+        JPanel(FlowLayout(FlowLayout.LEFT, 6, 1)).apply {
+            alignmentX = LEFT_ALIGNMENT
+            components.forEach(::add)
+            maximumSize = Dimension(Int.MAX_VALUE, preferredSize.height)
+        }
 
     /** 宏实现经 `println` 等写入 stdout 的编译期执行日志。 */
     private fun createMacroExecutionLogButton(): JButton = JButton(
@@ -512,26 +511,27 @@ class MacroExpansionPanel(
     }
 
     /** 创建带源宏调用语义上下文的只读 PSI 文件，供编辑器执行真实的仓颉符号解析。 */
-    private fun createExpansionVirtualFile(): LightVirtualFile {
-        val context = sourceNavigator?.expansionContext(result)
-        val expansionFile = context?.let {
-            CjPsiFactory.contextual(it).createFile(exportFileName(), result.expandedText)
+    private fun createExpansionVirtualFile(): LightVirtualFile =
+        ReadAction.compute<LightVirtualFile, RuntimeException> {
+            val context = sourceNavigator?.expansionContext(result)
+            val expansionFile = context?.let {
+                CjPsiFactory.contextual(it).createFile(exportFileName(), result.expandedText)
+            }
+            val virtualFile = expansionFile?.virtualFile as? LightVirtualFile
+                ?: LightVirtualFile(
+                    exportFileName(),
+                    CangJieFileType.INSTANCE,
+                    result.expandedText,
+                )
+            if (context != null) {
+                // PSIFileFactory 与 FileEditorManager 各自取得的 PSI 实例不共享 UserData；
+                // 先初始化编辑器将使用的 PsiManager 实例，再把调用点语境交给语义解析。
+                val editorPsiFile = PsiManager.getInstance(project).findFile(virtualFile) as? CjFile
+                checkNotNull(editorPsiFile) { "The CangJie expansion virtual file must have CjFile PSI" }
+                    .elementContext = context
+            }
+            virtualFile.apply { isWritable = false }
         }
-        val virtualFile = expansionFile?.virtualFile as? LightVirtualFile
-            ?: LightVirtualFile(
-                exportFileName(),
-                CangJieFileType.INSTANCE,
-                result.expandedText,
-            )
-        if (context != null) {
-            // PSIFileFactory 与 FileEditorManager 各自取得的 PSI 实例不共享 UserData；
-            // 先初始化编辑器将使用的 PsiManager 实例，再把调用点语境交给语义解析。
-            val editorPsiFile = PsiManager.getInstance(project).findFile(virtualFile) as? CjFile
-            checkNotNull(editorPsiFile) { "The CangJie expansion virtual file must have CjFile PSI" }
-                .elementContext = context
-        }
-        return virtualFile.apply { isWritable = false }
-    }
 
     /** 在只读轻量虚拟文件中打开展开结果，复用宿主编辑器的搜索、折叠和语法高亮。 */
     private fun createOpenEditorButton(): JButton =
@@ -726,8 +726,12 @@ private class MacroExpansionStaleIndicator(
     }
 
     private var disposed = false
-    private val sourceFile = LocalFileSystem.getInstance().findFileByPath(filePath)
-    private val document: Document? = sourceFile?.let(FileDocumentManager.getInstance()::getDocument)
+    private val sourceFile = ReadAction.compute<com.intellij.openapi.vfs.VirtualFile?, RuntimeException> {
+        LocalFileSystem.getInstance().findFileByPath(filePath)
+    }
+    private val document: Document? = ReadAction.compute<Document?, RuntimeException> {
+        sourceFile?.let(FileDocumentManager.getInstance()::getDocument)
+    }
     private val validity = MacroSourceSnapshotValidity(
         expectedDocumentModificationStamp ?: currentDocumentModificationStamp(),
     )
@@ -780,31 +784,34 @@ internal class MacroSourceNavigator private constructor(
     private val sourceDocumentModificationStamp: Long,
 ) {
 
-    private fun document() = FileDocumentManager.getInstance().getDocument(file)
+    private fun document(): Document? = ReadAction.compute<Document?, RuntimeException> {
+        FileDocumentManager.getInstance().getDocument(file)
+    }
 
     /** 展开结果必须仍对应当前源文档版本，旧 source anchor 不能映到已编辑文本。 */
     private fun isSourceSnapshotCurrent(): Boolean =
         (document()?.modificationStamp ?: file.modificationStamp) == sourceDocumentModificationStamp
 
     /** 选择本次展开的宏调用 PSI；编辑结果过期时仍保留源文件上下文，保证模块/包作用域可用。 */
-    fun expansionContext(result: MacroExpansionResult): PsiElement? {
-        val sourceFile = PsiManager.getInstance(project).findFile(file) as? CjFile ?: return null
-        val exactCall = PsiTreeUtil.findChildrenOfType(sourceFile, CjMacroExpression::class.java)
-            .singleOrNull { expression ->
-                expression.textRange.startOffset == result.startOffset &&
-                    expression.textRange.endOffset == result.endOffset
-            }
-        if (exactCall != null) return exactCall
+    fun expansionContext(result: MacroExpansionResult): PsiElement? =
+        ReadAction.compute<PsiElement?, RuntimeException> {
+            val sourceFile = PsiManager.getInstance(project).findFile(file) as? CjFile ?: return@compute null
+            val exactCall = PsiTreeUtil.findChildrenOfType(sourceFile, CjMacroExpression::class.java)
+                .singleOrNull { expression ->
+                    expression.textRange.startOffset == result.startOffset &&
+                        expression.textRange.endOffset == result.endOffset
+                }
+            if (exactCall != null) return@compute exactCall
 
-        val suppliedContext = sourceContext?.takeIf(PsiElement::isValid)
-        if (suppliedContext is CjMacroExpression &&
-            suppliedContext.textRange.startOffset == result.startOffset &&
-            suppliedContext.textRange.endOffset == result.endOffset
-        ) {
-            return suppliedContext
+            val suppliedContext = sourceContext?.takeIf(PsiElement::isValid)
+            if (suppliedContext is CjMacroExpression &&
+                suppliedContext.textRange.startOffset == result.startOffset &&
+                suppliedContext.textRange.endOffset == result.endOffset
+            ) {
+                return@compute suppliedContext
+            }
+            suppliedContext?.containingFile ?: sourceFile
         }
-        return suppliedContext?.containingFile ?: sourceFile
-    }
 
     /** 返回 source anchor 落入当前宏调用范围的展开文本行。 */
     fun expandedLinesMappedToCallSite(
@@ -867,14 +874,16 @@ internal class MacroSourceNavigator private constructor(
             result: MacroExpansionResult,
             sourceContext: PsiElement? = null,
         ): MacroSourceNavigator? {
-            val context = sourceContext?.takeIf(PsiElement::isValid)
-            val file = context?.containingFile?.virtualFile
-                ?: LocalFileSystem.getInstance().findFileByPath(result.filePath)
-                ?: return null
-            val sourceDocumentModificationStamp = result.sourceDocumentModificationStamp
-                ?: FileDocumentManager.getInstance().getDocument(file)?.modificationStamp
-                ?: file.modificationStamp
-            return MacroSourceNavigator(project, file, file.name, context, sourceDocumentModificationStamp)
+            return ReadAction.compute<MacroSourceNavigator?, RuntimeException> {
+                val context = sourceContext?.takeIf(PsiElement::isValid)
+                val file = context?.containingFile?.virtualFile
+                    ?: LocalFileSystem.getInstance().findFileByPath(result.filePath)
+                    ?: return@compute null
+                val sourceDocumentModificationStamp = result.sourceDocumentModificationStamp
+                    ?: FileDocumentManager.getInstance().getDocument(file)?.modificationStamp
+                    ?: file.modificationStamp
+                MacroSourceNavigator(project, file, file.name, context, sourceDocumentModificationStamp)
+            }
         }
     }
 }

@@ -67,7 +67,7 @@ import java.nio.file.Path
  * ## 工作流程
  *
  * 1. 如果启用了自动编译（`autoCompileMacros = true`）：
- *    - 先执行 `cjc -p <pkg_dir> --compile-macro -o <pkg_dir>` 编译宏声明
+ *    - 先执行 `cjc -p <pkg_dir> --compile-macro` 编译宏声明，并将工作目录设置为输出目录
  *    - 在宏包源码目录下生成动态库 `lib-macro_<name>.dll/.so/.dylib`
  *
  * 2. 执行 `cjc-frontend --debug-macro` 展开宏：
@@ -77,7 +77,7 @@ import java.nio.file.Path
  * ## 命令格式
  *
  * ```
- * cjc -p <pkg_dir> --compile-macro -o <pkg_dir>    (编译宏包)
+ * cjc -p <pkg_dir> --compile-macro                 (编译宏包，工作目录为输出目录)
  * cjc-frontend --debug-macro [options] <source-file> (展开宏)
  * ```
  */

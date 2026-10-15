@@ -10,11 +10,9 @@
 
 package org.cangnova.cangjie.macro.compiler
 
-import java.nio.file.Path
-
 /** 编译宏库的参数集中构造，确保普通构建与调试构建共享同一调用协议。 */
 internal object MacroCompilerArguments {
-    fun compilePackage(packageDir: String, outputDir: Path, debugSymbols: Boolean): List<String> = buildList {
+    fun compilePackage(packageDir: String, debugSymbols: Boolean): List<String> = buildList {
         add("-p")
         add(packageDir)
         add("--compile-macro")
@@ -22,7 +20,5 @@ internal object MacroCompilerArguments {
             add("-g")
             add("-O0")
         }
-        add("-o")
-        add(outputDir.toString())
     }
 }

@@ -36,7 +36,7 @@ import com.intellij.util.io.systemIndependentPath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.sync.withLock
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.macro.service.*
 import org.cangnova.cangjie.project.service.CjProjectsService
@@ -47,17 +47,18 @@ import java.io.File
 import java.nio.charset.Charset
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.UUID
 
 /**
  * 编译器宏编译提供者
  *
- * 通过调用 `cjc -p <package_dir> --compile-macro -o <output_dir>` 命令来编译宏声明。
+ * 通过调用 `cjc -p <package_dir> --compile-macro` 命令来编译宏声明。
  * 参照 LSP/CJLint 实现，每个宏包独立编译，输出动态库到构建输出目录。
  *
  * ## 命令格式
  *
  * ```
- * cjc -p <package_dir> --compile-macro -o <target_dir>/release/<platform>/
+ * cjc -p <package_dir> --compile-macro
  * ```
  *
  * ## 输出目录
@@ -137,15 +138,7 @@ class CompilerMacroCompilationProvider(private val project: Project) {
         }
 
         return try {
-            if (options.timeoutMs > 0) {
-                withTimeout(options.timeoutMs) {
-                    compileAllMacroPackages(sdk, macroPackageDirs, options)
-                }
-            } else {
-                compileAllMacroPackages(sdk, macroPackageDirs, options)
-            }
-        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-            CjResult.Err(MacroCompilationError.Timeout(options.timeoutMs))
+            compileAllMacroPackages(sdk, macroPackageDirs, options)
         } catch (e: ProcessCanceledException) {
             throw e
         } catch (e: CancellationException) {
@@ -174,15 +167,7 @@ class CompilerMacroCompilationProvider(private val project: Project) {
             ?: return CjResult.Err(MacroCompilationError.InternalError(CangJieMacroBundle.message("macro.compilation.error.macro.pkg.dir.unavailable")))
 
         return try {
-            if (options.timeoutMs > 0) {
-                withTimeout(options.timeoutMs) {
-                    compileAllMacroPackages(sdk, listOf(packageDir), options)
-                }
-            } else {
-                compileAllMacroPackages(sdk, listOf(packageDir), options)
-            }
-        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-            CjResult.Err(MacroCompilationError.Timeout(options.timeoutMs))
+            compileAllMacroPackages(sdk, listOf(packageDir), options)
         } catch (e: ProcessCanceledException) {
             throw e
         } catch (e: CancellationException) {
@@ -200,21 +185,10 @@ class CompilerMacroCompilationProvider(private val project: Project) {
      */
     fun getOutputDirectory(file: VirtualFile): Path? {
         val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk() ?: return null
-        val targetPlatform = sdk.version?.targetPlatform
-        val projectsService = CjProjectsService.getInstance(project)
-        val cjModule = projectsService.findModuleForFile(file)
-
-        val outputDirs = (cjModule?.sourceSets
-            ?: projectsService.cjProject.module?.sourceSets
-            ?: emptyList())
-            .flatMap { it.outputDirectory }
-
-        val baseDir = outputDirs.firstOrNull() ?: return null
-        return if (targetPlatform != null) {
-            Path.of(baseDir.path, "release", targetPlatform)
-        } else {
-            Path.of(baseDir.path)
-        }
+        val packagePath = file.parent?.let { Path.of(it.path) } ?: return null
+        val baseDirectory = defaultOutputDirectory(sdk) ?: return null
+        val fingerprint = macroPackageFingerprint(sdk, packagePath, debugSymbols = false)
+        return MacroCompilerOutputCache.outputDirectory(baseDirectory, packagePath, fingerprint)
     }
 
     /**
@@ -222,21 +196,16 @@ class CompilerMacroCompilationProvider(private val project: Project) {
      */
     fun needsRecompilation(file: VirtualFile): Boolean {
         val outputDir = getOutputDirectory(file) ?: return true
-        val macroLibs = findMacroLibsInDir(outputDir.toFile())
-        if (macroLibs.isEmpty()) {
-            return true
-        }
-
-        val sourceModified = File(file.path).lastModified()
-        val oldestLib = macroLibs.minOf { it.lastModified() }
-
-        return sourceModified > oldestLib
+        val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk() ?: return true
+        val packagePath = file.parent?.let { Path.of(it.path) } ?: return true
+        val fingerprint = macroPackageFingerprint(sdk, packagePath, debugSymbols = false)
+        return !MacroCompilerOutputCache.isSuccessful(outputDir, fingerprint)
     }
 
     /**
      * 逐个编译宏包
      *
-     * 命令：`cjc -p <package_src_dir> --compile-macro -o <output_dir>`
+     * 命令：`cjc -p <package_src_dir> --compile-macro`，工作目录设置为输出目录。
      *
      * 输出目录优先使用 cangjie-project 提供的模块输出目录；
      * 若输出目录尚不存在（首次构建前），回退到项目根目录。
@@ -253,111 +222,149 @@ class CompilerMacroCompilationProvider(private val project: Project) {
 
         // 确定输出目录：从 cangjie-project 获取已有的模块输出目录
         val cjProject = CjProjectsService.getInstance(project).cjProject
-        val allModules = buildList {
-            cjProject.module?.let { add(it) }
-            cjProject.workspace?.modules?.let { addAll(it) }
-        }
-        val targetPlatform = sdk.version?.targetPlatform
-        val existingOutputDirs = allModules
-            .flatMap { it.sourceSets }
-            .flatMap { it.outputDirectory }
+        val outputBaseDirectory = options.outputDir?.toAbsolutePath()?.normalize()
+            ?: defaultOutputDirectory(sdk)
+            ?: Files.createTempDirectory("cj-macro-build")
 
-        val defaultOutputDir = if (existingOutputDirs.isNotEmpty()) {
-            // 使用已存在的输出目录作为基础
-            val baseDir = existingOutputDirs.first()
-            if (targetPlatform != null) {
-                File(baseDir.path, "release/$targetPlatform")
-            } else {
-                File(baseDir.path)
-            }
-        } else if (cjProject.isValid) {
-            // 项目尚未构建：回退到项目根目录下的标准路径
-            if (targetPlatform != null) {
-                File(cjProject.rootDir.path, "target/release/$targetPlatform")
-            } else {
-                File(cjProject.rootDir.path, "target")
-            }
-        } else {
-            Files.createTempDirectory("cj-macro-build").toFile()
-        }
-        val outputDir = options.outputDir?.toFile()
-            ?: if (options.debugSymbols) File(defaultOutputDir, "macro-debug") else defaultOutputDir
-        Files.createDirectories(outputDir.toPath())
+        var hasFailures = false
+        var hasTimedOut = false
 
         for (packageDir in packageDirs) {
             val packageDirFile = File(packageDir)
             if (!packageDirFile.exists() || !packageDirFile.isDirectory) {
                 logger.warn("宏包目录不存在: $packageDir")
+                hasFailures = true
                 continue
             }
 
             try {
-                // cjc -p <src_dir> --compile-macro -o <target_dir>
-                val commandLine = GeneralCommandLine().apply {
-                    exePath = sdk.getExecutable("cjc").systemIndependentPath
-                    addParameters(
-                        MacroCompilerArguments.compilePackage(
-                            packageDir = packageDir,
-                            outputDir = outputDir.toPath(),
-                            debugSymbols = options.debugSymbols,
-                        )
+                val packagePath = Path.of(packageDir).toAbsolutePath().normalize()
+                val forcedBuildId = if (options.forceRecompile) UUID.randomUUID().toString() else null
+                val fingerprint = macroPackageFingerprint(
+                    sdk = sdk,
+                    packagePath = packagePath,
+                    debugSymbols = options.debugSymbols,
+                    forcedBuildId = forcedBuildId,
+                )
+                val outputDirectory = MacroCompilerOutputCache.outputDirectory(
+                    outputBaseDirectory,
+                    packagePath,
+                    fingerprint,
+                )
+
+                MacroCompilerOutputCache.lockFor(outputDirectory).withLock {
+                    if (!options.forceRecompile && MacroCompilerOutputCache.isSuccessful(outputDirectory, fingerprint)) {
+                        logger.debug("复用已验证的宏编译产物: $packageDir -> $outputDirectory")
+                        allCompiledOutputDirs.add(outputDirectory.toString())
+                        allOutputFiles += MacroCompilerArtifacts.findIn(outputDirectory)
+                            .filterNot(allOutputFiles::contains)
+                        return@withLock
+                    }
+
+                    // CJC 将宏产物写入工作目录；`--compile-macro` 不支持 `-o`。
+                    val stagingDirectory = outputDirectory.resolveSibling(
+                        "${outputDirectory.fileName}.compile-${UUID.randomUUID()}",
                     )
+                    Files.createDirectories(stagingDirectory)
+                    try {
+                        val commandLine = GeneralCommandLine().apply {
+                            exePath = sdk.getExecutable("cjc").systemIndependentPath
+                            addParameters(MacroCompilerArguments.compilePackage(packageDir, options.debugSymbols))
+                            workDirectory = stagingDirectory.toFile()
+                            charset = Charset.forName("UTF-8")
+                            environment.putAll(sdk.getEnvironment())
+                        }
 
-                    // 设置工作目录为输出目录，避免编译器在 IDE 安装目录下生成中间文件
-                    workDirectory = outputDir
+                        logger.debug("执行宏编译命令: ${commandLine.commandLineString}")
 
-                    charset = Charset.forName("UTF-8")
-                    environment.putAll(sdk.getEnvironment())
+                        val handler = CapturingProcessHandler(commandLine)
+                        val timeoutMs = (options.timeoutMs.takeIf { it > 0 }
+                            ?: Registry.intValue("cangjie.macro.compilation.timeout.ms").toLong()).toInt()
+                        val indicator = ProgressManager.getGlobalProgressIndicator()
+                        val output = if (indicator != null) {
+                            handler.runProcessWithProgressIndicator(indicator, timeoutMs)
+                        } else {
+                            handler.runProcess(timeoutMs)
+                        }
+
+                        if (output.isTimeout) {
+                            hasFailures = true
+                            hasTimedOut = true
+                            logger.warn("宏包编译超时 (${timeoutMs}ms): $packageDir")
+                            allOutput.appendLine("宏包编译超时 (${timeoutMs}ms): $packageDir")
+                            allOutput.appendLine(output.stderr)
+                            return@withLock
+                        }
+
+                        if (output.exitCode != 0) {
+                            hasFailures = true
+                            logger.warn(
+                                "宏包编译失败 (SDK ${sdk.id} at ${sdk.homePath}, " +
+                                    "${sdk.getExecutable("cjc")}, $packageDir): ${output.stderr}"
+                            )
+                            allOutput.appendLine(CangJieMacroBundle.message("macro.compilation.output.failed", packageDir, output.stderr))
+                            return@withLock
+                        }
+
+                        if (!MacroCompilerArtifacts.hasCompleteMacroArtifacts(stagingDirectory)) {
+                            hasFailures = true
+                            allOutput.appendLine("宏包编译未生成完整的宏库与 CJO 产物: $packageDir")
+                            return@withLock
+                        }
+
+                        val completedFingerprint = macroPackageFingerprint(
+                            sdk = sdk,
+                            packagePath = packagePath,
+                            debugSymbols = options.debugSymbols,
+                            forcedBuildId = forcedBuildId,
+                        )
+                        if (completedFingerprint != fingerprint) {
+                            hasFailures = true
+                            allOutput.appendLine("宏包源码或工具链在编译期间发生变化，未发布编译产物: $packageDir")
+                            return@withLock
+                        }
+
+                        MacroCompilerOutputCache.publish(stagingDirectory, outputDirectory, fingerprint)
+                        allCompiledOutputDirs.add(outputDirectory.toString())
+                        allOutputFiles += MacroCompilerArtifacts.findIn(outputDirectory)
+                            .filterNot(allOutputFiles::contains)
+                        allOutput.appendLine(output.stdout)
+                        allOutput.appendLine(output.stderr)
+                    } finally {
+                        MacroCompilerOutputCache.deleteTree(stagingDirectory)
+                    }
                 }
-
-                logger.debug("执行宏编译命令: ${commandLine.commandLineString}")
-
-                val handler = CapturingProcessHandler(commandLine)
-                val timeoutMs = (options.timeoutMs.takeIf { it > 0 }
-                    ?: Registry.intValue("cangjie.macro.compilation.timeout.ms").toLong()).toInt()
-                val indicator = ProgressManager.getGlobalProgressIndicator()
-                val output = if (indicator != null) {
-                    handler.runProcessWithProgressIndicator(indicator, timeoutMs)
-                } else {
-                    handler.runProcess(timeoutMs)
-                }
-
-                if (output.exitCode != 0) {
-                    logger.warn("宏包编译失败 ($packageDir): ${output.stderr}")
-                    allOutput.appendLine(CangJieMacroBundle.message("macro.compilation.output.failed", packageDir, output.stderr))
-                    continue
-                }
-
-                allCompiledOutputDirs.add(outputDir.absolutePath)
-                allOutput.appendLine(output.stdout)
-                allOutput.appendLine(output.stderr)
             } catch (e: ProcessCanceledException) {
                 throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                hasFailures = true
                 logger.warn("编译宏包失败 ($packageDir): ${e.message}")
                 allOutput.appendLine(CangJieMacroBundle.message("macro.compilation.output.exception", packageDir, e.message ?: ""))
             }
         }
 
-        // 普通与调试产物分开记录，避免 attach 调试所需的 -g -O0 输出污染普通展开路径。
-        if (options.debugSymbols) {
-            debugCompiledMacroPackageDirs = allCompiledOutputDirs
-        } else {
-            compiledMacroPackageDirs = allCompiledOutputDirs
-        }
-
         val compilationTime = System.currentTimeMillis() - startTime
 
-        if (allCompiledOutputDirs.isEmpty()) {
+        if (hasFailures || allCompiledOutputDirs.isEmpty()) {
+            if (hasTimedOut) {
+                return@withContext CjResult.Err(MacroCompilationError.Timeout(options.timeoutMs))
+            }
             return@withContext CjResult.Err(
                 MacroCompilationError.CompilationFailed(
-                    commandLine = "cjc -p <dirs> --compile-macro -o <dirs>",
+                    commandLine = "cjc -p <dirs> --compile-macro",
                     exitCode = 1,
                     stderr = allOutput.toString()
                 )
             )
+        }
+
+        // 普通与调试产物分开记录，避免 attach 调试所需的 `-g -O0` 输出污染普通展开路径。
+        if (options.debugSymbols) {
+            debugCompiledMacroPackageDirs = allCompiledOutputDirs
+        } else {
+            compiledMacroPackageDirs = allCompiledOutputDirs
         }
 
         CjResult.Ok(
@@ -368,6 +375,53 @@ class CompilerMacroCompilationProvider(private val project: Project) {
                 compilationTimeMs = compilationTime,
                 compilerOutput = allOutput.toString()
             )
+        )
+    }
+
+    private fun defaultOutputDirectory(sdk: CjSdk): Path? {
+        val cjProject = CjProjectsService.getInstance(project).cjProject
+        val allModules = buildList {
+            cjProject.module?.let(::add)
+            cjProject.workspace?.modules?.let(::addAll)
+        }
+        val baseDirectory = allModules
+            .flatMap { it.sourceSets }
+            .flatMap { it.outputDirectory }
+            .firstOrNull()
+            ?.path
+
+        if (baseDirectory != null) {
+            val targetPlatform = sdk.version?.targetPlatform
+            return if (targetPlatform != null) {
+                Path.of(baseDirectory, "release", targetPlatform)
+            } else {
+                Path.of(baseDirectory)
+            }
+        }
+
+        if (!cjProject.isValid) return null
+        val targetPlatform = sdk.version?.targetPlatform
+        return if (targetPlatform != null) {
+            Path.of(cjProject.rootDir.path, "target", "release", targetPlatform)
+        } else {
+            Path.of(cjProject.rootDir.path, "target")
+        }
+    }
+
+    private fun macroPackageFingerprint(
+        sdk: CjSdk,
+        packagePath: Path,
+        debugSymbols: Boolean,
+        forcedBuildId: String? = null,
+    ): String {
+        val compilerExecutable = sdk.getExecutable("cjc")
+        return MacroCompilerOutputCache.fingerprint(
+            sourceRoot = packagePath,
+            compilerExecutable = compilerExecutable,
+            toolchainIdentity = "${sdk.id}|${sdk.homePath}|${sdk.version}",
+            compilerEnvironment = sdk.getEnvironment(),
+            compilerArguments = MacroCompilerArguments.compilePackage(packagePath.toString(), debugSymbols),
+            forcedBuildId = forcedBuildId,
         )
     }
 
@@ -474,32 +528,15 @@ class CompilerMacroCompilationProvider(private val project: Project) {
      */
     fun hasCompiledMacroLibs(): Boolean {
         val cjProject = CjProjectsService.getInstance(project).cjProject
-        val allModules = buildList {
-            cjProject.module?.let { add(it) }
-            cjProject.workspace?.modules?.let { addAll(it) }
-        }
         val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk() ?: return false
-        val targetPlatform = sdk.version?.targetPlatform
-
-        val outputDirs = allModules
-            .flatMap { it.sourceSets }
-            .flatMap { it.outputDirectory }
-
-        val dirsToCheck = if (outputDirs.isNotEmpty()) {
-            outputDirs.map { baseDir ->
-                if (targetPlatform != null) File(baseDir.path, "release/$targetPlatform")
-                else File(baseDir.path)
-            }
-        } else if (cjProject.isValid) {
-            listOf(
-                if (targetPlatform != null) File(cjProject.rootDir.path, "target/release/$targetPlatform")
-                else File(cjProject.rootDir.path, "target")
-            )
-        } else {
-            return false
+        val baseDirectory = defaultOutputDirectory(sdk) ?: return false
+        val packageDirs = findMacroPackageDirectories(cjProject.rootDir)
+        return packageDirs.isNotEmpty() && packageDirs.all { packageDir ->
+            val packagePath = Path.of(packageDir).toAbsolutePath().normalize()
+            val fingerprint = macroPackageFingerprint(sdk, packagePath, debugSymbols = false)
+            val outputDirectory = MacroCompilerOutputCache.outputDirectory(baseDirectory, packagePath, fingerprint)
+            MacroCompilerOutputCache.isSuccessful(outputDirectory, fingerprint)
         }
-
-        return dirsToCheck.any { findMacroLibsInDir(it).isNotEmpty() }
     }
 
     /**

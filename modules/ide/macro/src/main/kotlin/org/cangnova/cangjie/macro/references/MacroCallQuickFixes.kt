@@ -156,7 +156,7 @@ private class AddMacroPackageImportIntentionAction(
     override fun invoke(project: Project, editor: Editor?, file: PsiFile?) {
         val expression = expressionPointer.element ?: return
         val cjFile = expression.containingFile as? CjFile ?: return
-        MacroImportEditor.addWildcardImport(cjFile, macroPackage, organizationName, macroFqName)
+        MacroImportEditor.addMacroImport(cjFile, macroPackage, organizationName, macroFqName)
     }
 }
 
@@ -200,6 +200,6 @@ private class ChangeMacroNameIntentionAction(
         val reference = expression.referenceExpression as? CjSimpleNameExpression ?: return
         val identifier = CjPsiFactory(project).createNameIdentifierIfPossible(macroName.quoteIfNeeded()) ?: return
         reference.referencedNameElement.replace(identifier)
-        MacroImportEditor.addWildcardImport(cjFile, macroPackage, visible.organizationName, visible.visibleFqName)
+        MacroImportEditor.addMacroImport(cjFile, macroPackage, visible.organizationName, visible.visibleFqName)
     }
 }
