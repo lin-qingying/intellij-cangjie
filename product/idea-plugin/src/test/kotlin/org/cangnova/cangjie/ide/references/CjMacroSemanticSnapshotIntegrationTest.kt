@@ -27,16 +27,24 @@ package org.cangnova.cangjie.ide.references
 import com.intellij.ide.structureView.StructureViewTreeElement
 import com.intellij.ide.structureView.TreeBasedStructureViewBuilder
 import com.intellij.lang.LanguageStructureViewBuilder
+import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.ex.EditorEx
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.roots.ModuleRootManager
+import com.intellij.openapi.util.TextRange
+import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.psi.PsiDocumentManager
+import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiManager
 import com.intellij.psi.PsiReference
 import com.intellij.psi.search.GlobalSearchScope
@@ -45,11 +53,16 @@ import com.intellij.psi.search.SearchSession
 import com.intellij.psi.search.searches.ReferencesSearch
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.testFramework.IndexingTestUtil
+import com.intellij.testFramework.PlatformTestUtil
+import com.intellij.testFramework.EditorTestUtil
 import com.intellij.util.Processor
 import org.cangnova.cangjie.analysis.api.analyze
 import org.cangnova.cangjie.analysis.api.components.CaDiagnosticCheckerFilter
 import org.cangnova.cangjie.analysis.api.diagnostics.CaDiagnosticWithPsi
 import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
+import org.cangnova.cangjie.analysis.low.level.api.cfir.api.getResolutionFacade
+import org.cangnova.cangjie.analysis.low.level.api.cfir.api.getOrBuildCfir
+import org.cangnova.cangjie.analysis.low.level.api.cfir.api.getOrBuildCfirFile
 import org.cangnova.cangjie.analysis.api.platform.projectStructure.CangJieProjectStructureProvider
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirResolvableModuleSession
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionCache
@@ -57,13 +70,24 @@ import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionIn
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionConfigurator
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.buildPreMacroRawBuildResultForModule
 import org.cangnova.cangjie.analysis.low.level.api.cfir.macro.LLCfirMacroSemanticSnapshot
+import org.cangnova.cangjie.analysis.low.level.api.cfir.util.getContainingFile
 import org.cangnova.cangjie.analysis.api.symbols.markers.CaNamedSymbol
 import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroConstructionResult
 import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroConstructionService
 import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroDemandClassification
+import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroSurfaceExpr
 import org.cangnova.cangjie.cfir.resolve.providers.macro.bindMacroImports
 import org.cangnova.cangjie.cfir.resolve.providers.macro.buildMacroSymbolIndex
+import org.cangnova.cangjie.cfir.common.moduleData
+import org.cangnova.cangjie.cfir.psi
+import org.cangnova.cangjie.cfir.session.macroExpansionRegistry
+import org.cangnova.cangjie.cfir.declarations.CfirClassLikeDeclaration
+import org.cangnova.cangjie.cfir.declarations.CfirFunction
+import org.cangnova.cangjie.cfir.declarations.CfirResolvePhase
+import org.cangnova.cangjie.cfir.declarations.resolvePhase
+import org.cangnova.cangjie.cfir.expressions.CfirLiteralExpression
 import org.cangnova.cangjie.config.CompilerConfiguration
+import org.cangnova.cangjie.config.CangJieSourceRootType
 import org.cangnova.cangjie.config.addCangJieSourceRoot
 import org.cangnova.cangjie.config.languageVersionSettings
 import org.cangnova.cangjie.config.moduleName
@@ -79,11 +103,14 @@ import org.cangnova.cangjie.frontend.pipeline.macroConstructionReadAccess
 import org.cangnova.cangjie.frontend.pipeline.macroConstructionMode
 import org.cangnova.cangjie.frontend.pipeline.macroExecutorFactory
 import org.cangnova.cangjie.idea.search.CangJieReferencesSearchExecutor
+import org.cangnova.cangjie.idea.references.mainReference
 import org.cangnova.cangjie.macro.MacroCallInfo
 import org.cangnova.cangjie.macro.MacroExecutor
 import org.cangnova.cangjie.macro.MacroExpansionResult as ExecutorMacroExpansionResult
 import org.cangnova.cangjie.macro.MacroLibraryLoadResult
+import org.cangnova.cangjie.macro.MacroTokenKind
 import org.cangnova.cangjie.macro.TokenInfo
+import org.cangnova.cangjie.cfir.builder.macro.MacroPayloadTokenizer
 import org.cangnova.cangjie.macro.server.LspMacroServerEngine
 import org.cangnova.cangjie.macro.service.MacroExpansionOptions
 import org.cangnova.cangjie.macro.service.MacroExpansionError
@@ -92,6 +119,8 @@ import org.cangnova.cangjie.macro.service.MacroExpansionService
 import org.cangnova.cangjie.macro.service.MacroExpansionSource
 import org.cangnova.cangjie.macro.service.MacroExpansionSettings
 import org.cangnova.cangjie.macro.ui.MacroExpansionPanel
+import org.cangnova.cangjie.name.CallableId
+import org.cangnova.cangjie.name.ClassId
 import org.cangnova.cangjie.name.FqName
 import org.cangnova.cangjie.name.Name
 import org.cangnova.cangjie.project.service.CjProjectsService
@@ -103,6 +132,7 @@ import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import org.cangnova.cangjie.toolchain.api.CjSdkRegistry
 import org.cangnova.cangjie.psi.CjCallExpression
+import org.cangnova.cangjie.psi.CjClassLikeDeclaration
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjMacroExpression
 import org.cangnova.cangjie.psi.CjNamedFunction
@@ -136,6 +166,7 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
     private val realSdkTests = setOf(
         "testRealMacroArtifactCompilationFeedsPublishedSemanticSnapshot",
         "testRealNestedMacroArtifactFeedsExpansionPreviewAndContributionDrilldown",
+        "testMacroSourceFixtureDiagnosticsAndGeneratedApiNavigation",
     )
 
     override val runTestInDispatchThread: Boolean
@@ -158,10 +189,15 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                     """
                     package sample
                     import macros.Generated
+                    import macros.Removed
 
-                    public func target(): Int64 { 42 }
+                    public func ideTarget(): Int64 { 42 }
                     @Generated public func marker(): Int64 { 0 }
-                    public func use(): Int64 { generated() }
+                    @Removed public func removedCarrier(): Unit {}
+                    public class PlainClass {
+                        public func value(): Int64 { 1 }
+                    }
+                    public func use(): Int64 { return generated() + generatedAux() }
                     """.trimIndent(),
                 ),
             )
@@ -172,23 +208,32 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         val llSession = runProjectStructureReadAction {
             LLCfirSessionCache.getInstance(project).getSession(caSourceModule) as LLCfirResolvableModuleSession
         }
+        analyzeOffEdt {
+            analyze(sourceFile) {
+                sourceFile.collectDiagnostics(CaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS).toList()
+            }
+        }
         val pre = runProjectStructureReadAction {
             assertNotNull(llSession.buildPreMacroRawBuildResultForModule())
         }
         assertEquals(
-            1,
+            2,
             pre.allSurfaces.size,
-            "测试源码应产生唯一的 declaration macro surface；rawFiles=${pre.size}, " +
+            "测试源码应产生 declaration macro surfaces；rawFiles=${pre.size}, " +
                 "surfaceCounts=${pre.files.map { it.surfaces.size }}, " +
                 "macroExpressions=${PsiTreeUtil.findChildrenOfType(sourceFile, CjMacroExpression::class.java).map { it.text }}, " +
                 "roots=${caSourceModule.psiRoots.map { it.virtualFile?.path }}",
         )
 
-        val generatedText = "func generated(): Int64 { target() }"
         val definitions = listOf(
             MacroDefinitionEntry(
                 packageFqName = FqName("macros"),
                 name = Name.identifier("Generated"),
+                source = MacroDefinitionEntry.Source.MACRO_ARTIFACT,
+            ),
+            MacroDefinitionEntry(
+                packageFqName = FqName("macros"),
+                name = Name.identifier("Removed"),
                 source = MacroDefinitionEntry.Source.MACRO_ARTIFACT,
             ),
         )
@@ -196,7 +241,14 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         classification.freezeFinal(macroArtifactDefinitions = definitions)
         val symbolIndex = buildMacroSymbolIndex(pre, macroArtifactDefinitions = definitions)
         val resolutionContext = bindMacroImports(pre, symbolIndex)
-        val executor = DeterministicMacroExecutor(generatedText)
+        val executor = DeterministicMacroExecutor(
+            generatedText = "",
+            generatedTextByMacroName = mapOf(
+                "Generated" to """public func generated(): Int64 { return ideTarget() }
+                    public func generatedAux(): Int64 { return 7 }""".trimIndent(),
+                "Removed" to "",
+            ),
+        )
         val configuration = CompilerConfiguration().apply {
             languageVersionSettings = caSourceModule.languageVersionSettings
             targetPlatform = caSourceModule.targetPlatform
@@ -224,19 +276,86 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         )
         val success = construction as MacroConstructionResult.Success
         assertTrue(executor.calls.isNotEmpty(), "construction 必须实际调用注入的宏执行后端。")
-        assertTrue(llSession.publishMacroSemanticSnapshot(pre, success), "同一 LL source session 应接受本批完整快照。")
+        val marker = PsiTreeUtil.findChildrenOfType(sourceFile, CjNamedFunction::class.java)
+            .single { it.name == "marker" }
+        val removedCarrier = PsiTreeUtil.findChildrenOfType(sourceFile, CjNamedFunction::class.java)
+            .single { it.name == "removedCarrier" }
+        val declarationReplacements = success.registry.appliedDeclarationReplacements
+        val markerReplacement = declarationReplacements.single {
+            (it.carrier.psi as? CjNamedFunction)?.name == "marker"
+        }
+        val removedCarrierReplacement = declarationReplacements.single {
+            (it.carrier.psi as? CjNamedFunction)?.name == "removedCarrier"
+        }
+        assertSame(marker, markerReplacement.carrier.psi, "stable replacement 必须保留原始 marker PSI 身份。")
+        assertEquals(2, markerReplacement.replacements.size, "stable splice 必须记录两条最终声明。")
+        assertSame(removedCarrier, removedCarrierReplacement.carrier.psi, "空输出 replacement 仍须保留原始 carrier PSI。")
+        assertTrue(removedCarrierReplacement.replacements.isEmpty(), "Removed fragment 必须记录零个输出声明。")
+        val cachedRawFileBeforePublication = runProjectStructureReadAction {
+            sourceFile.getOrBuildCfirFile(caSourceModule.getResolutionFacade(project))
+        }
+        val preparedSnapshot = assertNotNull(llSession.prepareMacroSemanticSnapshot(pre, success))
+        var published = false
+        ApplicationManager.getApplication().runWriteAction {
+            published = llSession.publishMacroSemanticSnapshot(pre, success, preparedSnapshot)
+        }
+        assertTrue(published, "同一 LL source session 应在写访问中接受本批完整快照。")
         val publishedSnapshot = assertNotNull(llSession.macroSemanticSnapshot)
-        assertFalse(
-            llSession.publishMacroSemanticSnapshot(pre, success),
-            "同一构造结果不能在同一个 LL source session 中重复发布。",
+        val rawFileAfterPublication = runProjectStructureReadAction {
+            sourceFile.getOrBuildCfirFile(caSourceModule.getResolutionFacade(project))
+        }
+        assertNotSame(
+            cachedRawFileBeforePublication,
+            rawFileAfterPublication,
+            "发布快照后，物理 PSI 查询必须从源码重建 raw CFIR，不能复用旧解析缓存中的文件树。",
         )
+        var republished = true
+        ApplicationManager.getApplication().runWriteAction {
+            republished = llSession.publishMacroSemanticSnapshot(pre, success, preparedSnapshot)
+        }
+        assertFalse(republished, "同一构造结果不能在同一个 LL source session 中重复发布。")
         assertSame(
             publishedSnapshot,
             llSession.macroSemanticSnapshot,
             "拒绝重复发布后必须继续使用原子发布的那份快照。",
         )
 
-        val macroSurface = pre.allSurfaces.single()
+        val plainClass = PsiTreeUtil.findChildrenOfType(sourceFile, CjClassLikeDeclaration::class.java)
+            .single { it.name == "PlainClass" }
+        assertEquals(2, publishedSnapshot.declarationsForSource(marker).size, "一对多 replacement 必须保留两个独立 CFIR 输出。")
+        assertTrue(publishedSnapshot.isDeclarationReplacementCarrier(removedCarrier), "零输出 carrier 仍必须保留其 identity。")
+        assertTrue(publishedSnapshot.declarationsForSource(removedCarrier).isEmpty(), "零输出 carrier 不得产生 semantic declaration。")
+        assertEquals(1, publishedSnapshot.declarationsForSource(plainClass).size, "implicit constructor fake source 不得污染 class 的源码 owner 基数。")
+
+        val (ambiguousCarrierCfir, removedCarrierCfir, plainClassCfir) = runProjectStructureReadAction {
+            val resolutionFacade = caSourceModule.getResolutionFacade(project)
+            Triple(
+                marker.getOrBuildCfir(resolutionFacade),
+                removedCarrier.getOrBuildCfir(resolutionFacade),
+                plainClass.getOrBuildCfir(resolutionFacade),
+            )
+        }
+        assertTrue(ambiguousCarrierCfir == null, "一对多 carrier 不能任意映射到某一个输出 CFIR。")
+        assertTrue(removedCarrierCfir == null, "零输出 carrier 不能从旧 raw CFIR 取回已被替换声明。")
+        assertTrue(plainClassCfir is CfirClassLikeDeclaration, "普通 class PSI 必须继续映射到 class CFIR。")
+
+        val overloadDiagnostics = analyzeOffEdt {
+            analyze(sourceFile) {
+                sourceFile.collectDiagnostics(CaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
+                    .filter { it.factoryName == "CONFLICTING_OVERLOADS" }
+                    .map { it.defaultMessage }
+                    .toList()
+            }
+        }
+        assertTrue(
+            overloadDiagnostics.isEmpty(),
+            "宏快照发布后必须统一使用 expanded CFIR 进行文件级冲突检查；" +
+                "物理 PSI 的预先缓存 CFIR 不能与快照声明形成伪重载。actual=$overloadDiagnostics",
+        )
+
+        val macroSurface = pre.allSurfaces.single {
+            it.qualifiedName?.shortName()?.asString() == "Generated"
+        }
         val macroCallNavigationElement = assertNotNull(macroSurface.sourceRange?.source?.psiOrNull)
         val generatedReference = PsiTreeUtil.findChildrenOfType(sourceFile, CjSimpleNameExpression::class.java)
             .single { it.referencedName == "generated" }
@@ -261,6 +380,10 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             Name.identifier("generated") in completionCandidates,
             "普通 Analysis API 名称前缀补全应包含宏生成函数。",
         )
+        assertTrue(
+            Name.identifier("generatedAux") in completionCandidates,
+            "同一个物理 carrier 的第二个宏生成声明也必须进入普通名称补全。",
+        )
         assertEquals("普通 Analysis API 名称解析应解析到宏生成成员。", "generated", resolvedGeneratedName)
         assertEquals(
             "普通表达式类型查询应得到宏生成成员的返回类型。",
@@ -269,7 +392,160 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         )
 
         assertGeneratedStructureNode(sourceFile, macroCallNavigationElement)
-        assertGeneratedReferenceSearch(sourceFile, macroCallNavigationElement)
+        assertGeneratedReferenceSearch(sourceFile, macroCallNavigationElement, targetName = "ideTarget")
+    }
+
+    fun testDegradedConstructionPublishesSuccessfulMacroResultsWithItsDiagnostic() {
+        val sourceModule = createModuleInTmpDir("macro-degraded-semantic-app") {
+            listOf(
+                FileWithText(
+                    "Host.cj",
+                    """
+                    package sample
+                    import macros.*
+
+                    public func ideTarget(): Int64 { return 42 }
+                    @Generated public func marker(): Int64 { return 0 }
+                    public func useGenerated(): Int64 { return generated() }
+                    public func useMissing(): Int64 { return @Missing() }
+                    """.trimIndent(),
+                ),
+            )
+        }
+        val caSourceModule = sourceModule.toCaSourceModule()
+        val sourceFile = sourceFile(sourceModule)
+        unregisterProductionMacroSessionConfigurator()
+        val llSession = runProjectStructureReadAction {
+            LLCfirSessionCache.getInstance(project).getSession(caSourceModule) as LLCfirResolvableModuleSession
+        }
+        val pre = runProjectStructureReadAction {
+            assertNotNull(llSession.buildPreMacroRawBuildResultForModule())
+        }
+        assertEquals(2, pre.allSurfaces.size, "测试源码应同时包含成功声明宏和失败表达式宏。")
+
+        val definitions = listOf(
+            MacroDefinitionEntry(
+                packageFqName = FqName("macros"),
+                name = Name.identifier("Generated"),
+                source = MacroDefinitionEntry.Source.MACRO_ARTIFACT,
+            ),
+        )
+        val classification = MacroDemandClassification.create(pre)
+        classification.freezeFinal(macroArtifactDefinitions = definitions)
+        val symbolIndex = buildMacroSymbolIndex(pre, macroArtifactDefinitions = definitions)
+        val resolutionContext = bindMacroImports(pre, symbolIndex)
+        val executor = DeterministicMacroExecutor(
+            generatedText = "public func generated(): Int64 { return ideTarget() }",
+            generatedTextByMacroName = mapOf(
+                "Generated" to "public func generated(): Int64 { return ideTarget() }",
+            ),
+        )
+        val configuration = CompilerConfiguration().apply {
+            languageVersionSettings = caSourceModule.languageVersionSettings
+            targetPlatform = caSourceModule.targetPlatform
+            moduleName = caSourceModule.name
+            useLightTree = false
+            macroConstructionMode = MacroConstructionService.Mode.DEGRADED
+            macroCompilationCacheContext = MacroCompilationCacheContext(
+                targetPlatform = caSourceModule.targetPlatform,
+                runtimeLoaderEnvironmentFingerprint = sdk.id,
+            )
+            caSourceModule.psiRoots.mapNotNull { it.virtualFile }.forEach { addCangJieSourceRoot(it.path) }
+            macroExecutorFactory = MacroExecutorFactory { executor }
+            installDefaultMacroFragmentParserFactory(project)
+            macroConstructionReadAccess = IntelliJTestMacroConstructionReadAccess
+        }
+        val construction = FrontendMacroConstructionService(configuration).expand(
+            pre = pre,
+            context = resolutionContext,
+            classification = classification,
+            mode = MacroConstructionService.Mode.DEGRADED,
+        )
+        assertTrue(
+            construction is MacroConstructionResult.Degraded,
+            "未知宏只应降级其自身 surface，同时保留成功宏的完整文件批次：${construction.registry.diagnostics}",
+        )
+        val recordableResult = assertNotNull(construction as? MacroConstructionResult.Recordable)
+        assertTrue(executor.calls.any { it.idName == "Generated" }, "有效宏必须继续执行。")
+        assertTrue(
+            recordableResult.registry.diagnostics.any {
+                it.kind == org.cangnova.cangjie.cfir.resolve.providers.macro.MacroConstructionDiagnostic.Kind.MACRO_UNRESOLVED
+            },
+            "失败 surface 必须保留结构化的未解析宏诊断。",
+        )
+
+        val preparedSnapshot = assertNotNull(llSession.prepareMacroSemanticSnapshot(pre, recordableResult))
+        var published = false
+        ApplicationManager.getApplication().runWriteAction {
+            published = llSession.publishMacroSemanticSnapshot(pre, recordableResult, preparedSnapshot)
+        }
+        assertTrue(published, "IDE session 应原子发布含 typed error placeholder 的完整 degraded 批次。")
+
+        val generatedReference = PsiTreeUtil.findChildrenOfType(sourceFile, CjSimpleNameExpression::class.java)
+            .single { it.referencedName == "generated" }
+        val generatedCall = PsiTreeUtil.findChildrenOfType(sourceFile, CjCallExpression::class.java)
+            .single { it.text == "generated()" }
+        val missingMacroCall = PsiTreeUtil.findChildrenOfType(sourceFile, CjMacroExpression::class.java)
+            .single { it.text == "@Missing()" }
+        val (diagnosticNames, completionNames, resolvedCall) = analyzeOffEdt {
+            val diagnostics = analyze(sourceFile) {
+                sourceFile.collectDiagnostics(CaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
+                    .map { Triple(it.factoryName, it.defaultMessage, it.psi.textRange) }
+                    .toList()
+            }
+            val completions = analyze(sourceFile) {
+                getDeclarationsByNamePrefix("generated")
+                    .mapNotNull { (it as? CaNamedSymbol)?.name }
+                    .map { it.asString() }
+                    .toList()
+            }
+            val resolved = analyze(generatedReference) {
+                (generatedReference.resolveToSymbol() as? CaNamedSymbol)?.name?.asString()
+            }
+            val type = analyze(generatedCall) { generatedCall.expressionType?.presentation }
+            Triple(
+                diagnostics,
+                completions,
+                Pair(resolved, type),
+            )
+        }
+        val (resolvedName, callType) = resolvedCall
+        assertEquals(
+            1,
+            diagnosticNames.count { it.first == "MACRO_UNRESOLVED" },
+            "错误宏必须保留一个 CFIR 宏解析诊断。diagnostics=$diagnosticNames",
+        )
+        val unresolvedMacroDiagnostic = diagnosticNames.single { it.first == "MACRO_UNRESOLVED" }
+        assertTrue(
+            missingMacroCall.textRange.contains(unresolvedMacroDiagnostic.third),
+            "未解析宏诊断必须定位到 @Missing() 调用，而不能映射到成功宏或其它源码。" +
+                "diagnostic=$unresolvedMacroDiagnostic, call=${missingMacroCall.textRange}",
+        )
+        assertFalse(
+            diagnosticNames.any { it.first == "UNRESOLVED_IMPORT" },
+            "直接导入已解析宏的宏包后，通配宏导入不应成为普通导入错误。diagnostics=$diagnosticNames",
+        )
+        assertFalse(
+            diagnosticNames.any { (name, message, _) ->
+                name == "UNRESOLVED_REFERENCE" && message.contains("generated")
+            },
+            "失败宏不能抹掉同批成功宏产生的 generated 声明。diagnostics=$diagnosticNames",
+        )
+        assertFalse(
+            diagnosticNames.any { it.first == "CONFLICTING_OVERLOADS" },
+            "同一声明不得因 degraded 快照发布而重复注入。diagnostics=$diagnosticNames",
+        )
+        assertEquals(1, completionNames.count { it == "generated" }, "成功宏声明在普通补全中只能出现一次。")
+        kotlin.test.assertEquals(
+            expected = "generated",
+            actual = resolvedName,
+            message = "普通名称解析应指向成功宏生成的声明。",
+        )
+        kotlin.test.assertEquals(
+            expected = "Int64",
+            actual = callType,
+            message = "成功宏生成的声明应参与调用表达式类型分析。",
+        )
     }
 
     fun testRegisteredSessionConfiguratorPublishesAndRebuildsSnapshotAfterInvalidation() {
@@ -519,6 +795,751 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         }
     }
 
+    /**
+     * 使用内嵌源码或用户工程的 `src/main.cj`、`src/macros/ide_smoke_macros.cj` 构建临时 IDE 模块，
+     * 验证 expanded CFIR 诊断、生成 API 解析与转到声明。源码目录模式只复制文本，不加载 cjpm 项目模型。
+     */
+    fun testMacroSourceFixtureDiagnosticsAndGeneratedApiNavigation() {
+        val smokeProjectRoot = System.getenv("CANGJIE_MACRO_IDE_SMOKE_PROJECT")?.let(Path::of)
+        fun smokeProjectFile(relativePath: String): Path? {
+            if (smokeProjectRoot == null) return null
+            val path = smokeProjectRoot.resolve(relativePath)
+            require(Files.isRegularFile(path)) {
+                "CANGJIE_MACRO_IDE_SMOKE_PROJECT must contain $relativePath; missing $path"
+            }
+            return path
+        }
+
+        val hostFile = smokeProjectFile("src/main.cj")
+        val macroFile = smokeProjectFile("src/macros/ide_smoke_macros.cj")
+        val macroFileName = if (macroFile != null) "ide_smoke_macros.cj" else "IdeSmokeMacros.cj"
+        val hostSource = hostFile?.let(Files::readString) ?:
+            """
+            package untitled89
+
+            import untitled89.macros.AttributeConcat
+            import untitled89.macros.ContextInner
+            import untitled89.macros.ContextOuter
+            import untitled89.macros.DeclareGeneratedApi
+            import untitled89.macros.DeclareGeneratedReference
+            import untitled89.macros.EchoTokens
+            import untitled89.macros.MakeInt64
+            import untitled89.macros.ReportWarning
+
+            func ideTarget(): Int64 { return 40 }
+
+            @DeclareGeneratedApi
+            func generatedApiCarrier(): Unit {}
+
+            @DeclareGeneratedReference
+            func generatedReferenceCarrier(): Unit {}
+
+            func generatedSemanticProbe(): Int64 {
+                return generatedApiValue() + generatedReferenceValue()
+            }
+
+            func expressionMacroProbe(): Int64 {
+                let constant: Int64 = @MakeInt64()
+                let echoed: Int64 = @EchoTokens(1 + 1)
+                return constant + echoed
+            }
+
+            @AttributeConcat[public]
+            class AttributeMacroProbe {
+                var value: Int64 = 42
+            }
+
+            @ContextOuter
+            class ContextMacroProbe {
+                @ContextInner
+                var firstCount: Int64 = 40
+
+                @ContextInner
+                var secondCount: Int64 = 2
+            }
+
+            func generatedContextProbe(): Int64 {
+                let value = ContextMacroProbe()
+                return value.generatedCount()
+            }
+
+            func macroWarningProbe(): Int64 {
+                return @ReportWarning(7)
+            }
+
+            main(): Int64 {
+                println("generated API = ${'$'}{generatedSemanticProbe()}")
+                println("nested macro result = ${'$'}{generatedContextProbe()}")
+                println("expression macros = ${'$'}{expressionMacroProbe()}")
+                return 0
+            }
+            """.trimIndent()
+        val macroSource = macroFile?.let(Files::readString) ?:
+            """
+            macro package untitled89.macros
+
+            import std.ast.*
+
+            public macro EchoTokens(input: Tokens): Tokens { return input }
+
+            public macro MakeInt64(input: Tokens): Tokens { return quote(42) }
+
+            public macro ReportWarning(input: Tokens): Tokens {
+                diagReport(
+                    DiagReportLevel.WARNING,
+                    input,
+                    "IDE 宏手工测试警告",
+                    "这是由 ReportWarning 宏产生的 hint。"
+                )
+                return input
+            }
+
+            public macro AttributeConcat(attributeTokens: Tokens, inputTokens: Tokens): Tokens {
+                return attributeTokens + inputTokens
+            }
+
+            public macro DeclareGeneratedApi(input: Tokens): Tokens {
+                return quote(public func generatedApiValue(): Int64 { return 40 + 2 })
+            }
+
+            public macro DeclareGeneratedReference(input: Tokens): Tokens {
+                return quote(public func generatedReferenceValue(): Int64 { return ideTarget() })
+            }
+
+            public macro ContextOuter(input: Tokens): Tokens {
+                let childMessages = getChildMessages("ContextInner")
+                let generatedFunction = quote(public func generatedCount() {
+                )
+                for (message in childMessages) {
+                    let identifierName = message.getString("identifierName")
+                    generatedFunction.append(Token(TokenKind.IDENTIFIER, identifierName))
+                    generatedFunction.append(quote(+))
+                }
+                generatedFunction.append(quote(0))
+                generatedFunction.append(quote(}))
+                let generatedDeclaration = parseDecl(generatedFunction)
+                let classDeclaration = (parseDecl(input) as ClassDecl).getOrThrow()
+                classDeclaration.body.decls.add(generatedDeclaration)
+                return classDeclaration.toTokens()
+            }
+
+            public macro ContextInner(input: Tokens): Tokens {
+                assertParentContext("ContextOuter")
+                let declaration = parseDecl(input)
+                setItem("identifierName", declaration.identifier.value)
+                return input
+            }
+            """.trimIndent()
+        val sdkHome = System.getenv("CANGJIE_HOME")?.let(Path::of)
+        val compilerName = if (System.getProperty("os.name").startsWith("Windows")) "cjc.exe" else "cjc"
+        val macroServerName = if (System.getProperty("os.name").startsWith("Windows")) "LSPMacroServer.exe" else "LSPMacroServer"
+        assumeTrue(
+            "Set CANGJIE_HOME to run the real user macro diagnostic integration test",
+            sdkHome != null &&
+                Files.isRegularFile(sdkHome.resolve("bin").resolve(compilerName)) &&
+                Files.isRegularFile(sdkHome.resolve("tools/bin").resolve(macroServerName)),
+        )
+
+        val registry = CjSdkRegistry.getInstance()
+        val existingSdk = registry.getSdkByPath(requireNotNull(sdkHome))
+        val externalSdk = existingSdk ?: registry.registerSdkPath(requireNotNull(sdkHome))
+        if (externalSdk?.isValid != true) {
+            if (existingSdk == null) externalSdk?.let { registry.unregisterSdk(it.id) }
+            assumeTrue("The configured CangJie SDK is not valid", false)
+        }
+
+        val realSdk = requireNotNull(externalSdk)
+        val sdkConfig = CjProjectSdkConfig.getInstance(project)
+        val originalProjectSdkId = sdkConfig.getProjectSdkId()
+        try {
+            ApplicationManager.getApplication().invokeAndWait {
+                sdkConfig.setProjectSdkId(realSdk.id)
+            }
+            val module = runOnEdt {
+                val appModule = createModuleInTmpDir("macro-user-diagnostic-app") {
+                    listOf(
+                        FileWithText("main.cj", hostSource),
+                    )
+                }
+                val sourceRoot = runProjectStructureReadAction {
+                    Path.of(ModuleRootManager.getInstance(appModule).contentRoots.single().path)
+                }
+                val moduleRoot = requireNotNull(sourceRoot.parent) {
+                    "The temporary module source root must be nested under its content root: $sourceRoot"
+                }
+                val macroSourceDirectory = sourceRoot.resolve("macros")
+                Files.createDirectories(macroSourceDirectory)
+                Files.writeString(
+                    macroSourceDirectory.resolve(macroFileName),
+                    macroSource,
+                )
+                val sourceRootVirtualFile = requireNotNull(
+                    LocalFileSystem.getInstance().refreshAndFindFileByNioFile(sourceRoot),
+                ) { "Cannot find CangJie source root: $sourceRoot" }
+                sourceRootVirtualFile.refresh(false, true)
+                val moduleRootVirtualFile = requireNotNull(
+                    LocalFileSystem.getInstance().refreshAndFindFileByNioFile(moduleRoot),
+                ) { "Cannot find temporary module content root: $moduleRoot" }
+                ApplicationManager.getApplication().runWriteAction {
+                    val rootModel = ModuleRootManager.getInstance(appModule).modifiableModel
+                    try {
+                        rootModel.contentEntries.forEach(rootModel::removeContentEntry)
+                        val contentEntry = rootModel.addContentEntry(moduleRootVirtualFile)
+                        contentEntry.addSourceFolder(sourceRootVirtualFile, CangJieSourceRootType)
+                        rootModel.commit()
+                    } finally {
+                        if (!rootModel.isDisposed) rootModel.dispose()
+                    }
+                }
+                appModule
+            }
+
+            IndexingTestUtil.waitUntilIndexesAreReady(project)
+            val sourceModule = runProjectStructureReadAction { module.toCaSourceModule() }
+            val file = runProjectStructureReadAction { sourceFile(module, "main.cj") }
+            val expectedSourceRoot = runProjectStructureReadAction {
+                assertNotNull(file.virtualFile).parent.path
+            }
+            val contentRoots = runProjectStructureReadAction {
+                ModuleRootManager.getInstance(module).contentRoots.map {
+                    Path.of(it.path).toAbsolutePath().normalize().toString()
+                }
+            }
+            assertEquals(
+                listOf(Path.of(expectedSourceRoot).parent.toAbsolutePath().normalize().toString()),
+                contentRoots,
+                "The temporary module content root and src source root must match untitled89.iml.",
+            )
+            val sourceRoots = runProjectStructureReadAction {
+                sourceModule.psiRoots.mapNotNull { it.virtualFile?.path }
+            }
+            assertEquals(
+                listOf(expectedSourceRoot),
+                sourceRoots,
+                "The macro navigation test must use the same single `src` CangJie source root as untitled89.iml.",
+            )
+            val session = runProjectStructureReadAction {
+                LLCfirSessionCache.getInstance(project).getSession(sourceModule) as LLCfirResolvableModuleSession
+            }
+            val snapshot = awaitMacroSemanticSnapshot(session, timeoutSeconds = 90)
+            val expressionMacroNames = snapshot.registry.originSurfaceById.values
+                .filterIsInstance<MacroSurfaceExpr>()
+                .mapNotNull { it.qualifiedName?.shortName()?.asString() }
+                .sorted()
+            assertEquals(
+                listOf("EchoTokens", "MakeInt64", "ReportWarning"),
+                expressionMacroNames,
+                "The module macro construction input must traverse function bodies and collect each expression macro surface once.",
+            )
+
+            val unmappedSourceClassifiers = runProjectStructureReadAction {
+                PsiTreeUtil.findChildrenOfType(file, CjClassLikeDeclaration::class.java)
+                    .filter { it.isPhysical }
+                    .filter { snapshot.classifierForSource(it) == null }
+                    .map { declaration -> "${declaration.name} at ${declaration.textRange}" }
+            }
+            assertTrue(
+                unmappedSourceClassifiers.isEmpty(),
+                "Every physical class-like declaration must have an identity-preserving expanded CFIR mapping; " +
+                    "unmapped=$unmappedSourceClassifiers",
+            )
+
+            val expectedFalseDiagnosticSites = listOf(
+                "ideTarget declaration" to "ideTarget(): Int64",
+                "AttributeConcat declaration" to "@AttributeConcat[public]",
+                "ContextOuter declaration" to "@ContextOuter",
+                "ContextMacroProbe constructor call" to "ContextMacroProbe()",
+                "generatedSemanticProbe call" to "generatedSemanticProbe()",
+                "generatedContextProbe call" to "generatedContextProbe()",
+                "expressionMacroProbe call" to "expressionMacroProbe()",
+            )
+            val diagnosticSiteRanges = runProjectStructureReadAction {
+                val text = file.text
+                expectedFalseDiagnosticSites.map { (site, needle) ->
+                    val start = if (site.endsWith(" call")) text.lastIndexOf(needle) else text.indexOf(needle)
+                    assertTrue(start >= 0, "The regression fixture must retain the exact '$site' source site.")
+                    site to TextRange(start, start + needle.length)
+                }
+            }
+
+            val makeInt64MacroForPartialResolve = runProjectStructureReadAction {
+                PsiTreeUtil.findChildrenOfType(file, CjMacroExpression::class.java)
+                    .single { it.text == "@MakeInt64()" }
+            }
+            val echoTokensMacroForPartialResolve = runProjectStructureReadAction {
+                PsiTreeUtil.findChildrenOfType(file, CjMacroExpression::class.java)
+                    .single { it.text == "@EchoTokens(1 + 1)" }
+            }
+            val expressionMacroProbePsi = runProjectStructureReadAction {
+                PsiTreeUtil.findChildrenOfType(file, CjNamedFunction::class.java)
+                    .single { it.name == "expressionMacroProbe" }
+            }
+            val expressionMacroProbeCfir = assertNotNull(snapshot.declarationForSource(expressionMacroProbePsi) as? CfirFunction)
+            val semanticCfirFile = assertNotNull(snapshot.fileForSource(file))
+            assertSame(
+                semanticCfirFile,
+                expressionMacroProbeCfir.getContainingFile(),
+                "A declaration from the published macro snapshot must resolve its CFIR owner to that same semantic file.",
+            )
+            assertTrue(
+                Registry.`is`("kotlin.analysis.partialBodyAnalysis", true),
+                "The macro CFIR regression requires the partial body analysis path to be enabled.",
+            )
+            assertTrue(
+                expressionMacroProbeCfir.resolvePhase < CfirResolvePhase.BODY_RESOLVE,
+                "The first macro mapping query must exercise partial body resolution before file diagnostics complete the body.",
+            )
+            fun collectCfirTreeElements(): List<org.cangnova.cangjie.cfir.CfirElement> = runProjectStructureReadAction {
+                buildList {
+                    expressionMacroProbeCfir.acceptChildren(object : org.cangnova.cangjie.cfir.visitors.CfirVisitorVoid() {
+                        override fun visitElement(element: org.cangnova.cangjie.cfir.CfirElement) {
+                            add(element)
+                            element.acceptChildren(this, null)
+                        }
+                    }, null)
+                }
+            }
+            fun collectCfirTreePaths(target: org.cangnova.cangjie.cfir.CfirElement): List<String> = runProjectStructureReadAction {
+                val paths = mutableListOf<String>()
+                fun visit(parent: org.cangnova.cangjie.cfir.CfirElement, path: String) {
+                    val children = buildList {
+                        parent.acceptChildren(object : org.cangnova.cangjie.cfir.visitors.CfirVisitorVoid() {
+                            override fun visitElement(element: org.cangnova.cangjie.cfir.CfirElement) {
+                                add(element)
+                            }
+                        }, null)
+                    }
+                    for ((index, child) in children.withIndex()) {
+                        val childPath = "$path/${child::class.simpleName}[$index]"
+                        if (child === target) paths += childPath
+                        if (child !== target) visit(child, childPath)
+                    }
+                }
+                visit(expressionMacroProbeCfir, expressionMacroProbeCfir::class.simpleName.orEmpty())
+                paths
+            }
+            fun describeCfirTree(elements: List<org.cangnova.cangjie.cfir.CfirElement>): List<String> = runProjectStructureReadAction {
+                elements.map { element ->
+                    val sourcePsi = element.psi
+                    "${element::class.simpleName}[${sourcePsi?.javaClass?.simpleName}: ${sourcePsi?.text}]"
+                }
+            }
+            val cfirTreeBeforeMapping = describeCfirTree(collectCfirTreeElements())
+            val partialMacroCfir = runProjectStructureReadAction {
+                makeInt64MacroForPartialResolve.getOrBuildCfir(sourceModule.getResolutionFacade(project))
+            }
+            val macroReplacement = assertNotNull(snapshot.expressionForMacroSource(makeInt64MacroForPartialResolve))
+            val cfirTreeAfterMapping = describeCfirTree(collectCfirTreeElements())
+            assertTrue(
+                partialMacroCfir is CfirLiteralExpression,
+                "Partial body mapping must return MakeInt64's final literal instead of the construction carrier; " +
+                    "actual=$partialMacroCfir, replacement=$macroReplacement, " +
+                    "replacementSource=${macroReplacement.psi?.javaClass?.simpleName}:${macroReplacement.psi?.text}, " +
+                    "treeBefore=$cfirTreeBeforeMapping, treeAfter=$cfirTreeAfterMapping",
+            )
+            assertSame(
+                macroReplacement,
+                partialMacroCfir,
+                "Partial body resolution must retain the exact expression node published by the current macro snapshot.",
+            )
+            assertEquals("42", (partialMacroCfir as CfirLiteralExpression).value.toString())
+            assertEquals(
+                1,
+                collectCfirTreeElements().count { it === macroReplacement },
+                "The first partial body query must attach MakeInt64's replacement once; " +
+                    "paths=${collectCfirTreePaths(macroReplacement)}",
+            )
+            val echoTokensReplacement = assertNotNull(snapshot.expressionForMacroSource(echoTokensMacroForPartialResolve))
+            val partialEchoTokensCfir = runProjectStructureReadAction {
+                echoTokensMacroForPartialResolve.getOrBuildCfir(sourceModule.getResolutionFacade(project))
+            }
+            assertSame(
+                echoTokensReplacement,
+                partialEchoTokensCfir,
+                "Resolving a later expression macro in the same body must retain its own snapshot node without duplicating earlier expansions.",
+            )
+            val cfirTreeAfterBothMappings = collectCfirTreeElements()
+            assertEquals(
+                1,
+                cfirTreeAfterBothMappings.count { it === macroReplacement },
+                "MakeInt64's snapshot replacement must occur exactly once in the partially resolved function body.",
+            )
+            assertEquals(
+                1,
+                cfirTreeAfterBothMappings.count { it === echoTokensReplacement },
+                "EchoTokens' snapshot replacement must occur exactly once in the partially resolved function body.",
+            )
+
+            val (falseSemanticDiagnostics, diagnosticsAtExpectedSites) = analyzeOffEdt {
+                analyze(file) {
+                    val falseDiagnostics = file.collectDiagnostics(CaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
+                        .filter { diagnostic ->
+                            diagnostic.factoryName in setOf(
+                                "NOT_A_TYPE",
+                                "AMBIGUOUS_CONSTRUCTOR_CALL",
+                                "AMBIGUOUS_FUNCTION_CALL",
+                                "CONFLICTING_OVERLOADS",
+                            )
+                        }
+                        .map { diagnostic ->
+                            val diagnosticPsi = (diagnostic as? CaDiagnosticWithPsi<*>)?.psi
+                            Triple(
+                                diagnostic.factoryName,
+                                diagnosticPsi?.textRange,
+                                "${diagnostic.factoryName}: ${diagnostic.defaultMessage} at '${diagnosticPsi?.text}'",
+                            )
+                        }
+                        .toList()
+                    falseDiagnostics.map { it.third } to diagnosticSiteRanges.map { (site, range) ->
+                        site to falseDiagnostics.filter { (_, diagnosticRange, _) ->
+                            diagnosticRange?.intersects(range) == true
+                        }.map { it.third }
+                    }
+                }
+            }
+            assertTrue(
+                falseSemanticDiagnostics.isEmpty(),
+                "The user's macro declarations compiled with the official SDK must not report false type, " +
+                    "ambiguity, or overload diagnostics; actual=$falseSemanticDiagnostics",
+            )
+            diagnosticsAtExpectedSites.forEach { (site, diagnostics) ->
+                assertTrue(diagnostics.isEmpty(), "The '$site' PSI range must not own a false macro diagnostic: $diagnostics")
+            }
+
+            assertEquals(
+                1,
+                snapshot.callables(CallableId(FqName("untitled89"), Name.identifier("ideTarget"))).size,
+                "The final macro semantic snapshot must contain exactly one physical ideTarget declaration.",
+            )
+            assertEquals(
+                1,
+                snapshot.classifiers(ClassId(FqName("untitled89"), Name.identifier("ContextMacroProbe"))).size,
+                "Nested attribute macro expansion must not duplicate ContextMacroProbe in the semantic snapshot.",
+            )
+            assertEquals(
+                1,
+                snapshot.classifiers(ClassId(FqName("untitled89"), Name.identifier("AttributeMacroProbe"))).size,
+                "AttributeConcat must preserve exactly one semantic AttributeMacroProbe declaration.",
+            )
+            assertTrue(
+                Name.identifier("generatedApiValue") in snapshot.macroGeneratedCallableNames(FqName("untitled89")) &&
+                    Name.identifier("generatedReferenceValue") in snapshot.macroGeneratedCallableNames(FqName("untitled89")),
+                "The final snapshot must expose both generated top-level API declarations.",
+            )
+            val generatedApiCallable = snapshot.callables(
+                CallableId(FqName("untitled89"), Name.identifier("generatedApiValue")),
+            ).single()
+            val generatedApiSourceRegistry = runProjectStructureReadAction {
+                val declarationSource = assertNotNull(generatedApiCallable.source)
+                val sessionRegistry = generatedApiCallable.moduleData.session.macroExpansionRegistry
+                sessionRegistry to (sessionRegistry?.isGeneratedSource(declarationSource) == true)
+            }
+            assertSame(
+                snapshot.registry,
+                generatedApiSourceRegistry.first,
+                "The generated declaration's CFIR session must own the same provenance registry as its published snapshot.",
+            )
+            assertTrue(
+                generatedApiSourceRegistry.second,
+                "The CFIR session provenance registry must recognize the generated declaration's exact source identity.",
+            )
+            val generatedApiDeclarationOrigin = runProjectStructureReadAction {
+                assertNotNull(
+                    generatedApiCallable
+                        .source
+                        ?.let(snapshot.registry::originSourceForGeneratedSource)
+                        ?.psiOrNull,
+                    "The generated API declaration must retain its originating macro invocation for navigation.",
+                )
+            }
+            val generatedApiSurfaceIds = assertNotNull(
+                snapshot.macroSurfaceIdsForDeclaration(generatedApiCallable),
+                "The final semantic snapshot must publish identity-based macro provenance for generatedApiValue.",
+            )
+            assertEquals(
+                1,
+                generatedApiSurfaceIds.size,
+                "A directly generated API declaration must have one unambiguous stable-splice surface owner.",
+            )
+            assertSame(
+                generatedApiDeclarationOrigin,
+                snapshot.registry.originSurfaceById[generatedApiSurfaceIds.single()]?.sourceRange?.source?.psiOrNull,
+                "The identity provenance must resolve to the same source invocation used for navigation.",
+            )
+            val generatedApiDeclarationPsi = runProjectStructureReadAction {
+                generatedApiCallable.psi as? CjNamedFunction
+            }
+            assertNotNull(
+                generatedApiDeclarationPsi,
+                "The generated API must retain its semantic declaration PSI independently of its navigation origin.",
+            )
+            val generatedApiDeclarationPresentation = analyzeOffEdt {
+                analyze(generatedApiDeclarationPsi) {
+                    val symbol = generatedApiDeclarationPsi.symbol
+                    symbol.name.asString() to symbol.returnType.presentation
+                }
+            }
+            assertEquals(
+                "generatedApiValue" to "Int64",
+                generatedApiDeclarationPresentation,
+                "A macro-generated declaration PSI must resolve its own Analysis API symbol from the published CFIR snapshot.",
+            )
+            val generatedApiMacroInvocation = runProjectStructureReadAction {
+                PsiTreeUtil.findChildrenOfType(file, CjMacroExpression::class.java)
+                    .single { it.shortName?.asString() == "DeclareGeneratedApi" }
+            }
+            val macroInvocationIsLivePhysicalPsi = runProjectStructureReadAction {
+                generatedApiMacroInvocation.isPhysical && generatedApiMacroInvocation.isValid &&
+                    generatedApiDeclarationOrigin.navigationElement === generatedApiMacroInvocation
+            }
+            val generatedApiDeclarationNavigationElement = runProjectStructureReadAction {
+                generatedApiDeclarationOrigin.navigationElement
+            }
+            assertSame(
+                generatedApiMacroInvocation,
+                generatedApiDeclarationNavigationElement,
+                "The generated declaration provenance must independently identify the physical @DeclareGeneratedApi invocation.",
+            )
+            assertTrue(
+                macroInvocationIsLivePhysicalPsi,
+                "The macro source target must be live physical PSI in the user's configured source root.",
+            )
+
+            val (apiElements, contextElements, expressionMacroElements) = runProjectStructureReadAction {
+                val references = PsiTreeUtil.findChildrenOfType(file, CjSimpleNameExpression::class.java)
+                val calls = PsiTreeUtil.findChildrenOfType(file, CjCallExpression::class.java)
+                val macroCalls = PsiTreeUtil.findChildrenOfType(file, CjMacroExpression::class.java)
+                fun <T> exactlyOne(description: String, candidates: Collection<T>, predicate: (T) -> Boolean): T {
+                    val matches = candidates.filter(predicate)
+                    assertEquals(
+                        "Expected exactly one $description; matches=${matches.map { (it as? PsiElement)?.text ?: it }}, " +
+                            "available=${candidates.map { (it as? PsiElement)?.text ?: it }}",
+                        1,
+                        matches.size,
+                    )
+                    return matches.single()
+                }
+                Triple(
+                    Pair(
+                        exactlyOne("generatedApiValue reference", references) { it.referencedName == "generatedApiValue" },
+                        exactlyOne("generatedApiValue call", calls) { it.text == "generatedApiValue()" },
+                    ),
+                    Triple(
+                        exactlyOne("generatedReferenceValue call", calls) { it.text == "generatedReferenceValue()" },
+                        exactlyOne("generatedCount reference", references) { it.referencedName == "generatedCount" },
+                        exactlyOne("value.generatedCount call", calls) {
+                            it.text == "generatedCount()" && it.parent?.text == "value.generatedCount()"
+                        },
+                    ),
+                    Pair(
+                        exactlyOne("@MakeInt64 call", macroCalls) { it.text == "@MakeInt64()" },
+                        exactlyOne("@EchoTokens call", macroCalls) { it.text == "@EchoTokens(1 + 1)" },
+                    ),
+                )
+            }
+            val (generatedApiReference, generatedApiCall) = apiElements
+            val (generatedReferenceCall, generatedCountReference, generatedCountCall) = contextElements
+            val (makeInt64Macro, echoTokensMacro) = expressionMacroElements
+            for (macroCall in listOf(makeInt64Macro, echoTokensMacro)) {
+                val matchingReplacements = snapshot.registry.appliedExpressionReplacements
+                    .filter { it.carrier.psi === macroCall }
+                val macroCallText = runProjectStructureReadAction {
+                    macroCall.text
+                }
+                val replacementDescriptions = runProjectStructureReadAction {
+                    Pair(
+                        snapshot.registry.appliedExpressionReplacements
+                            .map { "${it.carrier.psi?.text} -> ${it.replacement}" },
+                        snapshot.expressionReplacementsForSource(file).keys.map { it.text },
+                    )
+                }
+                assertEquals(
+                    "Expected one stable-splice record for $macroCallText; " +
+                        "registered=${replacementDescriptions.first}, " +
+                        "snapshot=${replacementDescriptions.second}",
+                    1,
+                    matchingReplacements.size,
+                )
+                val registeredReplacement = matchingReplacements.single().replacement
+                assertSame(
+                    registeredReplacement,
+                    snapshot.expressionForMacroSource(macroCall),
+                    "The physical $macroCallText call must map to the exact final expression recorded by stable splice.",
+                )
+            }
+            val (apiResults, contextResults, expressionMacroTypes) = analyzeOffEdt {
+                val apiName = analyze(generatedApiReference) {
+                    (generatedApiReference.resolveToSymbol() as? CaNamedSymbol)?.name?.asString()
+                }
+                val apiReferenceTarget = analyze(generatedApiReference) {
+                    generatedApiReference.mainReference.resolve()
+                }
+                val apiType = analyze(generatedApiCall) { generatedApiCall.expressionType?.presentation }
+                val generatedReferenceType = analyze(generatedReferenceCall) {
+                    generatedReferenceCall.expressionType?.presentation
+                }
+                val generatedCountName = analyze(generatedCountReference) {
+                    (generatedCountReference.resolveToSymbol() as? CaNamedSymbol)?.name?.asString()
+                }
+                val generatedCountType = analyze(generatedCountCall) { generatedCountCall.expressionType?.presentation }
+                val makeInt64Type = analyze(makeInt64Macro) { makeInt64Macro.expressionType?.presentation }
+                val echoTokensType = analyze(echoTokensMacro) { echoTokensMacro.expressionType?.presentation }
+                Triple(
+                    Triple(apiName, apiType, apiReferenceTarget),
+                    Triple(generatedReferenceType, generatedCountName, generatedCountType),
+                    Pair(makeInt64Type, echoTokensType),
+                )
+            }
+            val (generatedApiTargetName, generatedApiType, generatedApiReferenceTarget) = apiResults
+            val (generatedReferenceType, generatedCountTargetName, generatedCountType) = contextResults
+            val (makeInt64Type, echoTokensType) = expressionMacroTypes
+            val macroOriginIsInAnalysisScope = analyzeOffEdt {
+                analyze(generatedApiReference) {
+                    analysisScope.contains(assertNotNull(generatedApiDeclarationOrigin.containingFile.virtualFile))
+                }
+            }
+            assertTrue(
+                macroOriginIsInAnalysisScope,
+                "The physical macro invocation must be inside the reference's analysis scope.",
+            )
+            assertEquals("generatedApiValue", generatedApiTargetName)
+            assertEquals("Int64", generatedApiType)
+            assertNotNull(
+                generatedApiReferenceTarget,
+                "Go to Declaration from generatedApiValue() must produce a PSI target; symbol resolution alone is insufficient.",
+            )
+            val generatedApiReferenceNavigationTarget = runProjectStructureReadAction {
+                generatedApiReferenceTarget?.navigationElement
+            }
+            val generatedApiReferenceTargets = analyzeOffEdt {
+                analyze(generatedApiReference) {
+                    generatedApiReference.mainReference.multiResolve(false).mapNotNull { it.element }
+                }
+            }
+            assertEquals(
+                1,
+                generatedApiReferenceTargets.size,
+                "Go to Declaration must receive one target for the uniquely generated API, not an empty or duplicate target set.",
+            )
+            val (multiResolveNavigationTarget, multiResolveTargetIsLivePhysicalPsi) = runProjectStructureReadAction {
+                val target = generatedApiReferenceTargets.single()
+                target.navigationElement to (target.isPhysical && target.isValid)
+            }
+            assertSame(
+                generatedApiDeclarationOrigin,
+                generatedApiReferenceNavigationTarget,
+                "Go to Declaration from generatedApiValue() must navigate to the source macro invocation that produced it.",
+            )
+            assertSame(
+                generatedApiDeclarationOrigin,
+                multiResolveNavigationTarget,
+                "The IntelliJ multi-resolve target must preserve the macro-origin navigation element.",
+            )
+            assertTrue(
+                multiResolveTargetIsLivePhysicalPsi,
+                "The resolved Go to Declaration target must be valid physical PSI, not generated non-physical PSI.",
+            )
+            assertGotoDeclarationActionTargetsGeneratedMacroInvocation(
+                file = file,
+                reference = generatedApiReference,
+                macroInvocation = generatedApiMacroInvocation,
+            )
+            assertEquals("Int64", generatedReferenceType)
+            assertEquals("generatedCount", generatedCountTargetName)
+            assertEquals("Int64", generatedCountType)
+            assertEquals("Int64", makeInt64Type)
+            assertEquals("Int64", echoTokensType)
+
+            val hostDocument = assertNotNull(PsiDocumentManager.getInstance(project).getDocument(file))
+            val previousMacroSnapshot = snapshot
+            val originalHostText = runProjectStructureReadAction { file.text }
+            val oldMacroCall = "@MakeInt64()"
+            val newMacroCall = "@EchoTokens(9)"
+            val macroCallStart = originalHostText.indexOf(oldMacroCall)
+            assertTrue(macroCallStart >= 0, "The test must locate the expression macro call inside the function body.")
+            runOnEdt {
+                WriteCommandAction.runWriteCommandAction(project) {
+                    hostDocument.replaceString(macroCallStart, macroCallStart + oldMacroCall.length, newMacroCall)
+                    PsiDocumentManager.getInstance(project).commitDocument(hostDocument)
+                }
+            }
+            awaitSessionInvalidation(
+                session,
+                "Editing an expression macro invocation inside a function body must invalidate the module semantic snapshot.",
+            )
+            val rebuiltSession = runProjectStructureReadAction {
+                LLCfirSessionCache.getInstance(project).getSession(sourceModule) as LLCfirResolvableModuleSession
+            }
+            assertNotSame(session, rebuiltSession, "An in-block macro input change must create a new semantic session.")
+            val rebuiltSnapshot = awaitMacroSemanticSnapshot(rebuiltSession, timeoutSeconds = 90)
+            assertNotSame(previousMacroSnapshot, rebuiltSnapshot, "The edited expression macro must publish a fresh snapshot.")
+            assertTrue(
+                rebuiltSnapshot.registry.originSurfaceById.values.any {
+                    it.qualifiedName?.shortName()?.asString() == "EchoTokens"
+                },
+                "The rebuilt snapshot must contain the replacement expression macro surface.",
+            )
+
+            val rebuiltHostText = runProjectStructureReadAction { file.text }
+            val whitespaceEditOffset = rebuiltHostText.indexOf("@EchoTokens(9)")
+            assertTrue(whitespaceEditOffset >= 0, "The edited expression macro call must still be present before the whitespace test.")
+            runOnEdt {
+                WriteCommandAction.runWriteCommandAction(project) {
+                    hostDocument.insertString(whitespaceEditOffset, " ")
+                    PsiDocumentManager.getInstance(project).commitDocument(hostDocument)
+                }
+            }
+            awaitSessionInvalidation(
+                rebuiltSession,
+                "Whitespace changes must invalidate snapshot-backed CFIR source ranges and PSI mappings.",
+            )
+            val whitespaceRebuiltSession = runProjectStructureReadAction {
+                LLCfirSessionCache.getInstance(project).getSession(sourceModule) as LLCfirResolvableModuleSession
+            }
+            assertNotSame(rebuiltSession, whitespaceRebuiltSession, "Whitespace edits must retire the previous snapshot session.")
+            val whitespaceRebuiltSnapshot = awaitMacroSemanticSnapshot(whitespaceRebuiltSession, timeoutSeconds = 90)
+            assertNotSame(
+                rebuiltSnapshot,
+                whitespaceRebuiltSnapshot,
+                "Whitespace edits must publish a new snapshot instead of retaining stale macro source mappings.",
+            )
+            val whitespaceUpdatedMacroCall = runProjectStructureReadAction {
+                val currentMacroCall = PsiTreeUtil.findChildrenOfType(file, CjMacroExpression::class.java)
+                    .single { it.text == newMacroCall }
+                val matchingSurfaces = whitespaceRebuiltSnapshot.registry.originSurfaceById.values.filter { surface ->
+                    surface.qualifiedName?.shortName()?.asString() == "EchoTokens" &&
+                        surface.sourceRange?.source?.psiOrNull === currentMacroCall
+                }
+                assertEquals(
+                    1,
+                    matchingSurfaces.size,
+                    "The rebuilt registry must map exactly one EchoTokens surface to the edited macro PSI.",
+                )
+                val currentSurfaceRange = assertNotNull(matchingSurfaces.single().sourceRange)
+                val currentSourcePsi = assertNotNull(currentSurfaceRange.source?.psiOrNull)
+                assertSame(file, currentSourcePsi.containingFile)
+                assertSame(currentMacroCall, currentSourcePsi)
+                assertEquals(currentMacroCall.textRange.startOffset, currentSurfaceRange.startOffset)
+                assertEquals(currentMacroCall.textRange.endOffset, currentSurfaceRange.endOffset)
+                assertEquals(whitespaceEditOffset + 1, currentMacroCall.textRange.startOffset)
+                currentMacroCall
+            }
+            val macroTypeAfterWhitespaceEdit = analyzeOffEdt {
+                analyze(whitespaceUpdatedMacroCall) { whitespaceUpdatedMacroCall.expressionType?.presentation }
+            }
+            assertTrue(
+                macroTypeAfterWhitespaceEdit == "Int64",
+                "After a whitespace edit, the current macro PSI must still resolve and infer its expression type; " +
+                    "actual=$macroTypeAfterWhitespaceEdit",
+            )
+        } finally {
+            ApplicationManager.getApplication().invokeAndWait {
+                sdkConfig.setProjectSdkId(originalProjectSdkId)
+            }
+            if (existingSdk == null) externalSdk?.let { registry.unregisterSdk(it.id) }
+        }
+    }
+
     /** 验证真实 SDK 宏从产品 PSI 提取进入单层/递归预览、来源着色与逐层下钻。 */
     fun testRealNestedMacroArtifactFeedsExpansionPreviewAndContributionDrilldown() = runBlocking<Unit> {
         val sdkHome = System.getenv("CANGJIE_HOME")?.let(Path::of)
@@ -592,7 +1613,19 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                 import std.ast.*
 
                 public macro EmitNested(input: Tokens): Tokens {
-                    quote(@EmitMarker() + 1)
+                    quote(@EmitDeepExpansionStageTwo())
+                }
+
+                public macro EmitDeepExpansionStageTwo(input: Tokens): Tokens {
+                    quote(@EmitDeepExpansionStageThree())
+                }
+
+                public macro EmitDeepExpansionStageThree(input: Tokens): Tokens {
+                    quote(@EmitDeepExpansionStageFour())
+                }
+
+                public macro EmitDeepExpansionStageFour(input: Tokens): Tokens {
+                    quote(@EmitMarker())
                 }
 
                 public macro EmitMarker(input: Tokens): Tokens {
@@ -646,13 +1679,13 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             )
             val singleLayer = service.expandAllMacrosInFile(hostFile.virtualFile, expansionOptions)
                 .singleOrFail("Single-layer PSI expansion failed")
-            assertTrue(singleLayer.expandedText.contains("@EmitMarker()"))
+            assertTrue(singleLayer.expandedText.contains("@EmitDeepExpansionStageTwo()"))
 
             val recursive = service.expandAllMacrosInFile(
                 hostFile.virtualFile,
                 expansionOptions.copy(recursive = true),
             ).singleOrFail("Recursive PSI expansion failed")
-            assertFalse(recursive.expandedText.contains("@EmitMarker()"))
+            assertFalse(recursive.expandedText.contains("@EmitDeepExpansionStageTwo()"))
             assertTrue(recursive.expandedText.contains("42"))
             assertEquals(
                 "LSPMacroServer",
@@ -661,9 +1694,18 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
 
             panel = runOnEdt { MacroExpansionPanel(project, recursive, sourceContext = macroCall) }
             runOnEdt {
+                MacroExpansionPanelLayoutAssertions.layoutAtPreferredSize(panel!!)
                 assertNotNull(findContributionLegend(panel!!, "EmitNested", 1))
-                assertNotNull(findContributionLegend(panel!!, "EmitMarker", 2))
-                val drilldownButton = assertNotNull(findNestedContributionButton(panel!!, "EmitMarker", 1))
+                listOf(
+                    "EmitDeepExpansionStageTwo",
+                    "EmitDeepExpansionStageThree",
+                    "EmitDeepExpansionStageFour",
+                    "EmitMarker",
+                )
+                    .forEachIndexed { index, macroName ->
+                        assertNotNull(findContributionLegend(panel!!, macroName, index + 2))
+                    }
+                MacroExpansionPanelLayoutAssertions.assertScrollableContentRemainsReachable(panel!!)
                 val editor = EditorFactory.getInstance().allEditors
                     .filterIsInstance<EditorEx>()
                     .single { it.isViewer && it.document.text == recursive.expandedText }
@@ -682,9 +1724,23 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                     "The editor must color the nested macro's generated range.",
                 )
 
-                drilldownButton.doClick()
+                listOf(
+                    "EmitDeepExpansionStageTwo",
+                    "EmitDeepExpansionStageThree",
+                    "EmitDeepExpansionStageFour",
+                    "EmitMarker",
+                )
+                    .forEach { macroName ->
+                        val drilldownButton = assertNotNull(
+                            findNestedContributionButton(panel!!, macroName, 1),
+                            "递归来源路径必须能下钻到 $macroName。",
+                        )
+                        drilldownButton.doClick()
+                        MacroExpansionPanelLayoutAssertions.assertNarrowLayoutAndScrollReachability(panel!!)
+                    }
                 assertEquals("42", editor.document.text.trim())
                 assertTrue(findButton(panel!!, "EmitNested")?.isEnabled == true)
+                MacroExpansionPanelLayoutAssertions.assertScrollableContentRemainsReachable(panel!!)
             }
         } finally {
             panel?.let { runOnEdt { it.dispose() } }
@@ -743,17 +1799,20 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         session: LLCfirResolvableModuleSession,
         timeoutSeconds: Long = 20,
     ): LLCfirMacroSemanticSnapshot {
-        val result = ApplicationManager.getApplication().executeOnPooledThread<LLCfirMacroSemanticSnapshot?> {
+        if (ApplicationManager.getApplication().isDispatchThread) {
+            PlatformTestUtil.waitWithEventsDispatching(
+                { "Waiting for macro semantic snapshot publication for ${session.caModule.moduleDescription}" },
+                { session.macroSemanticSnapshot != null },
+                timeoutSeconds.toInt(),
+            )
+        } else {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
-            while (System.nanoTime() < deadline) {
-                session.macroSemanticSnapshot?.let { return@executeOnPooledThread it }
+            while (session.macroSemanticSnapshot == null && System.nanoTime() < deadline) {
                 Thread.sleep(10)
             }
-            null
-        }.get(timeoutSeconds + 5, TimeUnit.SECONDS)
-
+        }
         return assertNotNull(
-            result,
+            session.macroSemanticSnapshot,
             "已注册的 LL session 配置器应在后台发布完整宏语义快照；sessionValid=${session.isValid}",
         )
     }
@@ -767,11 +1826,22 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         assertFalse(session.isValid, message)
     }
 
-    private fun sourceFile(module: Module): CjFile {
-        val sourceRoot = ModuleRootManager.getInstance(module).sourceRoots.single {
-            it.findFileByRelativePath("Host.cj") != null
-        }
-        val virtualFile: VirtualFile = assertNotNull(sourceRoot.findFileByRelativePath("Host.cj"))
+    private fun sourceFile(module: Module, fileName: String = "Host.cj"): CjFile {
+        val matchingSourceFiles = ModuleRootManager.getInstance(module).contentEntries
+            .flatMap { contentEntry ->
+                contentEntry.file?.let { contentRoot ->
+                    listOfNotNull(
+                        contentRoot.findFileByRelativePath(fileName),
+                        contentRoot.findFileByRelativePath("src/$fileName"),
+                    ).distinct()
+                }.orEmpty()
+            }
+        assertEquals(
+            1,
+            matchingSourceFiles.size,
+            "Expected exactly one content-root file named $fileName or src/$fileName in module ${module.name}.",
+        )
+        val virtualFile = matchingSourceFiles.single()
         return assertNotNull(PsiManager.getInstance(project).findFile(virtualFile) as? CjFile)
     }
 
@@ -860,8 +1930,78 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         }
     }
 
-    private fun assertGeneratedReferenceSearch(file: CjFile, navigationElement: com.intellij.psi.PsiElement) {
-        val target = PsiTreeUtil.findChildrenOfType(file, CjNamedFunction::class.java).single { it.name == "target" }
+    /**
+     * 从真实编辑器 caret 执行 IntelliJ 的 Go to Declaration action，验证平台最终消费的引用与导航目标。
+     */
+    private fun assertGotoDeclarationActionTargetsGeneratedMacroInvocation(
+        file: CjFile,
+        reference: CjSimpleNameExpression,
+        macroInvocation: PsiElement,
+    ) {
+        val (sourceVirtualFile, caretOffset, macroInvocationRange) = runProjectStructureReadAction {
+            Triple(
+                assertNotNull(file.virtualFile),
+                reference.textRange.startOffset + reference.textLength / 2,
+                macroInvocation.textRange,
+            )
+        }
+        val (caretReference, initialCaretOffset, finalCaretOffset) = runOnEdt {
+            val fileEditorManager = FileEditorManager.getInstance(project)
+            val editor = assertNotNull(
+                fileEditorManager.openTextEditor(OpenFileDescriptor(project, sourceVirtualFile, caretOffset), true),
+                "The generatedApiValue source file must open in an editor before invoking Go to Declaration.",
+            )
+            try {
+                editor.caretModel.moveToOffset(caretOffset)
+
+                val caretReference = runProjectStructureReadAction {
+                    assertNotNull(
+                        file.findReferenceAt(editor.caretModel.offset),
+                        "The actual editor caret over generatedApiValue must expose the PSI reference used by navigation.",
+                    )
+                }
+                assertSame(reference, caretReference.element)
+                val initialCaretOffset = editor.caretModel.offset
+                assertFalse(
+                    macroInvocationRange.contains(initialCaretOffset),
+                    "The generatedApiValue reference caret must start outside the producing macro invocation.",
+                )
+
+                EditorTestUtil.executeAction(editor, IdeActions.ACTION_GOTO_DECLARATION, true)
+
+                val selectedEditor = assertNotNull(
+                    (fileEditorManager as FileEditorManagerEx).selectedTextEditor,
+                    "Go to Declaration must leave an active editor after resolving generatedApiValue.",
+                )
+                assertSame(sourceVirtualFile, selectedEditor.virtualFile)
+                assertTrue(
+                    macroInvocationRange.contains(selectedEditor.caretModel.offset),
+                    "Go to Declaration must move the editor caret into the physical @DeclareGeneratedApi invocation; " +
+                        "caret=${selectedEditor.caretModel.offset}, invocation=$macroInvocationRange",
+                )
+                Triple(caretReference, initialCaretOffset, selectedEditor.caretModel.offset)
+            } finally {
+                fileEditorManager.closeFile(sourceVirtualFile)
+            }
+        }
+        assertFalse(macroInvocationRange.contains(initialCaretOffset))
+        assertTrue(macroInvocationRange.contains(finalCaretOffset))
+        val resolvedNavigationElement = analyzeOffEdt {
+            analyze(reference) { caretReference.resolve()?.navigationElement }
+        }
+        assertSame(
+            macroInvocation,
+            resolvedNavigationElement,
+            "After the real Go to Declaration action, the caret reference must resolve to the producing macro invocation.",
+        )
+    }
+
+    private fun assertGeneratedReferenceSearch(
+        file: CjFile,
+        navigationElement: com.intellij.psi.PsiElement,
+        targetName: String,
+    ) {
+        val target = PsiTreeUtil.findChildrenOfType(file, CjNamedFunction::class.java).single { it.name == targetName }
         val references = mutableListOf<PsiReference>()
         val parameters = ReferencesSearch.SearchParameters(
             target,
@@ -880,14 +2020,15 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         assertEquals(
             1,
             generatedUsages.size,
-            "真实 LL source-module 宏快照中的 target 引用应映射到宏调用点。",
+            "真实 LL source-module 宏快照中的 $targetName 引用应映射到宏调用点。",
         )
-        assertTrue(generatedUsages.single().isReferenceTo(target), "映射后的 usage 仍须解析到真实 target 声明。")
-        assertSame(target, generatedUsages.single().resolve(), "映射后的 usage 应保留最终 CFIR 解析出的目标 PSI。")
+        assertTrue(generatedUsages.single().isReferenceTo(target), "映射后的 usage 仍须解析到真实 $targetName 声明。")
+        assertSame(target, generatedUsages.single().resolve(), "映射后的 usage 应保留最终 CFIR 解析出的 $targetName PSI。")
     }
 
     private class DeterministicMacroExecutor(
         private val generatedText: String,
+        private val generatedTextByMacroName: Map<String, String> = emptyMap(),
     ) : MacroExecutor {
         val calls = mutableListOf<MacroCallInfo>()
 
@@ -896,10 +2037,16 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
 
         override fun execute(calls: List<MacroCallInfo>): List<ExecutorMacroExpansionResult> {
             this.calls += calls
-            return calls.map {
+            return calls.map { call ->
+                val expandedText = generatedTextByMacroName[call.idName] ?: generatedText
+                val tokens = MacroPayloadTokenizer.tokenize(expandedText).mapNotNull { token ->
+                    MacroTokenKind.fromLexerToken(token.kindName, token.text)?.let { encoded ->
+                        TokenInfo(encoded.kind, encoded.value)
+                    }
+                }
                 ExecutorMacroExpansionResult.Success(
-                    tokens = listOf(TokenInfo(0u.toUByte(), generatedText)),
-                    expandedText = generatedText,
+                    tokens = tokens,
+                    expandedText = expandedText,
                 )
             }
         }
