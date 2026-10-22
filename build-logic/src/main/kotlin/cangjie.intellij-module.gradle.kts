@@ -1,5 +1,5 @@
 import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
-import org.jetbrains.intellij.platform.gradle.extensions.intellijPlatform
+import org.jetbrains.intellij.platform.gradle.extensions.IntelliJPlatformDependenciesExtension
 
 plugins {
     id("cangjie.kotlin-module")
@@ -9,15 +9,20 @@ plugins {
 val ideToRunType = providers.gradleProperty("ideToRunType")
     .orElse(providers.gradleProperty("baseIDE"))
 val ideRunVersion = providers.gradleProperty("ideRunVersion")
+val ideLocalPath = providers.gradleProperty("ideLocalPath")
 
-dependencies {
-    intellijPlatform {
-        // 所有 IntelliJ 模块统一绑定到同一平台基线，避免子模块各自漂移。
-        create(IntelliJPlatformType.fromCode(ideToRunType.get()), ideRunVersion.get())
+dependencies.extensions
+    .getByType(IntelliJPlatformDependenciesExtension::class.java)
+    .apply {
+        // 子模块显式声明同一平台目标，避免 Gradle 9 在模型同步/依赖报告中跨项目解析根平台配置。
+        if (ideLocalPath.isPresent) {
+            local(ideLocalPath.get())
+        } else {
+            create(IntelliJPlatformType.fromCode(ideToRunType.get()), ideRunVersion.get())
+        }
         bundledPlugins(
             "org.toml.lang",
             "com.intellij.copyright",
-            "com.intellij.modules.json",
         )
+        bundledModules("com.intellij.modules.json")
     }
-}

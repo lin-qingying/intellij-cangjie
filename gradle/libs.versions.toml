@@ -46,7 +46,6 @@ cangjie = "1.1.1"
 kotlinpoet = "1.16.0"
 
 # IntelliJ 插件版本
-lsp4ij-plugin = "0.19.0"
 
 [libraries]
 # Kotlin 标准库和测试
