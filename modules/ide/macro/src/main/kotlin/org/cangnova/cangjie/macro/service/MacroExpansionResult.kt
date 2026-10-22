@@ -28,6 +28,10 @@ import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.util.registry.Registry
 import org.cangnova.cangjie.macro.engine.MacroExpansionEngine
 
+/** 将各宏引擎返回的换行符统一为 IntelliJ Document 接受的 LF 格式。 */
+internal fun normalizeMacroLineSeparators(text: String): String =
+    text.replace("\r\n", "\n").replace('\r', '\n')
+
 /**
  * 宏展开结果
  *
@@ -358,7 +362,17 @@ data class MacroExpansionOptions(
      *
      * 仅在 autoCompileMacros 为 true 时有效
      */
-    val forceRecompile: Boolean = Registry.`is`("cangjie.macro.expansion.force.recompile")
+    val forceRecompile: Boolean = Registry.`is`("cangjie.macro.expansion.force.recompile"),
+
+    /**
+     * 本次请求是否绕过缓存读取，强制重新执行展开。
+     *
+     * 与 [forceRecompile] 不同：它只跳过一次缓存**读取**，展开成功后仍会写回缓存，
+     * 因此后续预览可以直接复用这份新结果。用户的「重新展开」动作使用该标记。
+     *
+     * 该字段不参与缓存键计算，避免同一调用的强制刷新结果与普通结果落到两个条目。
+     */
+    val forceRefresh: Boolean = false,
 ) {
     companion object {
         /**

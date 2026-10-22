@@ -40,7 +40,7 @@ class MacroCallQuickFixAnnotator : Annotator {
         val expression = element as? CjMacroExpression ?: return
         if (expression.hasDeclarationInput || DumbService.isDumb(expression.project)) return
 
-        val reference = expression.mainReference ?: return
+        val reference = expression.referenceExpression?.mainReference ?: return
         val declarations = reference.multiResolve(false)
             .mapNotNull { it.element as? CjMacroDeclaration }
             .distinct()

@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  *
- * The use of this source code is governed by the Apache License 2.0,
+ * The use of this software is governed by the Apache License 2.0,
  * which allows users to freely use, modify, and distribute the code,
  * provided they adhere to the terms of the license.
  *
@@ -24,99 +24,77 @@
 
 package org.cangnova.cangjie.macro.ui
 
-import com.intellij.diff.DiffManager
 import com.intellij.diff.DiffContentFactory
+import com.intellij.diff.DiffManager
 import com.intellij.diff.requests.SimpleDiffRequest
-import com.intellij.openapi.editor.EditorFactory
-import com.intellij.openapi.editor.EditorSettings
-import com.intellij.openapi.editor.Document
-import com.intellij.openapi.editor.event.DocumentEvent
-import com.intellij.openapi.editor.event.DocumentListener
-import com.intellij.openapi.editor.markup.HighlighterLayer
-import com.intellij.openapi.editor.markup.HighlighterTargetArea
-import com.intellij.openapi.editor.markup.TextAttributes
-import com.intellij.openapi.editor.ScrollType
-import com.intellij.openapi.editor.colors.EditorColorsManager
-import com.intellij.openapi.editor.colors.EditorColors
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.editor.event.EditorMouseEvent
 import com.intellij.openapi.editor.event.EditorMouseListener
-import com.intellij.openapi.editor.ex.EditorEx
-import com.intellij.openapi.editor.highlighter.EditorHighlighterFactory
-import com.intellij.openapi.fileChooser.FileChooserFactory
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
+import com.intellij.openapi.fileChooser.FileChooserFactory
 import com.intellij.openapi.fileChooser.FileSaverDescriptor
-import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
-import com.intellij.openapi.fileEditor.OpenFileDescriptor
-import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.ide.CopyPasteManager
-import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.ModalityState
-import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
-import com.intellij.openapi.ui.DialogWrapper
-import com.intellij.openapi.util.TextRange
-import com.intellij.openapi.ui.popup.JBPopup
-import com.intellij.openapi.ui.popup.JBPopupListener
-import com.intellij.openapi.ui.popup.LightweightWindowEvent
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.ui.popup.ListPopupStep
+import com.intellij.openapi.ui.popup.PopupStep
+import com.intellij.openapi.ui.popup.util.BaseListPopupStep
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiManager
+import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.testFramework.LightVirtualFile
-import com.intellij.ui.JBColor
+import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBLabel
-import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.InplaceButton
 import com.intellij.util.ui.JBUI
+import org.cangnova.cangjie.lang.CangJieFileType
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
+import org.cangnova.cangjie.macro.service.DiagnosticLevel
+import org.cangnova.cangjie.macro.service.MacroDiagnostic
 import org.cangnova.cangjie.macro.service.MacroExpansionContribution
 import org.cangnova.cangjie.macro.service.MacroExpansionResult
 import org.cangnova.cangjie.macro.service.MacroExpansionSource
-import org.cangnova.cangjie.macro.service.MacroLineAnchor
-import org.cangnova.cangjie.macro.service.MacroSourcePosition
-import org.cangnova.cangjie.macro.service.MacroSourceSnapshotValidity
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjMacroExpression
 import org.cangnova.cangjie.psi.CjPsiFactory
 import org.cangnova.cangjie.psi.elementContext
-import com.intellij.psi.PsiElement
-import com.intellij.psi.PsiManager
-import com.intellij.psi.util.PsiTreeUtil
-import org.cangnova.cangjie.lang.CangJieFileType
 import java.awt.BorderLayout
-import java.awt.Color
+import java.awt.Component
+import java.awt.Container
 import java.awt.Dimension
-import java.awt.Font
-import java.awt.FlowLayout
 import java.awt.datatransfer.StringSelection
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.io.IOException
-import javax.swing.BorderFactory
+import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JMenuItem
 import javax.swing.JPanel
-import javax.swing.JTextArea
-
-/** Popup 关闭后释放编辑器与源文档监听器，避免预览窗口泄漏宿主资源。 */
-internal fun JBPopup.disposeExpansionPanelOnClose(dispose: () -> Unit) {
-    addListener(object : JBPopupListener {
-        override fun onClosed(event: LightweightWindowEvent) {
-            dispose()
-        }
-    })
-}
+import javax.swing.JPopupMenu
+import javax.swing.SwingConstants
 
 /**
- * 宏展开结果面板
+ * 宏展开预览面板（原型「宏展开预览」）。
  *
- * 显示单个宏表达式的展开结果，包含语法高亮。
+ * 垂直顺序与原型一致：
  *
- * ## 展开块 → 调用点（规格 §3 #14）
+ * 1. 元信息行：来源 | 宏 | 调用点 | 耗时 | 诊断 | 过期 | 重新展开
+ * 2. 贡献图例行：每个宏一层，色点与代码区左缘色带同色
+ * 3. 下钻目标行：进入直接嵌套宏的展开结果
+ * 4. 路径面包屑：Root › 各层宏名，可回到任意上游层级
+ * 5. 操作栏：打开编辑器 / 源码对比 / 保存快照 / 快照对比 / 复制 / 导出 / 执行日志
+ * 6. 代码区：原生只读编辑器，行号、语法高亮、左缘贡献色带、调用点映射行底色
  *
- * 展开文本的每一行都带源位置锚点（来自 `.macrocall` 的行号前缀，见
- * [org.cangnova.cangjie.macro.service.MacroLineAnchor]）：**Ctrl/Cmd + 单击**任意一行，
- * 即可跳到它在源文件中的对应位置。这是「展开块 → 调用点」的正向映射，
- * 也是排查「这行代码到底是哪儿生成的」唯一可靠的手段。
+ * 样式全部使用平台控件与主题色。信息行按窗口宽度换行；窄窗时图例与下钻目标
+ * 只保留前几项并把剩余项收进下拉列表，最小宽度下操作栏退化为图标按钮 + 溢出菜单。
+ * 信息区放在无边框滚动视口中，超出高度上限时由平台滚动条接管，代码区始终保留
+ * 最小可读高度。
  */
 class MacroExpansionPanel(
     private val project: Project,
@@ -124,181 +102,583 @@ class MacroExpansionPanel(
     private val diagnosticOffset: Int? = null,
     private val diagnosticLength: Int? = null,
     private val sourceContext: PsiElement? = null,
-) : JPanel(BorderLayout()) {
+    private val onReexpand: (() -> Unit)? = null,
+) : JPanel(BorderLayout(0, 0)) {
 
-    private val editor: EditorEx
     private val contributionPath = mutableListOf<MacroExpansionDrilldownView>()
-    private val headerPanel = JPanel(BorderLayout())
-    private val expansionVirtualFile: LightVirtualFile by lazy(::createExpansionVirtualFile)
-
-    private val currentContributionView: MacroExpansionDrilldownView
-        get() = contributionPath.last()
+    private val codeView = MacroExpansionPreviewCode(project, result)
+    private val header = MacroExpansionPreviewHeader()
+    private val toolbarRow = MacroExpansionPreviewHeader.wrappingRow(MacroExpansionStyle.TOOLBAR_GAP)
+    private val toolbarHost = ToolbarRowHost(toolbarRow)
+    private val headerHost = PreviewHeaderHost(header, toolbarHost)
 
     /** 展开文本 → 源文件定位；源文件不可得时为 null（面板退化为纯查看）。 */
-    private val sourceNavigator: MacroSourceNavigator? = MacroSourceNavigator.forResult(project, result, sourceContext)
+    private val sourceNavigator: MacroSourceNavigator? =
+        MacroSourceNavigator.forResult(project, result, sourceContext)
+
     private val staleIndicator = MacroExpansionStaleIndicator(
         project,
         result.filePath,
         result.sourceDocumentModificationStamp,
+        onVisibilityChanged = ::refreshInfoArea,
     )
+
+    private val expansionVirtualFile: LightVirtualFile by lazy(::createExpansionVirtualFile)
+
+    private var responsiveMode = ResponsiveMode.WIDE
+    private var lastKnownWidth = -1
+    private var rebuilding = false
+    private var disposed = false
+
+    private val currentView: MacroExpansionDrilldownView
+        get() = contributionPath.last()
+
+    private val toolbarItems: List<ToolbarItem> by lazy(::createToolbarItems)
 
     init {
         contributionPath += MacroExpansionDrilldownView.from(result)
 
-        // 创建编辑器显示展开后的代码
-        val document = EditorFactory.getInstance().createDocument(currentContributionView.text)
-        editor = EditorFactory.getInstance().createEditor(document, project) as EditorEx
-
-        // 配置编辑器
-        configureEditor(editor)
-
-        // 设置语法高亮
-        setupHighlighting(editor)
-
-        renderCurrentContributionView()
-
-        // 锚点跳转（Ctrl/Cmd + 单击）
-        installAnchorNavigation(editor)
-
-        // 构建布局
-        add(headerPanel, BorderLayout.NORTH)
-        add(editor.component, BorderLayout.CENTER)
-
-        // 预览文本较短时缩小窗口；较长展开仍在有上限的编辑器区域中滚动查看。
-        val editorHeight = (currentContributionView.text.lineSequence().count() * 18 + 60).coerceIn(140, 520)
-        preferredSize = Dimension(JBUI.scale(820), JBUI.scale((editorHeight + 150).coerceAtMost(720)))
-        border = JBUI.Borders.empty(5)
-    }
-
-    /**
-     * 配置编辑器设置
-     */
-    private fun configureEditor(editor: EditorEx) {
-        val settings: EditorSettings = editor.settings
-        settings.isLineNumbersShown = true
-        settings.isWhitespacesShown = false
-        settings.isLineMarkerAreaShown = false
-        settings.isIndentGuidesShown = true
-        settings.isFoldingOutlineShown = true
-        settings.additionalColumnsCount = 3
-        settings.additionalLinesCount = 3
-        settings.isCaretRowShown = true
-
-        // 设置为只读
-        editor.isViewer = true
-
-        // 设置颜色方案
-        editor.colorsScheme = EditorColorsManager.getInstance().globalScheme
-    }
-
-    /**
-     * 设置语法高亮
-     */
-    private fun setupHighlighting(editor: EditorEx) {
-        val fileType = FileTypeManager.getInstance().getFileTypeByExtension("cj")
-        val highlighter = EditorHighlighterFactory.getInstance().createEditorHighlighter(
-            project,
-            fileType
+        isOpaque = false
+        border = JBUI.Borders.empty(
+            MacroExpansionStyle.VERTICAL_PADDING,
+            MacroExpansionStyle.HORIZONTAL_PADDING,
         )
-        editor.highlighter = highlighter
+
+        add(headerHost, BorderLayout.NORTH)
+        add(codeView.editor.component, BorderLayout.CENTER)
+
+        renderCurrentView(initial = true)
+        installAnchorNavigation()
+        addComponentListener(object : ComponentAdapter() {
+            override fun componentResized(e: ComponentEvent) {
+                refreshResponsiveLayout()
+            }
+        })
     }
 
-    /** 使用 `.macrocall` 的逐行 source anchor，把当前调用范围对应的展开片段标出来。 */
-    private fun highlightExpansionLinesFromCallSite() {
-        if (staleIndicator.isStale) return
-        val navigator = sourceNavigator ?: return
-        val lines = navigator.expandedLinesMappedToCallSite(result, currentContributionView.lineAnchors)
-        if (lines.isEmpty()) return
+    // ------------------------------------------------------------------ 尺寸
 
-        val background = editor.colorsScheme.getColor(EditorColors.SELECTION_BACKGROUND_COLOR) ?: return
-        val attributes = TextAttributes().apply { backgroundColor = background }
-        for (line in lines) {
-            if (line in 0 until editor.document.lineCount) {
-                editor.markupModel.addLineHighlighter(line, HighlighterLayer.SELECTION, attributes)
-            }
+    override fun getPreferredSize(): Dimension {
+        val width = JBUI.scale(MacroExpansionStyle.PREFERRED_WIDTH)
+        val contentWidth = (width - insets.left - insets.right).coerceAtLeast(1)
+        val height = headerHost.preferredHeightForWidth(contentWidth) +
+            codeView.preferredHeight() +
+            insets.top + insets.bottom
+        return Dimension(width, height.coerceAtMost(JBUI.scale(MacroExpansionStyle.PANEL_MAX_HEIGHT)))
+    }
+
+    override fun getMinimumSize(): Dimension = Dimension(
+        JBUI.scale(MacroExpansionStyle.MINIMUM_WIDTH),
+        JBUI.scale(MacroExpansionStyle.MINIMUM_PANEL_HEIGHT),
+    )
+
+    override fun doLayout() {
+        refreshResponsiveLayout()
+        super.doLayout()
+    }
+
+    /**
+     * 宽度跨断点时重组信息行：图例 / 下钻目标折叠，操作栏在图标模式与文字模式间切换。
+     *
+     * 只在断点变化时重建控件；同一断点内的连续缩放交给换行布局重新测量，
+     * 避免拖动窗口时反复销毁重建按钮。
+     */
+    private fun refreshResponsiveLayout() {
+        val width = width
+        if (width <= 0 || rebuilding) return
+        val mode = ResponsiveMode.forWidth(width)
+        if (mode == responsiveMode && width == lastKnownWidth) return
+
+        lastKnownWidth = width
+        if (mode == responsiveMode) {
+            header.revalidate()
+            toolbarRow.revalidate()
+            return
+        }
+        responsiveMode = mode
+        rebuildSections()
+    }
+
+    // ------------------------------------------------------------------ 渲染
+
+    /** 刷新文本、来源标注、信息行与窗口尺寸。 */
+    private fun renderCurrentView(initial: Boolean = false) {
+        codeView.render(currentView, sourceNavigator, staleIndicator.isStale)
+        if (initial) {
+            codeView.focus(diagnosticOffset, diagnosticLength)
+        }
+        rebuildSections()
+        revalidate()
+        repaint()
+    }
+
+    /** 过期提示出现/消失后，元信息行高度会变化，需要重新测量信息区。 */
+    private fun refreshInfoArea() {
+        if (disposed) return
+        header.revalidate()
+        headerHost.revalidate()
+        revalidate()
+        repaint()
+    }
+
+    /** 按顺序重建信息分区与操作栏；[rebuilding] 防止布局回调重入。 */
+    private fun rebuildSections() {
+        if (rebuilding) return
+        rebuilding = true
+        try {
+            val sections = mutableListOf<JComponent>()
+            sections += createMetaSection()
+            createLegendSection()?.let(sections::add)
+            createDrilldownSection()?.let(sections::add)
+            sections += createBreadcrumbSection()
+            header.setSections(sections)
+            rebuildToolbar()
+            revalidate()
+            repaint()
+        } finally {
+            rebuilding = false
         }
     }
 
-    /** 对递归展开的代码片段按生成它的宏层级着色。 */
-    private fun highlightMacroContributions() {
-        val contributions = sourceContributions()
-        contributions.sortedBy { it.expansionDepth }.forEach { contribution ->
-            val start = contribution.textRange.startOffset
-            val end = contribution.textRange.endOffset
-            if (start < end && end <= editor.document.textLength) {
-                val attributes = TextAttributes().apply {
-                    backgroundColor = contributionColor(contribution.expansionDepth)
+    private fun newRow(): JPanel = MacroExpansionPreviewHeader.wrappingRow()
+
+    private fun caption(text: String): JBLabel = MacroExpansionStyle.secondaryLabel(text)
+
+    private fun metaLabel(
+        icon: Icon?,
+        text: String,
+        tooltip: String? = null,
+        foreground: java.awt.Color? = null,
+    ): JBLabel = JBLabel(text, icon, SwingConstants.LEADING).apply {
+        iconTextGap = JBUI.scale(MacroExpansionStyle.ICON_TEXT_GAP)
+        this.toolTipText = tooltip
+        foreground?.let { this.foreground = it }
+    }
+
+    // ------------------------------------------------------------------ ① 元信息
+
+    /** 元信息行：来源 | 宏 | 调用点 | 耗时 | 诊断 | 过期 | 重新展开。 */
+    private fun createMetaSection(): JPanel {
+        val row = newRow()
+
+        row += metaLabel(
+            iconOfSource(),
+            CangJieMacroBundle.message("macro.expansion.panel.source.label", sourceDisplayName()),
+        )
+
+        val macroName = currentView.macroName
+        if (macroName != null) {
+            row += metaLabel(
+                MacroExpansionStyle.macroIcon,
+                CangJieMacroBundle.message("macro.expansion.panel.macro.label", macroName),
+                tooltip = macroName,
+            )
+        } else {
+            row += metaLabel(
+                MacroExpansionStyle.callSiteIcon,
+                CangJieMacroBundle.message(
+                    "macro.expansion.panel.location.label",
+                    result.startOffset,
+                    result.endOffset,
+                ),
+            )
+        }
+
+        row += metaLabel(MacroExpansionStyle.callSiteIcon, callSiteText())
+        row += metaLabel(
+            MacroExpansionStyle.elapsedIcon,
+            CangJieMacroBundle.message("macro.expansion.panel.elapsed.label", elapsedDisplay()),
+        )
+        diagnosticBadge()?.let { row += it }
+
+        row += staleIndicator.label
+        if (onReexpand != null) {
+            row += createReexpandButton()
+        }
+        return row
+    }
+
+    private fun iconOfSource(): Icon = when (result.source) {
+        is MacroExpansionSource.Engine -> MacroExpansionStyle.sourceEngineIcon
+        is MacroExpansionSource.Cache -> MacroExpansionStyle.sourceCacheIcon
+    }
+
+    private fun callSiteText(): String = sourceNavigator?.let { navigator ->
+        CangJieMacroBundle.message(
+            "macro.expansion.panel.callsite.label",
+            navigator.displayName,
+            navigator.lineOf(result.startOffset),
+            navigator.columnOf(result.startOffset),
+        )
+    } ?: CangJieMacroBundle.message("macro.expansion.panel.callsite.unknown")
+
+    /**
+     * 诊断信息：含 ERROR 时用错误色与错误图标，仅警告 / 信息时用警告色。
+     * 悬浮提示逐条列出诊断全文与位置；无诊断时整项不出现。
+     */
+    private fun diagnosticBadge(): JComponent? {
+        val diagnostics = result.diagnostics
+        if (diagnostics.isEmpty()) return null
+
+        val hasErrors = diagnostics.any { it.level == DiagnosticLevel.ERROR }
+        return metaLabel(
+            if (hasErrors) MacroExpansionStyle.errorIcon else MacroExpansionStyle.warningIcon,
+            CangJieMacroBundle.message("macro.expansion.panel.diagnostics.badge", diagnostics.size),
+            tooltip = diagnostics.joinToString(separator = "\n", transform = ::diagnosticLine),
+            foreground = if (hasErrors) MacroExpansionStyle.errorForeground else MacroExpansionStyle.warningForeground,
+        )
+    }
+
+    private fun diagnosticLine(diagnostic: MacroDiagnostic): String = buildString {
+        append('[').append(diagnostic.level.name).append("] ").append(diagnostic.message)
+        if (diagnostic.line != null) {
+            append(" (")
+                .append(diagnostic.fileName ?: result.filePath)
+                .append(':')
+                .append(diagnostic.line)
+            diagnostic.column?.let { append(':').append(it) }
+            append(')')
+        }
+    }
+
+    /** 重新运行当前宏展开，并由调用方替换旧预览窗口。 */
+    private fun createReexpandButton(): JButton =
+        JButton(
+            CangJieMacroBundle.message("macro.expansion.panel.reexpand"),
+            MacroExpansionStyle.reexpandIcon,
+        ).apply {
+            toolTipText = CangJieMacroBundle.message("macro.expansion.panel.reexpand.tooltip")
+            addActionListener { onReexpand?.invoke() }
+        }
+
+    // ------------------------------------------------------------------ ② 贡献图例
+
+    /** 贡献图例：色点 + 「宏名 · 第 N 层」，与代码区左缘色带同色。 */
+    private fun createLegendSection(): JPanel? {
+        val items = legendItems()
+        if (items.isEmpty()) return null
+
+        val row = newRow()
+        row += caption(CangJieMacroBundle.message("macro.expansion.panel.contribution.legend"))
+
+        val visibleCount = if (responsiveMode == ResponsiveMode.WIDE) items.size else minOf(2, items.size)
+        items.take(visibleCount).forEach { contribution ->
+            row += JBLabel(
+                CangJieMacroBundle.message(
+                    "macro.expansion.panel.contribution",
+                    contribution.macroName,
+                    contribution.expansionDepth + 1,
+                ),
+                ContributionDotIcon(MacroExpansionStyle.contributionAccent(contribution.expansionDepth)),
+                SwingConstants.LEADING,
+            ).apply {
+                iconTextGap = JBUI.scale(MacroExpansionStyle.ICON_TEXT_GAP)
+                toolTipText = contribution.macroName
+            }
+        }
+
+        if (visibleCount < items.size) {
+            row += InplaceButton(
+                CangJieMacroBundle.message("macro.expansion.panel.contribution.legend.more"),
+                MacroExpansionStyle.chevronDownIcon,
+            ) {
+                showEntriesPopup(
+                    row,
+                    CangJieMacroBundle.message("macro.expansion.panel.contribution.legend"),
+                    items.map { contribution ->
+                        PopupEntry(
+                            CangJieMacroBundle.message(
+                                "macro.expansion.panel.contribution",
+                                contribution.macroName,
+                                contribution.expansionDepth + 1,
+                            ),
+                            ContributionDotIcon(MacroExpansionStyle.contributionAccent(contribution.expansionDepth)),
+                        )
+                    },
+                )
+            }
+        }
+        return row
+    }
+
+    private fun legendItems(): List<MacroExpansionContribution> = currentView.contributions
+        .distinctBy { it.expansionDepth to it.macroName }
+        .sortedWith(compareBy<MacroExpansionContribution>({ it.expansionDepth }, { it.macroName }))
+
+    // ------------------------------------------------------------------ ③ 下钻目标
+
+    /** 下钻目标：独立成行，与仅用于识别来源的图例区分。 */
+    private fun createDrilldownSection(): JPanel? {
+        val nested = currentView.nestedContributions
+        if (nested.isEmpty()) return null
+
+        val row = newRow()
+        row += caption(CangJieMacroBundle.message("macro.expansion.panel.contribution.drilldown.label"))
+
+        val visibleCount = when (responsiveMode) {
+            ResponsiveMode.WIDE -> nested.size
+            ResponsiveMode.TABLET -> minOf(2, nested.size)
+            ResponsiveMode.COMPACT -> 1
+        }
+        nested.take(visibleCount).forEach { contribution ->
+            row += drilldownButton(contribution)
+        }
+
+        if (visibleCount < nested.size) {
+            row += InplaceButton(
+                CangJieMacroBundle.message("macro.expansion.panel.contribution.drilldown.more"),
+                MacroExpansionStyle.chevronDownIcon,
+            ) {
+                showEntriesPopup(
+                    row,
+                    CangJieMacroBundle.message("macro.expansion.panel.contribution.drilldown.label"),
+                    nested.drop(visibleCount).map { contribution ->
+                        PopupEntry(
+                            CangJieMacroBundle.message(
+                                "macro.expansion.panel.contribution.drilldown.enter",
+                                contribution.macroName,
+                            ),
+                            MacroExpansionStyle.drilldownIcon,
+                        ) { enterNestedContribution(contribution) }
+                    },
+                )
+            }
+        }
+        return row
+    }
+
+    private fun drilldownButton(contribution: MacroExpansionContribution): JButton =
+        JButton(
+            CangJieMacroBundle.message(
+                "macro.expansion.panel.contribution.drilldown.enter",
+                contribution.macroName,
+            ),
+            MacroExpansionStyle.drilldownIcon,
+        ).apply {
+            toolTipText = CangJieMacroBundle.message(
+                "macro.expansion.panel.contribution.drilldown.tooltip",
+            )
+            addActionListener { enterNestedContribution(contribution) }
+        }
+
+    // ------------------------------------------------------------------ ④ 路径面包屑
+
+    /** 路径面包屑：Root › 各层宏名；点击任一上游层级回到该层展开文本。 */
+    private fun createBreadcrumbSection(): JPanel {
+        val row = newRow()
+
+        row += ActionLink(CangJieMacroBundle.message("macro.expansion.panel.contribution.root")).apply {
+            icon = MacroExpansionStyle.rootIcon
+            iconTextGap = JBUI.scale(MacroExpansionStyle.ICON_TEXT_GAP)
+            autoHideOnDisable = false
+            isEnabled = contributionPath.size > 1
+            toolTipText = CangJieMacroBundle.message("macro.expansion.panel.contribution.root.tooltip")
+            addActionListener { showContributionPath(0) }
+        }
+
+        contributionPath.forEachIndexed { index, view ->
+            row += MacroExpansionStyle.secondaryLabel("›")
+            val label = view.macroName
+                ?: CangJieMacroBundle.message("macro.expansion.panel.contribution.root")
+            if (index == contributionPath.lastIndex) {
+                row += JBLabel(label).apply { toolTipText = label }
+            } else {
+                row += ActionLink(label).apply {
+                    toolTipText = label
+                    addActionListener { showContributionPath(index) }
                 }
-                editor.markupModel.addRangeHighlighter(
-                    start,
-                    end,
-                    HighlighterLayer.ADDITIONAL_SYNTAX,
-                    attributes,
-                    HighlighterTargetArea.EXACT_RANGE,
+            }
+        }
+        return row
+    }
+
+    // ------------------------------------------------------------------ ⑤ 操作栏
+
+    /** 操作栏：宽窗显示图标 + 文本；最小宽度只保留前三项图标，其余收进溢出菜单。 */
+    private fun rebuildToolbar() {
+        toolbarRow.removeAll()
+        val items = toolbarItems
+
+        if (responsiveMode == ResponsiveMode.COMPACT) {
+            items.take(3).forEach { item -> toolbarRow += compactToolbarButton(item) }
+            val overflow = items.drop(3)
+            if (overflow.isNotEmpty()) {
+                toolbarRow += InplaceButton(
+                    CangJieMacroBundle.message("macro.expansion.panel.more.actions"),
+                    MacroExpansionStyle.moreIcon,
+                ) {
+                    showActionsMenu(overflow)
+                }
+            }
+        } else {
+            items.forEach { item -> toolbarRow += wideToolbarButton(item) }
+        }
+        toolbarRow.revalidate()
+        toolbarRow.repaint()
+    }
+
+    private fun wideToolbarButton(item: ToolbarItem): JButton = JButton(item.text, item.icon).apply {
+        toolTipText = item.tooltip
+        isEnabled = item.enabled
+        margin = JBUI.insets(2, 8)
+        addActionListener { item.perform() }
+    }
+
+    private fun compactToolbarButton(item: ToolbarItem): JButton = JButton(item.icon).apply {
+        toolTipText = item.tooltip
+        accessibleContext.accessibleName = item.tooltip
+        isEnabled = item.enabled
+        margin = JBUI.insets(4)
+        addActionListener { item.perform() }
+    }
+
+    private fun showActionsMenu(items: List<ToolbarItem>) {
+        val menu = JPopupMenu()
+        items.forEach { item ->
+            menu.add(JMenuItem(item.text, item.icon).apply {
+                isEnabled = item.enabled
+                addActionListener { item.perform() }
+            })
+        }
+        menu.show(toolbarRow, toolbarRow.width - menu.preferredSize.width, toolbarRow.height)
+    }
+
+    private fun createToolbarItems(): List<ToolbarItem> = listOf(
+        ToolbarItem(
+            CangJieMacroBundle.message("macro.expansion.panel.open.editor"),
+            MacroExpansionStyle.openEditorIcon,
+            CangJieMacroBundle.message("macro.expansion.panel.open.editor.tooltip"),
+        ) {
+            FileEditorManager.getInstance(project).openFile(expansionVirtualFile, true)
+        },
+        ToolbarItem(
+            CangJieMacroBundle.message("macro.expansion.panel.diff"),
+            MacroExpansionStyle.diffIcon,
+            CangJieMacroBundle.message("macro.expansion.panel.diff.tooltip"),
+            enabled = result.sourceText != null,
+        ) { showCallSiteDiff() },
+        ToolbarItem(
+            CangJieMacroBundle.message("macro.expansion.panel.snapshot.save"),
+            MacroExpansionStyle.snapshotSaveIcon,
+            CangJieMacroBundle.message("macro.expansion.panel.snapshot.save.tooltip"),
+        ) { saveSnapshot() },
+        ToolbarItem(
+            CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare"),
+            MacroExpansionStyle.snapshotCompareIcon,
+            CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.tooltip"),
+        ) { compareSnapshot() },
+        ToolbarItem(
+            CangJieMacroBundle.message("macro.expansion.panel.copy"),
+            MacroExpansionStyle.copyIcon,
+            CangJieMacroBundle.message("macro.expansion.panel.copy.tooltip"),
+        ) { CopyPasteManager.getInstance().setContents(StringSelection(result.expandedText)) },
+        ToolbarItem(
+            CangJieMacroBundle.message("macro.expansion.panel.export"),
+            MacroExpansionStyle.exportIcon,
+            CangJieMacroBundle.message("macro.expansion.panel.export.tooltip"),
+        ) { exportExpansion() },
+        ToolbarItem(
+            CangJieMacroBundle.message("macro.expansion.panel.execution.log"),
+            MacroExpansionStyle.executionLogIcon,
+            CangJieMacroBundle.message("macro.expansion.panel.execution.log.tooltip"),
+            enabled = !result.compilerStdout.isNullOrBlank(),
+        ) { showMacroExecutionLog(project, result.compilerStdout.orEmpty()) },
+    )
+
+    /** 对比完整宏调用与生成文本；没有与本次编译输入一致的源码快照时禁用。 */
+    private fun showCallSiteDiff() {
+        val sourceText = result.sourceText ?: return
+        val factory = DiffContentFactory.getInstance()
+        val request = SimpleDiffRequest(
+            CangJieMacroBundle.message("macro.expansion.panel.diff.title", result.macroName ?: ""),
+            factory.create(project, sourceText),
+            factory.create(project, result.expandedText),
+            CangJieMacroBundle.message("macro.expansion.panel.diff.before"),
+            CangJieMacroBundle.message("macro.expansion.panel.diff.after"),
+        )
+        DiffManager.getInstance().showDiff(project, request)
+    }
+
+    /** 保存当前展开文本作为 golden 基线，供修改宏实现后的回归比较。 */
+    private fun saveSnapshot() {
+        val descriptor = FileSaverDescriptor(
+            CangJieMacroBundle.message("macro.expansion.panel.snapshot.save.title"),
+            CangJieMacroBundle.message("macro.expansion.panel.snapshot.save.description"),
+            "cj",
+        )
+        val saveFile = FileChooserFactory.getInstance()
+            .createSaveFileDialog(descriptor, this)
+            .save(null as VirtualFile?, snapshotFileName()) ?: return
+        writeTextSafely(
+            target = saveFile.virtualFile ?: return,
+            text = result.expandedText,
+            failureTitle = CangJieMacroBundle.message("macro.expansion.panel.snapshot.save.title"),
+            failureMessage = "macro.expansion.panel.snapshot.operation.failed",
+        )
+    }
+
+    /** 选择先前保存的展开快照，与当前结果做 diff。 */
+    private fun compareSnapshot() {
+        val descriptor = FileChooserDescriptor(true, false, false, false, false, false)
+            .withTitle(CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.title"))
+            .withDescription(CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.description"))
+            .withFileFilter { it.extension.equals("cj", ignoreCase = true) }
+        FileChooser.chooseFile(descriptor, project, this, null) { snapshot ->
+            if (snapshot == null) return@chooseFile
+            try {
+                val request = SimpleDiffRequest(
+                    CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.title"),
+                    DiffContentFactory.getInstance().create(project, VfsUtil.loadText(snapshot)),
+                    DiffContentFactory.getInstance().create(project, result.expandedText),
+                    CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.before"),
+                    CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.after"),
+                )
+                DiffManager.getInstance().showDiff(project, request)
+            } catch (e: IOException) {
+                Messages.showErrorDialog(
+                    project,
+                    CangJieMacroBundle.message("macro.expansion.panel.snapshot.operation.failed", e.message ?: ""),
+                    CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.title"),
                 )
             }
         }
     }
 
-    /** 图例把颜色对应到宏名与展开层级，便于识别每个生成片段的来源。 */
-    private fun createContributionLegend(): JPanel? {
-        val items = sourceContributions()
-            .distinctBy { it.expansionDepth to it.macroName }
-            .sortedWith(compareBy<MacroExpansionContribution>({ it.expansionDepth }, { it.macroName }))
-        val nestedContributions = currentContributionView.nestedContributions
-        if (items.isEmpty() && nestedContributions.isEmpty()) return null
+    private fun exportExpansion() {
+        val descriptor = FileSaverDescriptor(
+            CangJieMacroBundle.message("macro.expansion.panel.export.dialog.title"),
+            CangJieMacroBundle.message("macro.expansion.panel.export.dialog.description"),
+            "cj",
+        )
+        val saveFile = FileChooserFactory.getInstance()
+            .createSaveFileDialog(descriptor, this)
+            .save(null as VirtualFile?, exportFileName()) ?: return
+        writeTextSafely(
+            target = saveFile.virtualFile ?: return,
+            text = result.expandedText,
+            failureTitle = CangJieMacroBundle.message("macro.expansion.panel.export.dialog.title"),
+            failureMessage = "macro.expansion.panel.export.failed",
+        )
+    }
 
-        return JPanel().apply {
-            layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
-            if (items.isNotEmpty()) {
-                add(JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
-                    items.forEach { contribution ->
-                        add(JBLabel(
-                            CangJieMacroBundle.message(
-                                "macro.expansion.panel.contribution",
-                                contribution.macroName,
-                                contribution.expansionDepth + 1,
-                            )
-                        ).apply {
-                            isOpaque = true
-                            background = contributionColor(contribution.expansionDepth)
-                            border = BorderFactory.createCompoundBorder(
-                                BorderFactory.createLineBorder(JBColor.GRAY),
-                                BorderFactory.createEmptyBorder(1, 4, 1, 4),
-                            )
-                        })
-                    }
-                })
-            }
-            if (nestedContributions.isNotEmpty()) {
-                add(JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
-                    add(JBLabel(CangJieMacroBundle.message("macro.expansion.panel.contribution.drilldown.label")))
-                    nestedContributions.forEachIndexed { index, contribution ->
-                        add(JButton(
-                            CangJieMacroBundle.message(
-                                "macro.expansion.panel.contribution.drilldown.item",
-                                contribution.macroName,
-                                index + 1,
-                            )
-                        ).apply {
-                            toolTipText = CangJieMacroBundle.message(
-                                "macro.expansion.panel.contribution.drilldown.tooltip",
-                                contribution.macroName,
-                            )
-                            addActionListener { enterNestedContribution(contribution) }
-                        })
-                    }
-                })
-            }
+    private fun writeTextSafely(target: VirtualFile, text: String, failureTitle: String, failureMessage: String) {
+        try {
+            VfsUtil.saveText(target, text)
+        } catch (e: IOException) {
+            Messages.showErrorDialog(
+                project,
+                CangJieMacroBundle.message(failureMessage, e.message ?: ""),
+                failureTitle,
+            )
         }
     }
 
-    private fun sourceContributions(): List<MacroExpansionContribution> = currentContributionView.contributions
+    // ------------------------------------------------------------------ 下钻
 
-    /** 将预览切到指定嵌套片段，并继续使用该片段自己的层级与源锚点。 */
+    /** 切到指定嵌套片段，并继续使用该片段自己的层级与源锚点。 */
     private fun enterNestedContribution(contribution: MacroExpansionContribution) {
-        contributionPath += currentContributionView.enter(contribution)
-        renderCurrentContributionView()
+        contributionPath += currentView.enter(contribution)
+        renderCurrentView()
     }
 
     /** 返回面包屑中选择的层级。 */
@@ -306,208 +686,93 @@ class MacroExpansionPanel(
         while (contributionPath.lastIndex > index) {
             contributionPath.removeAt(contributionPath.lastIndex)
         }
-        renderCurrentContributionView()
+        renderCurrentView()
     }
 
-    /** 刷新文本、来源着色、锚点和面包屑。 */
-    private fun renderCurrentContributionView() {
-        ApplicationManager.getApplication().runWriteAction {
-            editor.document.setText(currentContributionView.text)
-        }
-        editor.markupModel.removeAllHighlighters()
-        highlightMacroContributions()
-        highlightExpansionLinesFromCallSite()
-        if (contributionPath.size == 1) {
-            focusExpansionLocation(diagnosticOffset, diagnosticLength)
-        }
-        refreshHeader()
-    }
+    // ------------------------------------------------------------------ 通用弹层
 
-    /** 显示当前宏来源链；点击任一上游宏名可回到该层展开文本。 */
-    private fun createContributionBreadcrumbs(): JPanel? {
-        if (contributionPath.size <= 1) return null
-        return JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
-            contributionPath.forEachIndexed { index, view ->
-                if (index > 0) add(JBLabel("›"))
-                val label = view.macroName
-                    ?: CangJieMacroBundle.message("macro.expansion.panel.contribution.root")
-                add(JButton(label).apply {
-                    isEnabled = index != contributionPath.lastIndex
-                    addActionListener { showContributionPath(index) }
-                })
+    private data class PopupEntry(
+        val text: String,
+        val icon: Icon?,
+        val perform: (() -> Unit)? = null,
+    )
+
+    /** 用平台列表弹窗展示被折叠的图例 / 下钻项。 */
+    private fun showEntriesPopup(anchor: JComponent, title: String, entries: List<PopupEntry>) {
+        if (entries.isEmpty()) return
+        val step: ListPopupStep<PopupEntry> = object : BaseListPopupStep<PopupEntry>(title, entries) {
+            override fun getTextFor(value: PopupEntry): String = value.text
+
+            override fun getIconFor(value: PopupEntry): Icon? = value.icon
+
+            override fun onChosen(selectedValue: PopupEntry, finalChoice: Boolean): PopupStep<*>? {
+                selectedValue.perform?.invoke()
+                return null
             }
         }
+        JBPopupFactory.getInstance().createListPopup(step).showUnderneathOf(anchor)
     }
 
-    /** 同步元信息、贡献图例与当前逐层下钻路径。 */
-    private fun refreshHeader() {
-        headerPanel.removeAll()
-        val content = JPanel(BorderLayout())
-        val infoPanel = createInfoPanel()
-        createContributionLegend()?.let { infoPanel.add(it, BorderLayout.SOUTH) }
-        content.add(infoPanel, BorderLayout.NORTH)
-        createContributionBreadcrumbs()?.let { content.add(it, BorderLayout.SOUTH) }
-        headerPanel.add(content, BorderLayout.CENTER)
-        headerPanel.revalidate()
-        headerPanel.repaint()
-    }
-
-    private fun contributionColor(depth: Int): Color = when (depth % 5) {
-        0 -> JBColor(Color(232, 242, 255), Color(48, 66, 86))
-        1 -> JBColor(Color(255, 239, 217), Color(88, 66, 42))
-        2 -> JBColor(Color(231, 247, 234), Color(45, 77, 54))
-        3 -> JBColor(Color(245, 235, 255), Color(72, 54, 91))
-        else -> JBColor(Color(255, 234, 239), Color(86, 51, 62))
-    }
-
-    /** 从调用点诊断动作打开时，直接定位并标亮展开文本中的生成代码错误。 */
-    private fun focusExpansionLocation(offset: Int?, length: Int?) {
-        val start = offset?.takeIf { it in 0 until editor.document.textLength } ?: return
-        val end = (start + (length ?: 1).coerceAtLeast(1)).coerceAtMost(editor.document.textLength)
-        if (start < end) {
-            editor.markupModel.addRangeHighlighter(
-                start,
-                end,
-                HighlighterLayer.SELECTION,
-                editor.colorsScheme.getAttributes(EditorColors.SEARCH_RESULT_ATTRIBUTES),
-                HighlighterTargetArea.EXACT_RANGE,
-            )
-        }
-        editor.caretModel.moveToOffset(start)
-        editor.scrollingModel.scrollToCaret(ScrollType.CENTER)
-    }
+    // ------------------------------------------------------------------ 代码区交互
 
     /**
      * 安装「Ctrl/Cmd + 单击 → 源位置」的锚点跳转。
      *
-     * 只在有无障碍修饰键时接管点击：普通点击保持编辑器的既有选择行为，
-     * 不加修饰键的跳转会让只读面板「点哪儿都跳走」，反而不好用。
+     * 只在按下修饰键时接管点击：普通点击保持编辑器既有的选择行为，
+     * 无修饰键跳转会让只读面板「点哪儿都跳走」，反而不好用。
      */
-    private fun installAnchorNavigation(editor: EditorEx) {
+    private fun installAnchorNavigation() {
         val navigator = sourceNavigator ?: return
-        if (currentContributionView.lineAnchors.isEmpty()) return
 
-        editor.addEditorMouseListener(object : EditorMouseListener {
+        codeView.editor.addEditorMouseListener(object : EditorMouseListener {
             override fun mouseClicked(event: EditorMouseEvent) {
                 val awtEvent = event.mouseEvent
                 if (awtEvent.isConsumed) return
                 if (!awtEvent.isControlDown && !awtEvent.isMetaDown) return
                 if (staleIndicator.isStale) return
 
-                val anchor = currentContributionView.lineAnchors.getOrNull(event.logicalPosition.line) ?: return
+                val anchor = currentView.lineAnchors.getOrNull(event.logicalPosition.line) ?: return
                 awtEvent.consume()
                 navigator.navigateTo(anchor.sourceLine, anchor.sourceColumn)
             }
         })
     }
 
-    /**
-     * 创建信息面板
-     *
-     * 元信息按「用户排查问题时真正会看的顺序」排列：来源（引擎/缓存）→ 宏名 →
-     * 调用点 → 耗时 → 诊断数。缓存命中时耗时显示为「—」：缓存回放没有展开耗时可言，
-     * 报 0ms 会被误读成「展开飞快」。
-     */
-    private fun createInfoPanel(): JPanel {
-        val panel = JPanel().apply {
-            layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
-            alignmentX = LEFT_ALIGNMENT
-        }
-        panel.border = BorderFactory.createEmptyBorder(0, 0, 5, 0)
+    // ------------------------------------------------------------------ 元数据
 
-        val sourceLabel = JBLabel(
-            CangJieMacroBundle.message(
-                "macro.expansion.panel.source.label",
-                getSourceDisplayName(result.source)
-            )
-        )
-        sourceLabel.border = JBUI.Borders.emptyRight(8)
-
-        val macroName = currentContributionView.macroName
-        val locationLabel = if (macroName != null) {
-            JBLabel(CangJieMacroBundle.message("macro.expansion.panel.macro.label", macroName))
-        } else {
-            JBLabel(
-                CangJieMacroBundle.message(
-                    "macro.expansion.panel.location.label",
-                    result.startOffset,
-                    result.endOffset
-                )
-            )
-        }
-        locationLabel.border = JBUI.Borders.emptyRight(8)
-
-        val callSiteLabel = sourceNavigator?.let { navigator ->
-            JBLabel(
-                CangJieMacroBundle.message(
-                    "macro.expansion.panel.callsite.label",
-                    navigator.displayName,
-                    navigator.lineOf(result.startOffset),
-                    navigator.columnOf(result.startOffset)
-                )
-            )
-        } ?: JBLabel(
-            CangJieMacroBundle.message("macro.expansion.panel.callsite.unknown")
-        )
-
-        panel.add(createInfoRow(sourceLabel, locationLabel, staleIndicator.label))
-        panel.add(createInfoRow(callSiteLabel))
-
-        val executionDetails = mutableListOf<JComponent>()
-        executionDetails += JBLabel(
-            CangJieMacroBundle.message(
-                "macro.expansion.panel.elapsed.label",
-                elapsedDisplay(result)
-            )
-        )
-        if (result.diagnostics.isNotEmpty()) {
-            executionDetails += JBLabel(
-                CangJieMacroBundle.message(
-                    "macro.expansion.panel.diagnostics.warning",
-                    result.diagnostics.size
-                )
-            )
-        }
-        if (!result.compilerStdout.isNullOrBlank()) {
-            executionDetails += createMacroExecutionLogButton()
-        }
-        panel.add(createInfoRow(*executionDetails.toTypedArray()))
-        panel.add(createInfoRow(createOpenEditorButton(), createDiffButton(), createSnapshotButton()))
-        panel.add(createInfoRow(createSnapshotCompareButton(), createCopyButton(), createExportButton()))
-
-        return panel
-    }
-
-    /** 元信息和操作分行排列，避免窄弹窗中左右两组控件互相挤压或裁切。 */
-    private fun createInfoRow(vararg components: JComponent): JPanel =
-        JPanel(FlowLayout(FlowLayout.LEFT, 6, 1)).apply {
-            alignmentX = LEFT_ALIGNMENT
-            components.forEach(::add)
-            maximumSize = Dimension(Int.MAX_VALUE, preferredSize.height)
-        }
-
-    /** 宏实现经 `println` 等写入 stdout 的编译期执行日志。 */
-    private fun createMacroExecutionLogButton(): JButton = JButton(
-        CangJieMacroBundle.message("macro.expansion.panel.execution.log")
-    ).apply {
-        toolTipText = CangJieMacroBundle.message("macro.expansion.panel.execution.log.tooltip")
-        addActionListener {
-            MacroExecutionLogDialog(project, result.compilerStdout.orEmpty()).show()
-        }
-    }
-
-    /** 耗时显示：缓存命中不报数字。 */
-    private fun elapsedDisplay(result: MacroExpansionResult): String = when {
+    /** 耗时显示：缓存命中不报数字（缓存回放没有展开耗时可言，报 0ms 会被误读）。 */
+    private fun elapsedDisplay(): String = when {
         result.source is MacroExpansionSource.Cache -> CangJieMacroBundle.message("macro.expansion.panel.elapsed.cache")
         result.elapsedMs > 0 -> "${result.elapsedMs} ms"
         else -> CangJieMacroBundle.message("macro.expansion.panel.elapsed.unknown")
     }
 
-    private fun createCopyButton(): JButton = JButton(CangJieMacroBundle.message("macro.expansion.panel.copy")).apply {
-        toolTipText = CangJieMacroBundle.message("macro.expansion.panel.copy.tooltip")
-        addActionListener {
-            CopyPasteManager.getInstance().setContents(StringSelection(result.expandedText))
+    private fun sourceDisplayName(): String = when (val source = result.source) {
+        is MacroExpansionSource.Engine ->
+            CangJieMacroBundle.message("macro.expansion.panel.source.compiler", source.engine.displayName)
+
+        is MacroExpansionSource.Cache -> {
+            val engineName = source.originalEngine?.displayName
+            if (engineName.isNullOrBlank()) {
+                CangJieMacroBundle.message("macro.expansion.panel.source.cache")
+            } else {
+                CangJieMacroBundle.message("macro.expansion.panel.source.cache.engine", engineName)
+            }
         }
+    }
+
+    /** 导出文件名：`<宏名>.expanded.cj`，无宏名时退回源文件名。 */
+    private fun exportFileName(): String {
+        val base = result.macroName
+            ?: result.filePath.substringAfterLast('/').substringAfterLast('\\').removeSuffix(".cj")
+        return "$base.expanded.cj"
+    }
+
+    /** 快照名携带源文件、宏名与调用偏移，便于在版本库中追踪对应调用。 */
+    private fun snapshotFileName(): String {
+        val sourceName = result.filePath.substringAfterLast('/').substringAfterLast('\\').removeSuffix(".cj")
+        val macroName = result.macroName?.replace(Regex("[^A-Za-z0-9_.-]"), "_") ?: "macro"
+        return "$sourceName.$macroName.${result.startOffset}.snapshot.cj"
     }
 
     /** 创建带源宏调用语义上下文的只读 PSI 文件，供编辑器执行真实的仓颉符号解析。 */
@@ -533,486 +798,105 @@ class MacroExpansionPanel(
             virtualFile.apply { isWritable = false }
         }
 
-    /** 在只读轻量虚拟文件中打开展开结果，复用宿主编辑器的搜索、折叠和语法高亮。 */
-    private fun createOpenEditorButton(): JButton =
-        JButton(CangJieMacroBundle.message("macro.expansion.panel.open.editor")).apply {
-            toolTipText = CangJieMacroBundle.message("macro.expansion.panel.open.editor.tooltip")
-            addActionListener {
-                FileEditorManager.getInstance(project).openFile(expansionVirtualFile, true)
-            }
-        }
+    /** 首选可聚焦组件。 */
+    fun getPreferredFocusableComponent(): JComponent = codeView.editor.contentComponent
 
-    /** 对比完整宏调用与生成文本；没有与本次编译输入一致的源码快照时禁用 diff。 */
-    private fun createDiffButton(): JButton = JButton(CangJieMacroBundle.message("macro.expansion.panel.diff")).apply {
-        toolTipText = CangJieMacroBundle.message("macro.expansion.panel.diff.tooltip")
-        isEnabled = result.sourceText != null
-        addActionListener {
-            val sourceText = result.sourceText ?: return@addActionListener
-            val factory = DiffContentFactory.getInstance()
-            val request = SimpleDiffRequest(
-                CangJieMacroBundle.message("macro.expansion.panel.diff.title", result.macroName ?: ""),
-                factory.create(project, sourceText),
-                factory.create(project, result.expandedText),
-                CangJieMacroBundle.message("macro.expansion.panel.diff.before"),
-                CangJieMacroBundle.message("macro.expansion.panel.diff.after"),
-            )
-            DiffManager.getInstance().showDiff(project, request)
-        }
-    }
-
-    /** 保存当前展开文本作为宏调用的 golden 基线，供修改宏实现后的回归比较。 */
-    private fun createSnapshotButton(): JButton = JButton(
-        CangJieMacroBundle.message("macro.expansion.panel.snapshot.save")
-    ).apply {
-        toolTipText = CangJieMacroBundle.message("macro.expansion.panel.snapshot.save.tooltip")
-        addActionListener {
-            val descriptor = FileSaverDescriptor(
-                CangJieMacroBundle.message("macro.expansion.panel.snapshot.save.title"),
-                CangJieMacroBundle.message("macro.expansion.panel.snapshot.save.description"),
-                "cj",
-            )
-            val saveFile = FileChooserFactory.getInstance()
-                .createSaveFileDialog(descriptor, this@MacroExpansionPanel)
-                .save(null as VirtualFile?, snapshotFileName()) ?: return@addActionListener
-            val target = saveFile.virtualFile ?: return@addActionListener
-
-            try {
-                VfsUtil.saveText(target, result.expandedText)
-            } catch (e: IOException) {
-                Messages.showErrorDialog(
-                    project,
-                    CangJieMacroBundle.message("macro.expansion.panel.snapshot.operation.failed", e.message ?: ""),
-                    CangJieMacroBundle.message("macro.expansion.panel.snapshot.save.title"),
-                )
-            }
-        }
-    }
-
-    /** 选择先前保存的展开快照，与当前结果做 diff。 */
-    private fun createSnapshotCompareButton(): JButton = JButton(
-        CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare")
-    ).apply {
-        toolTipText = CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.tooltip")
-        addActionListener {
-            val descriptor = FileChooserDescriptor(true, false, false, false, false, false)
-                .withTitle(CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.title"))
-                .withDescription(CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.description"))
-                .withFileFilter { it.extension.equals("cj", ignoreCase = true) }
-            FileChooser.chooseFile(descriptor, project, this@MacroExpansionPanel, null) { snapshot ->
-                if (snapshot == null) return@chooseFile
-                try {
-                    val request = SimpleDiffRequest(
-                        CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.title"),
-                        DiffContentFactory.getInstance().create(project, VfsUtil.loadText(snapshot)),
-                        DiffContentFactory.getInstance().create(project, result.expandedText),
-                        CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.before"),
-                        CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.after"),
-                    )
-                    DiffManager.getInstance().showDiff(project, request)
-                } catch (e: IOException) {
-                    Messages.showErrorDialog(
-                        project,
-                        CangJieMacroBundle.message("macro.expansion.panel.snapshot.operation.failed", e.message ?: ""),
-                        CangJieMacroBundle.message("macro.expansion.panel.snapshot.compare.title"),
-                    )
-                }
-            }
-        }
-    }
-
-    /** 快照名携带源文件、宏名和调用偏移，便于在版本库中追踪对应调用。 */
-    private fun snapshotFileName(): String {
-        val sourceName = result.filePath.substringAfterLast('/').substringAfterLast('\\').removeSuffix(".cj")
-        val macroName = result.macroName?.replace(Regex("[^A-Za-z0-9_.-]"), "_") ?: "macro"
-        return "$sourceName.$macroName.${result.startOffset}.snapshot.cj"
-    }
-
-    private fun createExportButton(): JButton = JButton(CangJieMacroBundle.message("macro.expansion.panel.export")).apply {
-        toolTipText = CangJieMacroBundle.message("macro.expansion.panel.export.tooltip")
-        addActionListener {
-            val descriptor = FileSaverDescriptor(
-                CangJieMacroBundle.message("macro.expansion.panel.export.dialog.title"),
-                CangJieMacroBundle.message("macro.expansion.panel.export.dialog.description"),
-                "cj"
-            )
-            val saveFile = FileChooserFactory.getInstance()
-                .createSaveFileDialog(descriptor, this@MacroExpansionPanel)
-                .save(null as VirtualFile?, exportFileName()) ?: return@addActionListener
-            val target = saveFile.virtualFile ?: return@addActionListener
-
-            try {
-                VfsUtil.saveText(target, result.expandedText)
-            } catch (e: IOException) {
-                Messages.showErrorDialog(
-                    project,
-                    CangJieMacroBundle.message("macro.expansion.panel.export.failed", e.message ?: ""),
-                    CangJieMacroBundle.message("macro.expansion.panel.export.dialog.title")
-                )
-            }
-        }
-    }
-
-    /** 导出文件名：`<宏名>.expanded.cj`，无宏名时退回源文件名。 */
-    private fun exportFileName(): String {
-        val base = result.macroName
-            ?: result.filePath.substringAfterLast('/').substringAfterLast('\\').removeSuffix(".cj")
-        return "$base.expanded.cj"
-    }
-
-    /**
-     * 获取来源的显示名称
-     */
-    private fun getSourceDisplayName(source: MacroExpansionSource): String {
-        return when (source) {
-            is MacroExpansionSource.Engine ->
-                CangJieMacroBundle.message("macro.expansion.panel.source.compiler", source.engine.displayName)
-
-            is MacroExpansionSource.Cache -> {
-                val engineHint = source.originalEngine?.displayName?.let { " ($it)" } ?: ""
-                CangJieMacroBundle.message("macro.expansion.panel.source.cache") + engineHint
-            }
-        }
-    }
-
-    /**
-     * 获取首选的可聚焦组件
-     */
-    fun getPreferredFocusableComponent(): JComponent {
-        return editor.contentComponent
-    }
-
-    /**
-     * 释放资源
-     */
-    fun dispose() {
-        staleIndicator.dispose()
-        EditorFactory.getInstance().releaseEditor(editor)
-    }
-}
-
-/** 以可选择、只读文本显示宏函数在编译期写入 stdout 的内容。 */
-internal class MacroExecutionLogDialog(
-    project: Project,
-    private val output: String,
-) : DialogWrapper(project, true) {
-    init {
-        title = CangJieMacroBundle.message("macro.expansion.panel.execution.log.title")
-        init()
-    }
-
-    override fun createCenterPanel(): JComponent = JBScrollPane(
-        JTextArea(output).apply {
-            isEditable = false
-            font = Font(Font.MONOSPACED, Font.PLAIN, font.size)
-            caretPosition = 0
-        }
-    ).apply {
-        preferredSize = Dimension(760, 420)
-    }
-}
-
-internal fun showMacroExecutionLog(project: Project, output: String) {
-    MacroExecutionLogDialog(project, output).show()
-}
-
-/** 展开结果对应的源文档变更后，在预览中立即标明当前内容已过期。 */
-private class MacroExpansionStaleIndicator(
-    project: Project,
-    filePath: String,
-    expectedDocumentModificationStamp: Long?,
-) {
-    val label = JBLabel(CangJieMacroBundle.message("macro.expansion.panel.stale")).apply {
-        isVisible = false
-    }
-
-    private var disposed = false
-    private val sourceFile = ReadAction.compute<com.intellij.openapi.vfs.VirtualFile?, RuntimeException> {
-        LocalFileSystem.getInstance().findFileByPath(filePath)
-    }
-    private val document: Document? = ReadAction.compute<Document?, RuntimeException> {
-        sourceFile?.let(FileDocumentManager.getInstance()::getDocument)
-    }
-    private val validity = MacroSourceSnapshotValidity(
-        expectedDocumentModificationStamp ?: currentDocumentModificationStamp(),
-    )
-
-    val isStale: Boolean
-        get() = validity.isStale
-
-    private fun currentDocumentModificationStamp(): Long? =
-        document?.modificationStamp ?: sourceFile?.modificationStamp
-
-    private val listener = object : DocumentListener {
-        override fun beforeDocumentChange(event: DocumentEvent) = Unit
-
-        override fun documentChanged(event: DocumentEvent) {
-            validity.markStale()
-            ApplicationManager.getApplication().invokeLater({
-                if (!disposed) {
-                    label.isVisible = true
-                    label.parent?.revalidate()
-                    label.parent?.repaint()
-                }
-            }, ModalityState.any())
-        }
-    }
-
-    init {
-        document?.addDocumentListener(listener)
-        validity.observe(currentDocumentModificationStamp())
-        label.isVisible = validity.isStale
-    }
-
+    /** 释放资源。 */
     fun dispose() {
         disposed = true
-        document?.removeDocumentListener(listener)
-    }
-}
-
-/**
- * 展开结果 → 源文件的定位器
- *
- * 只做两件事：把展开结果对回源文件，并把「源文件行列号 / 偏移量」互相换算。
- * 位置换算统一走 [FileDocumentManager] 的文档（与编辑器同一份文本），
- * 不自行读盘——否则未保存的改动会让跳转落到错误位置。
- */
-internal class MacroSourceNavigator private constructor(
-    private val project: Project,
-    private val file: VirtualFile,
-    val displayName: String,
-    private val sourceContext: PsiElement?,
-    private val sourceDocumentModificationStamp: Long,
-) {
-
-    private fun document(): Document? = ReadAction.compute<Document?, RuntimeException> {
-        FileDocumentManager.getInstance().getDocument(file)
+        staleIndicator.dispose()
+        codeView.dispose()
     }
 
-    /** 展开结果必须仍对应当前源文档版本，旧 source anchor 不能映到已编辑文本。 */
-    private fun isSourceSnapshotCurrent(): Boolean =
-        (document()?.modificationStamp ?: file.modificationStamp) == sourceDocumentModificationStamp
-
-    /** 选择本次展开的宏调用 PSI；编辑结果过期时仍保留源文件上下文，保证模块/包作用域可用。 */
-    fun expansionContext(result: MacroExpansionResult): PsiElement? =
-        ReadAction.compute<PsiElement?, RuntimeException> {
-            val sourceFile = PsiManager.getInstance(project).findFile(file) as? CjFile ?: return@compute null
-            val exactCall = PsiTreeUtil.findChildrenOfType(sourceFile, CjMacroExpression::class.java)
-                .singleOrNull { expression ->
-                    expression.textRange.startOffset == result.startOffset &&
-                        expression.textRange.endOffset == result.endOffset
-                }
-            if (exactCall != null) return@compute exactCall
-
-            val suppliedContext = sourceContext?.takeIf(PsiElement::isValid)
-            if (suppliedContext is CjMacroExpression &&
-                suppliedContext.textRange.startOffset == result.startOffset &&
-                suppliedContext.textRange.endOffset == result.endOffset
-            ) {
-                return@compute suppliedContext
-            }
-            suppliedContext?.containingFile ?: sourceFile
-        }
-
-    /** 返回 source anchor 落入当前宏调用范围的展开文本行。 */
-    fun expandedLinesMappedToCallSite(
-        result: MacroExpansionResult,
-        lineAnchors: List<MacroLineAnchor> = result.lineAnchors,
-    ): List<Int> {
-        if (!isSourceSnapshotCurrent()) return emptyList()
-        val sourceDocument = document() ?: return emptyList()
-        return lineAnchors.mapIndexedNotNull { expandedLine, anchor ->
-            if (anchor.sourceLine !in 1..sourceDocument.lineCount || anchor.sourceColumn < 1) {
-                return@mapIndexedNotNull null
-            }
-            val sourceLine = anchor.sourceLine - 1
-            val lineStart = sourceDocument.getLineStartOffset(sourceLine)
-            val lineEnd = sourceDocument.getLineEndOffset(sourceLine)
-            val lineText = sourceDocument.getText(TextRange(lineStart, lineEnd))
-            val utf16Column = MacroSourcePosition.utf16ColumnFromUtf8ByteColumn(lineText, anchor.sourceColumn)
-            val sourceOffset = lineStart + utf16Column - 1
-            if (sourceOffset !in lineStart..lineEnd) return@mapIndexedNotNull null
-            expandedLine.takeIf { sourceOffset in result.startOffset..result.endOffset }
-        }
-    }
-
-    /** 偏移量 → 行号（1-based）；文档不可得时回落到 0。 */
-    fun lineOf(offset: Int): Int {
-        val document = document() ?: return 0
-        return document.getLineNumber(offset.coerceIn(0, document.textLength)) + 1
-    }
-
-    /** UTF-16 文档偏移 → UTF-8 字节列（1-based）；文档不可得时回落到 0。 */
-    fun columnOf(offset: Int): Int {
-        val document = document() ?: return 0
-        val safeOffset = offset.coerceIn(0, document.textLength)
-        val lineStart = document.getLineStartOffset(document.getLineNumber(safeOffset))
-        val lineText = document.getText(TextRange(lineStart, safeOffset))
-        return MacroSourcePosition.utf8ByteColumnFromUtf16Column(lineText, lineText.length + 1)
-    }
+    // ------------------------------------------------------------------ 内部类型
 
     /**
-     * 跳到源文件的指定行列（1-based）。
+     * 操作栏容器：按父容器宽度测量换行后的真实高度。
      *
-     * 越界列夹到行尾；文档版本与展开输入不符时拒绝使用旧锚点。
+     * 不能只依赖行自身的 `preferredSize`——窗口缩放后行宽还是上一轮的，
+     * 父容器布局会拿到过期高度。这里显式用目标宽度测量。
      */
-    fun navigateTo(line: Int, column: Int) {
-        if (!isSourceSnapshotCurrent()) return
-        val document = document() ?: return
-        if (document.lineCount == 0) return
-        val targetLine = (line - 1).coerceIn(0, document.lineCount - 1)
-        val lineStart = document.getLineStartOffset(targetLine)
-        val lineEnd = document.getLineEndOffset(targetLine)
-        val lineText = document.getText(TextRange(lineStart, lineEnd))
-        val utf16Column = MacroSourcePosition.utf16ColumnFromUtf8ByteColumn(lineText, column.coerceAtLeast(1))
-        val offset = (lineStart + utf16Column - 1).coerceAtMost(lineEnd)
-        OpenFileDescriptor(project, file, offset).navigate(true)
+    private class ToolbarRowHost(private val row: JPanel) : JPanel(BorderLayout()) {
+        init {
+            isOpaque = false
+            border = JBUI.Borders.compound(
+                JBUI.Borders.empty(MacroExpansionStyle.HEADER_TOOLBAR_GAP, 0, 6, 0),
+                JBUI.Borders.customLineBottom(MacroExpansionStyle.separator),
+            )
+            add(row, BorderLayout.CENTER)
+        }
+
+        fun preferredHeightForWidth(width: Int): Int {
+            val rowWidth = (width - insets.left - insets.right).coerceAtLeast(1)
+            val rowHeight = (row.layout as MacroExpansionWrapLayout).sizeForWidth(row, rowWidth).height
+            return rowHeight + insets.top + insets.bottom
+        }
+
+        override fun getPreferredSize(): Dimension {
+            val available = availableContentWidth()
+            return Dimension(available, preferredHeightForWidth(available))
+        }
     }
 
-    companion object {
-        fun forResult(
-            project: Project,
-            result: MacroExpansionResult,
-            sourceContext: PsiElement? = null,
-        ): MacroSourceNavigator? {
-            return ReadAction.compute<MacroSourceNavigator?, RuntimeException> {
-                val context = sourceContext?.takeIf(PsiElement::isValid)
-                val file = context?.containingFile?.virtualFile
-                    ?: LocalFileSystem.getInstance().findFileByPath(result.filePath)
-                    ?: return@compute null
-                val sourceDocumentModificationStamp = result.sourceDocumentModificationStamp
-                    ?: FileDocumentManager.getInstance().getDocument(file)?.modificationStamp
-                    ?: file.modificationStamp
-                MacroSourceNavigator(project, file, file.name, context, sourceDocumentModificationStamp)
+    /** 信息区 + 操作栏的北侧容器：高度完全由目标宽度决定。 */
+    private class PreviewHeaderHost(
+        private val header: MacroExpansionPreviewHeader,
+        private val toolbar: ToolbarRowHost,
+    ) : JPanel(BorderLayout(0, 0)) {
+        init {
+            isOpaque = false
+            add(header, BorderLayout.CENTER)
+            add(toolbar, BorderLayout.SOUTH)
+        }
+
+        fun preferredHeightForWidth(width: Int): Int =
+            header.preferredHeightForWidth(width) + toolbar.preferredHeightForWidth(width)
+
+        override fun getPreferredSize(): Dimension {
+            val available = availableContentWidth()
+            return Dimension(available, preferredHeightForWidth(available) + insets.top + insets.bottom)
+        }
+    }
+
+    private enum class ResponsiveMode {
+        WIDE,
+        TABLET,
+        COMPACT;
+
+        companion object {
+            fun forWidth(width: Int): ResponsiveMode = when {
+                width >= JBUI.scale(MacroExpansionStyle.TABLET_WIDTH) -> WIDE
+                width >= JBUI.scale(MacroExpansionStyle.COMPACT_WIDTH) -> TABLET
+                else -> COMPACT
             }
         }
     }
+
+    private data class ToolbarItem(
+        val text: String,
+        val icon: Icon,
+        val tooltip: String,
+        val enabled: Boolean = true,
+        val perform: () -> Unit,
+    )
+}
+
+/** 换行行容器的局部 DSL：`row += control` 等价于 `row.add(control)`。 */
+private operator fun JPanel.plusAssign(component: Component) {
+    add(component)
 }
 
 /**
- * 宏展开结果列表面板
+ * 父容器实际能分配的内容宽度：父宽减去父容器左右内边距。
  *
- * 显示文件中所有宏的展开结果。
+ * 若直接用 `parent.width`，弹窗的左右留白会被算进内容宽度，换行数偏少、
+ * 首选高度偏小，内容随后被滚动视口裁切。
  */
-class MacroExpansionListPanel(
-    private val project: Project,
-    private val results: List<MacroExpansionResult>
-) : JPanel(BorderLayout()) {
-
-    private val editors = mutableListOf<EditorEx>()
-    private val staleIndicators = mutableListOf<MacroExpansionStaleIndicator>()
-
-    init {
-        // 创建主面板
-        val contentPanel = JPanel()
-        contentPanel.layout = javax.swing.BoxLayout(contentPanel, javax.swing.BoxLayout.Y_AXIS)
-
-        // 为每个结果创建一个展开面板
-        for ((index, result) in results.withIndex()) {
-            val itemPanel = createItemPanel(index, result)
-            contentPanel.add(itemPanel)
-            contentPanel.add(javax.swing.Box.createVerticalStrut(10))
-        }
-
-        // 添加滚动支持
-        val scrollPane = JBScrollPane(contentPanel)
-        scrollPane.border = BorderFactory.createEmptyBorder()
-
-        add(scrollPane, BorderLayout.CENTER)
-
-        // 设置首选大小
-        preferredSize = Dimension(700, 500)
-        border = JBUI.Borders.empty(5)
+private fun Component.availableContentWidth(): Int {
+    val parentComponent = parent
+    if (parentComponent != null && parentComponent.width > 0) {
+        val horizontalInsets = (parentComponent as? Container)?.insets?.let { it.left + it.right } ?: 0
+        return (parentComponent.width - horizontalInsets).coerceAtLeast(1)
     }
-
-    /**
-     * 为单个结果创建面板
-     */
-    private fun createItemPanel(index: Int, result: MacroExpansionResult): JPanel {
-        val panel = JPanel(BorderLayout())
-        val title = if (result.macroName != null) {
-            "@${result.macroName}"
-        } else {
-            CangJieMacroBundle.message(
-                "macro.expansion.list.item.title",
-                index + 1,
-                result.startOffset,
-                result.endOffset
-            )
-        }
-        panel.border = BorderFactory.createTitledBorder(title)
-        val staleIndicator = MacroExpansionStaleIndicator(
-            project,
-            result.filePath,
-            result.sourceDocumentModificationStamp,
-        )
-        staleIndicators += staleIndicator
-        panel.add(staleIndicator.label, BorderLayout.NORTH)
-
-        // 创建编辑器
-        val document = EditorFactory.getInstance().createDocument(result.expandedText)
-        val editor = EditorFactory.getInstance().createEditor(document, project) as EditorEx
-        editors.add(editor)
-
-        // 配置编辑器
-        configureEditor(editor)
-        setupHighlighting(editor)
-
-        // 限制高度
-        editor.component.preferredSize = Dimension(650, minOf(200, result.expandedText.lines().size * 20 + 40))
-
-        panel.add(editor.component, BorderLayout.CENTER)
-
-        return panel
-    }
-
-    /**
-     * 配置编辑器
-     */
-    private fun configureEditor(editor: EditorEx) {
-        val settings = editor.settings
-        settings.isLineNumbersShown = true
-        settings.isWhitespacesShown = false
-        settings.isLineMarkerAreaShown = false
-        settings.isIndentGuidesShown = true
-        settings.isFoldingOutlineShown = false
-        settings.additionalColumnsCount = 1
-        settings.additionalLinesCount = 1
-        settings.isCaretRowShown = false
-
-        editor.isViewer = true
-        editor.colorsScheme = EditorColorsManager.getInstance().globalScheme
-    }
-
-    /**
-     * 设置语法高亮
-     */
-    private fun setupHighlighting(editor: EditorEx) {
-        val fileType = FileTypeManager.getInstance().getFileTypeByExtension("cj")
-        val highlighter = EditorHighlighterFactory.getInstance().createEditorHighlighter(
-            project,
-            fileType
-        )
-        editor.highlighter = highlighter
-    }
-
-    /**
-     * 获取首选的可聚焦组件
-     */
-    fun getPreferredFocusableComponent(): JComponent {
-        return this
-    }
-
-    /**
-     * 释放资源
-     */
-    fun dispose() {
-        for (editor in editors) {
-            EditorFactory.getInstance().releaseEditor(editor)
-        }
-        editors.clear()
-        for (staleIndicator in staleIndicators) {
-            staleIndicator.dispose()
-        }
-        staleIndicators.clear()
-    }
+    return width.takeIf { it > 0 } ?: JBUI.scale(MacroExpansionStyle.PREFERRED_WIDTH)
 }

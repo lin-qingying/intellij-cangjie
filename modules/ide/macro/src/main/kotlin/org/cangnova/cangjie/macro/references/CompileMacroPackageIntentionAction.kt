@@ -61,7 +61,7 @@ internal class CompileMacroPackageIntentionAction private constructor(
         val sourceFile = declaration.containingFile.virtualFile ?: return false
         val service = MacroCompilationService.getInstance(project)
         return expression.isValid && declaration.isValid && sourceFile.isValid &&
-            expression.mainReference?.multiResolve(false).orEmpty().any { it.element == declaration } &&
+            expression.referenceExpression?.mainReference?.multiResolve(false).orEmpty().any { it.element == declaration } &&
             service.isAvailable() && service.needsRecompilation(sourceFile)
     }
 

@@ -373,7 +373,7 @@ class CompilerMacroExpansionProvider(private val project: Project) :
             }
 
             // 规范化换行符：IntelliJ DocumentImpl 不接受 \r\n
-            val expandedCode = macroCallFile.readText(Charsets.UTF_8).replace("\r\n", "\n").replace("\r", "\n")
+            val expandedCode = normalizeMacroLineSeparators(macroCallFile.readText(Charsets.UTF_8))
 
             // 解析编译器输出中的宏展开标记（兼容旧 API）
             val parsedBlocks = MacroCallFileParser.parse(expandedCode)
@@ -392,7 +392,7 @@ class CompilerMacroExpansionProvider(private val project: Project) :
                 CjResult.Ok(listOf(result))
             } else {
                 // 读取源文件内容用于计算偏移量
-                val sourceContent = normalizeLineEndings(sourceFile.readText(Charsets.UTF_8))
+                val sourceContent = normalizeMacroLineSeparators(sourceFile.readText(Charsets.UTF_8))
                 val sourceCallSites = findSourceCallSites(file, sourceContent, parsedBlocks)
 
                 // source-file 诊断按调用点行归块；.macrocall 语义诊断保留展开偏移并映回 source anchor。
@@ -472,9 +472,6 @@ class CompilerMacroExpansionProvider(private val project: Project) :
         val endOffset: Int,
         val text: String,
     )
-
-    private fun normalizeLineEndings(content: String): String =
-        content.replace("\r\n", "\n").replace("\r", "\n")
 
     /**
      * 「找不到宏包」的本地化提示；不是该错误时返回 null。

@@ -39,7 +39,7 @@ internal class CjMacroGeneratedStructureViewExtension : StructureViewExtension {
         val snapshot = macroSnapshot(file) ?: return null
         val declarations = when (parent) {
             is CjFile -> snapshot.fileForSource(file)?.declarations.orEmpty()
-            is CjClassLikeDeclaration -> snapshot.classifierForSource(parent)?.declarations.orEmpty()
+            is CjClassLikeDeclaration -> snapshot.classifiersForSource(parent).flatMap { it.declarations }
 
             else -> return null
         }

@@ -38,7 +38,7 @@ class MacroCallSignatureAnnotator : Annotator {
         val expression = element as? CjMacroExpression ?: return
         if (DumbService.isDumb(expression.project)) return
 
-        val declarations = expression.mainReference
+        val declarations = expression.referenceExpression?.mainReference
             ?.multiResolve(false)
             ?.mapNotNull { it.element as? CjMacroDeclaration }
             ?.distinct()
