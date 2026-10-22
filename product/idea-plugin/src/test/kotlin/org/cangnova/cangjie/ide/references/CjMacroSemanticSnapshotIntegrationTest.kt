@@ -27,6 +27,7 @@ package org.cangnova.cangjie.ide.references
 import com.intellij.ide.structureView.StructureViewTreeElement
 import com.intellij.ide.structureView.TreeBasedStructureViewBuilder
 import com.intellij.lang.LanguageStructureViewBuilder
+import com.intellij.lang.documentation.ide.IdeDocumentationTargetProvider
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.command.WriteCommandAction
@@ -43,6 +44,7 @@ import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.platform.backend.documentation.impl.computeDocumentationBlocking
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiManager
@@ -60,6 +62,7 @@ import org.cangnova.cangjie.analysis.api.analyze
 import org.cangnova.cangjie.analysis.api.components.CaDiagnosticCheckerFilter
 import org.cangnova.cangjie.analysis.api.diagnostics.CaDiagnosticWithPsi
 import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
+import org.cangnova.cangjie.analysis.api.resolution.CaSuccessCallInfo
 import org.cangnova.cangjie.analysis.low.level.api.cfir.api.getResolutionFacade
 import org.cangnova.cangjie.analysis.low.level.api.cfir.api.getOrBuildCfir
 import org.cangnova.cangjie.analysis.low.level.api.cfir.api.getOrBuildCfirFile
@@ -131,11 +134,13 @@ import org.cangnova.cangjie.test.projectStructureTest.AbstractCangJieAnalysisStr
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import org.cangnova.cangjie.toolchain.api.CjSdkRegistry
+import org.cangnova.cangjie.utils.runReadActionInSmartMode
 import org.cangnova.cangjie.psi.CjCallExpression
 import org.cangnova.cangjie.psi.CjClassLikeDeclaration
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjMacroExpression
 import org.cangnova.cangjie.psi.CjNamedFunction
+import org.cangnova.cangjie.psi.CjQualifiedExpression
 import org.cangnova.cangjie.psi.CjSimpleNameExpression
 import org.cangnova.cangjie.source.psiOrNull
 import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroDefinitionEntry
@@ -153,6 +158,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -278,6 +284,24 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         assertTrue(executor.calls.isNotEmpty(), "construction 必须实际调用注入的宏执行后端。")
         val marker = PsiTreeUtil.findChildrenOfType(sourceFile, CjNamedFunction::class.java)
             .single { it.name == "marker" }
+        val generatedReference = PsiTreeUtil.findChildrenOfType(sourceFile, CjSimpleNameExpression::class.java)
+            .single { it.referencedName == "generated" }
+        val generatedCall = PsiTreeUtil.findChildrenOfType(sourceFile, CjCallExpression::class.java)
+            .single { it.text == "generated()" }
+        val generatedReferenceBeforeSnapshot = analyzeOffEdt {
+            analyze(generatedReference) { generatedReference.mainReference.resolve() }
+        }
+        assertNull(
+            generatedReferenceBeforeSnapshot,
+            "Before macro snapshot publication, the generated call must resolve as absent and exercise the negative reference cache.",
+        )
+        val generatedCallBeforeSnapshot = analyzeOffEdt {
+            analyze(generatedCall) { generatedCall.resolveToCall() }
+        }
+        assertFalse(
+            generatedCallBeforeSnapshot is CaSuccessCallInfo,
+            "Before macro snapshot publication, the generated call must not resolve successfully and must exercise the negative call cache.",
+        )
         val removedCarrier = PsiTreeUtil.findChildrenOfType(sourceFile, CjNamedFunction::class.java)
             .single { it.name == "removedCarrier" }
         val declarationReplacements = success.registry.appliedDeclarationReplacements
@@ -357,10 +381,6 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             it.qualifiedName?.shortName()?.asString() == "Generated"
         }
         val macroCallNavigationElement = assertNotNull(macroSurface.sourceRange?.source?.psiOrNull)
-        val generatedReference = PsiTreeUtil.findChildrenOfType(sourceFile, CjSimpleNameExpression::class.java)
-            .single { it.referencedName == "generated" }
-        val generatedCall = PsiTreeUtil.findChildrenOfType(sourceFile, CjCallExpression::class.java)
-            .single { it.text == "generated()" }
 
         val (completionCandidates, resolvedGeneratedName, generatedCallType) = analyzeOffEdt {
             val candidates = analyze(sourceFile) {
@@ -618,11 +638,23 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                             """
                             package sample
                             import macros.Generate
+                            import macros.GenerateConflict
+                            import macros.GenerateAliasConflict
+                            import macros.GenerateAlphaConflict
 
                             public func ideTarget(): Int64 { return 42 }
                             @Generate
                             public func carrier(): Unit {}
                             public func useGenerated(): Int64 { return generated() }
+
+                            public func duplicateTarget(): Int64 { return 1 }
+                            @GenerateConflict
+                            public func duplicateCarrier(): Unit {}
+                            @GenerateAliasConflict
+                            public func aliasCarrier(): Unit {}
+                            public func alphaTarget<T>(value: T): Int64 { return 1 }
+                            @GenerateAlphaConflict
+                            public func alphaCarrier(): Unit {}
                             """.trimIndent(),
                         ),
                     )
@@ -640,6 +672,22 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
 
                     public macro Generate(input: Tokens): Tokens {
                         return quote(public func generated(): Int64 { return ideTarget() })
+                    }
+
+                    public macro GenerateConflict(input: Tokens): Tokens {
+                        return quote(public func duplicateTarget(): Int64 { return 2 })
+                    }
+
+                    public macro GenerateAliasConflict(input: Tokens): Tokens {
+                        return quote(
+                            type NumberAlias = Int64;
+                            public func aliasTarget(value: NumberAlias): Int64 { return value };
+                            public func aliasTarget(value: Int64): Int64 { return value }
+                        )
+                    }
+
+                    public macro GenerateAlphaConflict(input: Tokens): Tokens {
+                        return quote(public func alphaTarget<U>(value: U): Int64 { return 2 })
                     }
                     """.trimIndent(),
                 )
@@ -678,11 +726,66 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                 }
             }
             assertTrue(
-                ideTargetOverloadDiagnostics.isEmpty(),
+                ideTargetOverloadDiagnostics.none { "ideTarget" in it },
                 "一个 source ideTarget 被宏生成函数体引用时不能报告重载冲突；" +
                     "actual=$ideTargetOverloadDiagnostics, " +
                     "snapshotCallables=${snapshot.callableNames(FqName("sample"))}",
             )
+            val generatedDeclarationConflicts = analyzeOffEdt {
+                analyze(file) {
+                    file.collectDiagnostics(CaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
+                        .filter { it.factoryName == "CONFLICTING_OVERLOADS" }
+                        .map { diagnostic ->
+                            val diagnosticPsi = (diagnostic as? CaDiagnosticWithPsi<*>)?.psi
+                            diagnostic.defaultMessage to diagnosticPsi
+                        }
+                        .toList()
+                }
+            }
+            assertEquals(
+                3,
+                generatedDeclarationConflicts.size,
+                "真实 SDK 宏产生的 duplicateTarget 与源码声明、以及 NumberAlias/Int64 等价参数类型属于两个同签名冲突簇，" +
+                    "alpha-equivalent 泛型参数也形成第三个冲突簇；IDE 每簇应保留一个完整诊断；" +
+                    "actual=${generatedDeclarationConflicts.map { (message, psi) -> "$message at '$psi'" }}",
+            )
+            assertEquals(
+                setOf("duplicateTarget", "aliasTarget", "alphaTarget"),
+                generatedDeclarationConflicts.mapNotNull { (message, _) ->
+                    when {
+                        "duplicateTarget" in message -> "duplicateTarget"
+                        "aliasTarget" in message -> "aliasTarget"
+                        "alphaTarget" in message -> "alphaTarget"
+                        else -> null
+                    }
+                }.toSet(),
+                "真实宏重复声明诊断必须保留各自的函数名；actual=${generatedDeclarationConflicts.map { it.first }}",
+            )
+            runProjectStructureReadAction {
+                generatedDeclarationConflicts.forEach { (message, diagnosticPsi) ->
+                    val psi = assertNotNull(
+                        diagnosticPsi,
+                        "宏生成声明冲突必须映射到可导航的宿主 PSI；diagnostic=$message",
+                    )
+                    val expectedMacroCall = when {
+                        "duplicateTarget" in message -> "@GenerateConflict"
+                        "alphaTarget" in message -> "@GenerateAlphaConflict"
+                        else -> "@GenerateAliasConflict"
+                    }
+                    val expectedMacroExpression = PsiTreeUtil.findChildrenOfType(file, CjMacroExpression::class.java)
+                        .single { it.text.startsWith(expectedMacroCall) }
+                    assertSame(
+                        file,
+                        psi.containingFile,
+                        "宏生成声明诊断必须属于当前宿主源码文件；diagnostic=$message, psi='$psi'",
+                    )
+                    assertEquals(
+                        expectedMacroExpression.textRange,
+                        psi.textRange,
+                        "宏生成声明诊断必须精确映射到对应宏调用 PSI；expected=$expectedMacroCall, actual='$psi'",
+                    )
+                }
+            }
 
             val (generatedReference, generatedCall) = runProjectStructureReadAction {
                 val reference = PsiTreeUtil.findChildrenOfType(file, CjSimpleNameExpression::class.java)
@@ -1404,6 +1507,20 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             )
             assertEquals("generatedApiValue", generatedApiTargetName)
             assertEquals("Int64", generatedApiType)
+            val generatedCountReferenceTarget = analyzeOffEdt {
+                analyze(generatedCountReference) {
+                    generatedCountReference.mainReference.resolve()
+                }
+            }
+            val contextOuterMacroInvocation = runProjectStructureReadAction {
+                PsiTreeUtil.findChildrenOfType(file, CjMacroExpression::class.java)
+                    .single { it.shortName?.asString() == "ContextOuter" }
+            }
+            assertSame(
+                contextOuterMacroInvocation,
+                generatedCountReferenceTarget,
+                "The generatedCount reference must navigate to the @ContextOuter invocation that generated it.",
+            )
             assertNotNull(
                 generatedApiReferenceTarget,
                 "Go to Declaration from generatedApiValue() must produce a PSI target; symbol resolution alone is insufficient.",
@@ -1443,6 +1560,36 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                 file = file,
                 reference = generatedApiReference,
                 macroInvocation = generatedApiMacroInvocation,
+            )
+            val generatedApiDocumentation = assertNotNull(renderDocumentationAt(generatedApiCall))
+            assertTrue(
+                generatedApiDocumentation.html.contains("generatedApiValue") &&
+                    generatedApiDocumentation.html.contains("Int64"),
+                "Quick Documentation for generatedApiValue() must render its expanded CFIR signature; " +
+                    "actual=$generatedApiDocumentation",
+            )
+            assertTrue(
+                generatedApiDocumentation.hint.contains("generatedApiValue") &&
+                    generatedApiDocumentation.hint.contains("Int64"),
+                "Quick Documentation hint for generatedApiValue() must render its expanded CFIR signature; " +
+                    "actual=${generatedApiDocumentation.hint}",
+            )
+            val generatedCountDocumentation = assertNotNull(renderDocumentationAt(generatedCountCall))
+            assertTrue(
+                generatedCountDocumentation.html.contains("generatedCount") &&
+                    generatedCountDocumentation.html.contains("Int64") &&
+                    generatedCountDocumentation.html.contains("ContextMacroProbe"),
+                "Quick Documentation for value.generatedCount() must render its inferred expanded CFIR signature " +
+                    "and containing declaration; " +
+                    "actual=$generatedCountDocumentation",
+            )
+            assertTrue(
+                generatedCountDocumentation.hint.contains("generatedCount") &&
+                    generatedCountDocumentation.hint.contains("Int64") &&
+                    generatedCountDocumentation.hint.contains("ContextMacroProbe"),
+                "Quick Documentation hint for value.generatedCount() must render its inferred expanded CFIR signature " +
+                    "and containing declaration; " +
+                    "actual=${generatedCountDocumentation.hint}",
             )
             assertEquals("Int64", generatedReferenceType)
             assertEquals("generatedCount", generatedCountTargetName)
@@ -1786,6 +1933,53 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             }
             .get()
 
+    private data class RenderedQuickDocumentation(
+        val html: String,
+        val hint: String,
+    )
+
+    /** 通过真实编辑器 caret 和平台注册的 documentation providers 请求 Quick Documentation。 */
+    private fun renderDocumentationAt(call: CjCallExpression): RenderedQuickDocumentation? {
+        val editorContext = runProjectStructureReadAction {
+            val calleeReference = call.referenceExpression
+                ?: (call.calleeExpression as? CjQualifiedExpression)?.selectorExpression as? CjSimpleNameExpression
+                ?: return@runProjectStructureReadAction null
+            val file = call.containingFile
+            val document = PsiDocumentManager.getInstance(project).getDocument(file)
+                ?: return@runProjectStructureReadAction null
+            Triple(file, document, calleeReference.textRange.startOffset + calleeReference.textLength / 2)
+        } ?: return null
+        val (file, document, offset) = editorContext
+        val editor = runOnEdt {
+            EditorFactory.getInstance().createEditor(document, project).also {
+                it.caretModel.moveToOffset(offset)
+            }
+        }
+
+        return try {
+            ApplicationManager.getApplication().executeOnPooledThread<RenderedQuickDocumentation?> {
+                project.runReadActionInSmartMode {
+                    val targets = IdeDocumentationTargetProvider.getInstance(project)
+                        .documentationTargets(editor, file, offset)
+                    val target = targets.firstOrNull()
+                        ?: error("No IDE documentation target at caret offset $offset")
+                    val html = computeDocumentationBlocking(target.createPointer())?.html
+                    val hint = target.computeDocumentationHint()
+                    check(html != null && hint != null) {
+                        "IDE documentation target returned no documentation for caret offset $offset; " +
+                            "target=${target.javaClass.name}, presentation=${target.computePresentation().presentableText}, " +
+                            "hint=$hint, html=$html, candidateTargets=${targets.map { candidate ->
+                                "${candidate.javaClass.name}:${candidate.computePresentation().presentableText}"
+                            }}"
+                    }
+                    RenderedQuickDocumentation(html, hint)
+                }
+            }.get()
+        } finally {
+            runOnEdt { EditorFactory.getInstance().releaseEditor(editor) }
+        }
+    }
+
     private fun <T : Any> runOnEdt(action: () -> T): T {
         val application = ApplicationManager.getApplication()
         if (application.isDispatchThread) return action()
@@ -1884,12 +2078,19 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
     }
 
     private fun findNestedContributionButton(component: Component, macroName: String, index: Int): JButton? {
-        val expected = org.cangnova.cangjie.macro.messages.CangJieMacroBundle.message(
+        // 原型（macro expansion preview）将下钻入口显示为「→ 进入 宏名」，完整标识在 tooltip 中。
+        val expectedText = org.cangnova.cangjie.macro.messages.CangJieMacroBundle.message(
+            "macro.expansion.panel.contribution.drilldown.enter",
+            macroName,
+        )
+        val expectedTooltip = org.cangnova.cangjie.macro.messages.CangJieMacroBundle.message(
             "macro.expansion.panel.contribution.drilldown.item",
             macroName,
             index,
         )
-        if (component is JButton && component.text == expected) return component
+        if (component is JButton && (component.text == expectedText || component.toolTipText == expectedTooltip)) {
+            return component
+        }
         if (component !is Container) return null
         return component.components.firstNotNullOfOrNull { child ->
             findNestedContributionButton(child, macroName, index)

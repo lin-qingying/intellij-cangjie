@@ -1,3 +1,8 @@
+@file:OptIn(
+    org.cangnova.cangjie.analysis.api.CaImplementationDetail::class,
+    org.cangnova.cangjie.analysis.low.level.api.cfir.LLCfirInternals::class,
+)
+
 /*
  * Copyright 2026 LinQingYing. and contributors.
  *
@@ -17,7 +22,14 @@
 package org.cangnova.cangjie.ide.references
 
 import com.intellij.lang.annotation.HighlightSeverity
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.testFramework.PlatformTestUtil
+import org.cangnova.cangjie.analysis.api.projectStructure.CaModuleProvider
+import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
+import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirResolvableModuleSession
+import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionCache
+import org.cangnova.cangjie.macro.analysis.MacroSemanticHighlightingRefreshService
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -31,6 +43,9 @@ import org.cangnova.cangjie.references.mainReference
 import org.cangnova.cangjie.test.CANGJIE_WITH_STDLIB
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
 import org.cangnova.cangjie.test.ProjectDescriptorKind
+import org.cangnova.cangjie.utils.runReadActionInSmartMode
+import java.util.concurrent.Callable
+import java.util.concurrent.TimeUnit
 
 /** 验证宏定义包约束，并确保重导出包不会被误认为宏的原始定义包。 */
 class CjMacroPackageConstraintTest : CangJieLightCodeInsightFixtureTestCase() {
@@ -44,10 +59,11 @@ class CjMacroPackageConstraintTest : CangJieLightCodeInsightFixtureTestCase() {
             func useMacro() { @<caret>Build(42) }
         """.trimIndent()
         myFixture.configureByText("sameMacroPackage.cj", source)
+        awaitMacroSnapshotRefresh(myFixture.file as CjFile)
         val expression = assertNotNull(PsiTreeUtil.findChildOfType(myFixture.file, CjMacroExpression::class.java))
         val declaration = assertNotNull(PsiTreeUtil.findChildOfType(myFixture.file, CjMacroDeclaration::class.java))
 
-        assertSame(declaration, assertNotNull(expression.mainReference).resolve())
+        assertSame(declaration, assertNotNull(expression.referenceExpression?.mainReference).resolve())
 
         val diagnostic = CangJieMacroBundle.message("macro.call.same.package", "Build")
         val errors = myFixture.doHighlighting(HighlightSeverity.ERROR).mapNotNull { it.description }
@@ -67,10 +83,11 @@ class CjMacroPackageConstraintTest : CangJieLightCodeInsightFixtureTestCase() {
             "sameNamedPackage.cj",
             "package macro_pkg\nfunc useMacro() { @<caret>Build(42) }",
         )
+        awaitMacroSnapshotRefresh(myFixture.file as CjFile)
         val expression = assertNotNull(PsiTreeUtil.findChildOfType(myFixture.file, CjMacroExpression::class.java))
         val declaration = assertNotNull(PsiTreeUtil.findChildOfType(declarationFile, CjMacroDeclaration::class.java))
 
-        assertSame(declaration, assertNotNull(expression.mainReference).resolve())
+        assertSame(declaration, assertNotNull(expression.referenceExpression?.mainReference).resolve())
         assertTrue(
             myFixture.doHighlighting(HighlightSeverity.ERROR)
                 .any { it.description == CangJieMacroBundle.message("macro.call.same.package", "Build") },
@@ -91,15 +108,32 @@ class CjMacroPackageConstraintTest : CangJieLightCodeInsightFixtureTestCase() {
             "facadeUse.cj",
             "macro package facade_macro\npublic import source_macro.*\nfunc useMacro() { @Build(42) }",
         ) as CjFile
+        awaitMacroSnapshotRefresh(consumer)
         val expression = assertNotNull(PsiTreeUtil.findChildOfType(consumer, CjMacroExpression::class.java))
         val declaration = assertNotNull(PsiTreeUtil.findChildOfType(sourceMacro, CjMacroDeclaration::class.java))
 
-        assertSame(declaration, assertNotNull(expression.mainReference).resolve())
+        assertSame(declaration, assertNotNull(expression.referenceExpression?.mainReference).resolve())
 
         myFixture.configureFromExistingVirtualFile(consumer.virtualFile)
         assertTrue(
             myFixture.doHighlighting(HighlightSeverity.ERROR)
                 .none { it.description == CangJieMacroBundle.message("macro.call.same.package", "Build") },
         )
+    }
+
+    private fun awaitMacroSnapshotRefresh(file: CjFile) {
+        val sessionFuture = ApplicationManager.getApplication().executeOnPooledThread(
+            Callable {
+                project.runReadActionInSmartMode {
+                    val module = CaModuleProvider.getModule(project, file, useSiteModule = null) as CaSourceModule
+                    LLCfirSessionCache.getInstance(project).getSession(module) as LLCfirResolvableModuleSession
+                }
+            },
+        )
+        val session = PlatformTestUtil.waitForFuture(sessionFuture, TimeUnit.SECONDS.toMillis(30))
+
+        val refreshCompletion = MacroSemanticHighlightingRefreshService.getInstance(project)
+            .refreshCompletion(session)
+        PlatformTestUtil.waitForFuture(refreshCompletion, TimeUnit.SECONDS.toMillis(30))
     }
 }

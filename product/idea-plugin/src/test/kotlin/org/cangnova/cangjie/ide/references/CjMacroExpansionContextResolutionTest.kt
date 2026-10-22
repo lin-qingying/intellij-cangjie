@@ -24,6 +24,8 @@ import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import org.cangnova.cangjie.macro.engine.EngineProtocol
+import org.cangnova.cangjie.macro.engine.MacroExpansionEngine
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.macro.service.MacroExpansionResult
 import org.cangnova.cangjie.macro.service.MacroExpansionSource
@@ -41,9 +43,6 @@ import org.cangnova.cangjie.test.ProjectDescriptorKind
 import org.cangnova.cangjie.utils.runReadActionInSmartMode
 import java.awt.Component
 import java.awt.Container
-import java.awt.BorderLayout
-import java.awt.FlowLayout
-import javax.swing.JPanel
 import javax.swing.JButton
 import kotlin.test.assertNotNull
 import kotlin.test.assertEquals
@@ -77,22 +76,11 @@ class CjMacroExpansionContextResolutionTest : CangJieLightCodeInsightFixtureTest
         try {
             UIUtil.invokeAndWaitIfNeeded {
                 val popupSize = panel.preferredSize
-                assertEquals(JBUI.scale(820), popupSize.width, "展开预览弹窗应使用稳定的可读宽度。")
+                // 与 MacroExpansionStyle.PREFERRED_WIDTH 对齐；测试模块无法访问 internal 常量。
+                assertEquals(JBUI.scale(1000), popupSize.width, "展开预览弹窗应使用稳定的可读宽度。")
                 assertTrue(popupSize.height <= JBUI.scale(720), "长展开结果不能让弹窗超过高度上限。")
 
-                panel.setSize(popupSize)
-                panel.doLayout()
-                val borderLayout = panel.layout as BorderLayout
-                val header = assertNotNull(borderLayout.getLayoutComponent(BorderLayout.NORTH))
-                val expansionEditor = assertNotNull(borderLayout.getLayoutComponent(BorderLayout.CENTER))
-                assertTrue(expansionEditor.height > 0, "弹窗布局应为展开代码编辑器保留可见区域。")
-                val overflowingRows = flowLayoutPanels(header)
-                    .filter { it.preferredSize.width > panel.width }
-                assertTrue(
-                    overflowingRows.isEmpty(),
-                    "弹窗信息行不能超过展开面板宽度；实际宽度=${overflowingRows.map { it.preferredSize.width }}，" +
-                        "面板宽度=${panel.width}。",
-                )
+                MacroExpansionPanelLayoutAssertions.assertResponsiveLayout(panel)
 
                 val openButton = assertNotNull(findOpenEditorButton(panel))
                 assertSame(CangJieMacroBundle.message("macro.expansion.panel.open.editor"), openButton.text)
@@ -121,6 +109,55 @@ class CjMacroExpansionContextResolutionTest : CangJieLightCodeInsightFixtureTest
         }
     }
 
+    fun testExpansionHeaderRemainsContainedForLongNamesWhenResized() {
+        val longMacroName = "VeryLongMacroName".repeat(12)
+        val longSourceName = "LongSourceFileName" + "WithManySegments".repeat(8)
+        val longEngineName = "Macro&<ExpansionEngine>" + "MacroExpansionEngine".repeat(10)
+        val sourceFile = myFixture.addFileToProject("$longSourceName.cj", "func host() {}") as CjFile
+        val engine = object : MacroExpansionEngine {
+            override val id: String = "layout-test-engine"
+            override val displayName: String = longEngineName
+            override val description: String = "Layout test engine"
+            override val executableName: String = "layout-test-engine"
+            override val protocol: EngineProtocol = EngineProtocol.FILE
+        }
+        val panel = MacroExpansionPanel(
+            project,
+            MacroExpansionResult(
+                filePath = sourceFile.virtualFile.path,
+                startOffset = 0,
+                endOffset = 0,
+                expandedText = "func generatedFunction() {}",
+                macroName = longMacroName,
+                source = MacroExpansionSource.Cache(engine),
+            ),
+            sourceContext = sourceFile,
+        )
+
+        try {
+            UIUtil.invokeAndWaitIfNeeded {
+                val macroLabel = assertNotNull(findMacroLabel(panel, longMacroName))
+                assertEquals(longMacroName, macroLabel.toolTipText)
+                val sourceLabel = assertNotNull(findLabelContaining(panel, longEngineName))
+                val callSiteLabel = assertNotNull(findLabelContaining(panel, longSourceName))
+                MacroExpansionPanelLayoutAssertions.assertResponsiveLayout(panel)
+                assertEquals(sourceLabel.text, sourceLabel.accessibleContext.accessibleName)
+                val escapedSourceLabel = sourceLabel.text
+                    .replace("&", "&amp;")
+                    .replace("<", "&lt;")
+                    .replace(">", "&gt;")
+                assertTrue(sourceLabel.toolTipText.contains(escapedSourceLabel))
+                assertTrue(sourceLabel.toolTipText.contains("Macro&amp;&lt;ExpansionEngine&gt;"))
+                assertEquals(1, Regex("<html>").findAll(sourceLabel.toolTipText).count())
+                assertEquals(callSiteLabel.text, callSiteLabel.accessibleContext.accessibleName)
+                assertTrue(callSiteLabel.toolTipText.contains(callSiteLabel.text))
+                assertTrue(macroLabel.toolTipText.contains(longMacroName))
+            }
+        } finally {
+            panel.dispose()
+        }
+    }
+
     private fun findOpenEditorButton(component: Component): JButton? {
         if (component is JButton && component.text == CangJieMacroBundle.message("macro.expansion.panel.open.editor")) {
             return component
@@ -144,10 +181,15 @@ class CjMacroExpansionContextResolutionTest : CangJieLightCodeInsightFixtureTest
         }
     }
 
-    private fun flowLayoutPanels(component: Component): List<JPanel> = buildList {
-        if (component is JPanel && component.layout is FlowLayout) add(component)
-        if (component is Container) {
-            component.components.forEach { child -> addAll(flowLayoutPanels(child)) }
-        }
+    private fun findMacroLabel(component: Component, macroName: String): JBLabel? {
+        if (component is JBLabel && component.toolTipText == macroName) return component
+        if (component !is Container) return null
+        return component.components.firstNotNullOfOrNull { child -> findMacroLabel(child, macroName) }
+    }
+
+    private fun findLabelContaining(component: Component, text: String): JBLabel? {
+        if (component is JBLabel && component.text.contains(text)) return component
+        if (component !is Container) return null
+        return component.components.firstNotNullOfOrNull { child -> findLabelContaining(child, text) }
     }
 }

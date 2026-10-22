@@ -2,22 +2,44 @@
     <id>org.cangnova.cangjie.testSupport</id>
     <name>CangJie Test Support</name>
 
-    <dependencies>
-        <plugin id="com.intellij.modules.platform"/>
-        <plugin id="com.intellij.modules.json"/>
-        <plugin id="org.toml.lang"/>
-        <plugin id="com.intellij.copyright"/>
-    </dependencies>
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.jcef</depends>
+    <depends>com.intellij.modules.json</depends>
+    <depends>org.toml.lang</depends>
+    <depends>com.intellij.copyright</depends>
 
     <!--
-      测试宿主沙箱里没有其它 CangJie 插件，各模块描述符位于各自 jar 根，
-      `<module name="..."/>` 跨 jar 解析不到（平台只在宿主插件自己的 jar 内按 `META-INF/<name>.xml` 查找），
-      因此按资源路径聚合生产描述符，与产品 `plugin.xml` 聚合方式一致。
+      这是仅供测试沙箱使用的经典插件描述符，不是产品插件的模块清单。
+      它只聚合测试需要的生产注册片段；Gradle 项目模块依赖由构建脚本管理，
+      不在经典测试宿主描述符中声明 Plugin Model v2 的类加载器依赖。
       本 jar 只进入 test-support 自身的测试 classpath：作为 testFixtures 依赖进入 product / ide.base /
       ide.project 的测试时，生产服务由消费者自己的插件提供，不应再聚合一遍。
     -->
-    <xi:include href="/org.cangnova.cangjie.foundation.xml"/>
-    <xi:include href="/org.cangnova.cangjie.ide.base.xml"/>
-    <xi:include href="/org.cangnova.cangjie.domain.projectModel.xml"/>
-    <xi:include href="/org.cangnova.cangjie.domain.toolchain.xml"/>
+    <xi:include href="/META-INF/cangjie-product.xml"/>
+    <xi:include href="/META-INF/cangjie-jps.xml"/>
+    <xi:include href="/META-INF/cangjie-filetypes.xml"/>
+    <xi:include href="/META-INF/cangjie-language-shell.xml"/>
+    <xi:include href="/META-INF/cangjie-editor.xml"/>
+    <xi:include href="/META-INF/code-insight/cangjie-code-insight-refactoring.xml"/>
+    <xi:include href="/META-INF/code-insight/cangjie-code-insight-api.xml"/>
+    <xi:include href="/META-INF/code-insight/cangjie-code-insight-fixes-k2.xml"/>
+    <xi:include href="/META-INF/code-insight/cangjie-code-insight-completion.xml"/>
+    <xi:include href="/META-INF/cangjie-ide-features.xml"/>
+    <xi:include href="/META-INF/cangjie-analysis-entry.xml"/>
+    <xi:include href="/META-INF/cangjie-decompiled.xml"/>
+    <xi:include href="/META-INF/cangjie-formatter.xml"/>
+    <xi:include href="/META-INF/cangjie-actions.xml"/>
+    <xi:include href="/META-INF/cangjie-listeners.xml"/>
+    <xi:include href="/META-INF/cangjie-extensionPoints.xml"/>
+    <xi:include href="/META-INF/cangjie-toolwindow.xml"/>
+    <xi:include href="/META-INF/cangjie-notifications.xml"/>
+    <xi:include href="/META-INF/cangjie-toml.xml"/>
+    <xi:include href="/META-INF/cangjie-json.xml"/>
+    <xi:include href="/META-INF/cangjie-templates.xml"/>
+    <xi:include href="/META-INF/cangjie-icon.xml"/>
+    <xi:include href="/META-INF/cangjie-registry-key.xml"/>
+    <xi:include href="/META-INF/cangjie-copyright.xml"/>
+    <xi:include href="/META-INF/cangjie-dependency.xml"/>
+    <xi:include href="/META-INF/toolchain.xml"/>
+    <xi:include href="/META-INF/cangjie-toolchain.xml"/>
 </idea-plugin>

@@ -1,0 +1,22 @@
+<idea-plugin>
+    <id>cn.cangnova.cangjie.ui.test.hooks</id>
+    <name>CangJie UI Test Hooks</name>
+    <vendor>Lin_Qing_Ying</vendor>
+    <depends>cn.cangnova.cangjie</depends>
+
+    <extensionPoints>
+        <extensionPoint
+                qualifiedName="org.cangnova.cangjie.test.ui.hooks"
+                interface="org.cangnova.cangjie.test.ui.hooks.UiTestHook"
+                dynamic="true"/>
+    </extensionPoints>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationService serviceImplementation="org.cangnova.cangjie.test.ui.hooks.UiTestHookService"/>
+    </extensions>
+
+    <extensions defaultExtensionNs="org.cangnova.cangjie.test.ui">
+        <hooks implementation="org.cangnova.cangjie.test.ui.hooks.OpenProjectFileHook"/>
+        <hooks implementation="org.cangnova.cangjie.test.ui.hooks.ConfigureProjectSdkHook"/>
+    </extensions>
+</idea-plugin>

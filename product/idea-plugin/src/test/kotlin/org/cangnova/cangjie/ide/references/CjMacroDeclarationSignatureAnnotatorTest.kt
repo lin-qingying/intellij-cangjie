@@ -1,3 +1,8 @@
+@file:OptIn(
+    org.cangnova.cangjie.analysis.api.CaImplementationDetail::class,
+    org.cangnova.cangjie.analysis.low.level.api.cfir.LLCfirInternals::class,
+)
+
 /*
  * Copyright 2026 LinQingYing. and contributors.
  *
@@ -17,61 +22,202 @@
 package org.cangnova.cangjie.ide.references
 
 import com.intellij.lang.annotation.HighlightSeverity
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.util.TextRange
+import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.testFramework.PlatformTestUtil
+import org.cangnova.cangjie.analysis.api.projectStructure.CaModuleProvider
+import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
+import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirResolvableModuleSession
+import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionCache
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
+import org.cangnova.cangjie.macro.analysis.MacroSemanticHighlightingRefreshService
+import org.cangnova.cangjie.psi.CjFile
+import org.cangnova.cangjie.psi.CjMacroDeclaration
 import org.cangnova.cangjie.test.CANGJIE_WITH_STDLIB
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
 import org.cangnova.cangjie.test.ProjectDescriptorKind
+import org.cangnova.cangjie.utils.runReadActionInSmartMode
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import java.util.concurrent.Callable
+import java.util.concurrent.TimeUnit
 
-/** 校验宏包、可见性和宏函数 Tokens 签名，并接受编译器默认的 Tokens 返回类型。 */
+/** 对照 cjc 的宏声明诊断规则，校验语法 PSI、诊断数量和每项主范围。 */
 class CjMacroDeclarationSignatureAnnotatorTest : CangJieLightCodeInsightFixtureTestCase() {
 
     @ProjectDescriptorKind(CANGJIE_WITH_STDLIB)
-    fun testMacroDeclarationsFollowCompilerPackageAndSignatureRules() {
-        myFixture.configureByText(
-            "macroSignatures.cj",
-            """
-            macro package invalid_macros
-            public macro One(input: Tokens) { return input }
-            public macro Two(attributes: Tokens, input: Tokens): Tokens { return input }
+    fun testInvalidMacroDeclarationsKeepPsiAndMatchCompilerDiagnosticRanges() {
+        val source = """
+            package untitled89.manual_cases
+            import std.ast.*
+            public macro MissingMacroPackage(input: Tokens): Tokens { return input }
             macro MissingPublic(input: Tokens): Tokens { return input }
-            public macro NoParameters(): Tokens { }
-            public macro ThreeParameters(one: Tokens, two: Tokens, three: Tokens): Tokens { return one }
-            public macro WrongParameter(input: String): Tokens { return input }
-            public macro WrongReturn(input: Tokens): Int64 { return 1 }
-            public macro Named(input!: Tokens): Tokens { return input }
-            """.trimIndent(),
+            public macro WrongParameterType(input: Int64): Tokens { return quote(input) }
+            public macro WrongReturnType(input: Tokens): Int64 { return 42 }
+        """.trimIndent()
+        val file = myFixture.configureByText("macroDeclarationParity.cj", source) as CjFile
+        val declarations = PsiTreeUtil.findChildrenOfType(file, CjMacroDeclaration::class.java)
+        assertEquals(4, declarations.size, "Signature errors must not turn well-formed macro declarations into parser errors.")
+        awaitMacroSnapshotRefresh(file)
+
+        val expected = listOf(
+            diagnostic(
+                CangJieMacroBundle.message("macro.declaration.package.required", "MissingMacroPackage"),
+                source,
+                "public macro MissingMacroPackage(input: Tokens): Tokens { return input }",
+                "MissingMacroPackage",
+            ),
+            diagnostic(
+                CangJieMacroBundle.message("macro.declaration.public.required", "MissingPublic"),
+                source,
+                "macro MissingPublic(input: Tokens): Tokens { return input }",
+                "macro",
+            ),
+            diagnostic(
+                CangJieMacroBundle.message("macro.declaration.package.required", "MissingPublic"),
+                source,
+                "macro MissingPublic(input: Tokens): Tokens { return input }",
+                "MissingPublic",
+            ),
+            diagnostic(
+                CangJieMacroBundle.message("macro.declaration.package.required", "WrongParameterType"),
+                source,
+                "public macro WrongParameterType(input: Int64): Tokens { return quote(input) }",
+                "WrongParameterType",
+            ),
+            diagnostic(
+                CangJieMacroBundle.message("macro.declaration.parameter.type", "input", "WrongParameterType"),
+                source,
+                "public macro WrongParameterType(input: Int64): Tokens { return quote(input) }",
+                "Int64",
+            ),
+            diagnostic(
+                CangJieMacroBundle.message("macro.declaration.package.required", "WrongReturnType"),
+                source,
+                "public macro WrongReturnType(input: Tokens): Int64 { return 42 }",
+                "WrongReturnType",
+            ),
+            diagnostic(
+                CangJieMacroBundle.message("macro.declaration.return.type", "WrongReturnType"),
+                source,
+                "public macro WrongReturnType(input: Tokens): Int64 { return 42 }",
+                "Int64",
+            ),
         )
 
-        val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
-            .mapNotNull { it.description }
-
-        val publicError = CangJieMacroBundle.message("macro.declaration.public.required", "MissingPublic")
-        val countError = CangJieMacroBundle.message("macro.declaration.parameter.count", "NoParameters")
-        val threeParameterError = CangJieMacroBundle.message("macro.declaration.parameter.count", "ThreeParameters")
-        val typeError = CangJieMacroBundle.message("macro.declaration.parameter.type", "input", "WrongParameter")
-        val returnError = CangJieMacroBundle.message("macro.declaration.return.type", "WrongReturn")
-        val namedError = CangJieMacroBundle.message("macro.declaration.parameter.named", "Named")
-        val expected = listOf(publicError, countError, threeParameterError, typeError, returnError, namedError)
-
-        assertEquals(expected.size, expected.distinct().size)
-        assertTrue(expected.all(errors::contains), "Missing declaration diagnostics: ${expected - errors.toSet()}")
-        assertTrue(errors.none { it.contains("macro One") || it.contains("macro Two") })
+        assertEquals(expected, macroErrors())
     }
 
     @ProjectDescriptorKind(CANGJIE_WITH_STDLIB)
-    fun testMacroDeclarationMustBeInMacroPackage() {
-        myFixture.configureByText(
-            "ordinaryPackage.cj",
-            """
-            package ordinary_package
-            public macro NotMacroPackage(input: Tokens): Tokens { return input }
-            """.trimIndent(),
+    fun testMacroSignatureDiagnosticsMatchCompilerTokenAnchors() {
+        val source = """
+            macro package invalid_macros
+            import std.ast.*
+            public macro One(input: Tokens) { return input }
+            public macro Two(attributes: Tokens, input: Tokens): Tokens { return input }
+            macro MissingPublic(input: Tokens): Tokens { return input }
+            public macro NoParameters(): Tokens { return quote(42) }
+            public macro ThreeParameters(one!: String, two: Tokens, three: Tokens): Tokens { return one }
+            public macro WrongParameter(input: String): Tokens { return input }
+            public macro WrongReturn(input: Tokens): Int64 { return 1 }
+            public macro Named(input!: Tokens): Tokens { return input }
+        """.trimIndent()
+        val file = myFixture.configureByText("macroSignatures.cj", source) as CjFile
+        awaitMacroSnapshotRefresh(file)
+
+        val expected = listOf(
+            diagnostic(
+                CangJieMacroBundle.message("macro.declaration.public.required", "MissingPublic"),
+                source,
+                "macro MissingPublic(input: Tokens): Tokens { return input }",
+                "macro",
+            ),
+            diagnostic(
+                CangJieMacroBundle.message("macro.declaration.parameter.empty", "NoParameters"),
+                source,
+                "public macro NoParameters(): Tokens { return quote(42) }",
+                ":",
+            ),
+            diagnostic(
+                CangJieMacroBundle.message("macro.declaration.parameter.too.many", "ThreeParameters"),
+                source,
+                "public macro ThreeParameters(one!: String, two: Tokens, three: Tokens): Tokens { return one }",
+                "!",
+            ),
+            diagnostic(
+                CangJieMacroBundle.message("macro.declaration.parameter.type", "input", "WrongParameter"),
+                source,
+                "public macro WrongParameter(input: String): Tokens { return input }",
+                "String",
+            ),
+            diagnostic(
+                CangJieMacroBundle.message("macro.declaration.return.type", "WrongReturn"),
+                source,
+                "public macro WrongReturn(input: Tokens): Int64 { return 1 }",
+                "Int64",
+            ),
+            diagnostic(
+                CangJieMacroBundle.message("macro.declaration.parameter.named", "Named"),
+                source,
+                "public macro Named(input!: Tokens): Tokens { return input }",
+                "!",
+            ),
         )
-        val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
-            .mapNotNull { it.description }
-        val packageError = CangJieMacroBundle.message("macro.declaration.package.required", "NotMacroPackage")
-        assertTrue(errors.contains(packageError), "Missing macro package diagnostic: $packageError")
+
+        assertEquals(expected, macroErrors())
+    }
+
+    @ProjectDescriptorKind(CANGJIE_WITH_STDLIB)
+    fun testEmptyMacroParameterDiagnosticUsesImplicitBodyLookahead() {
+        val source = """
+            macro package macro_pkg
+            import std.ast.*
+            public macro NoParameters() { return quote(42) }
+        """.trimIndent()
+        val file = myFixture.configureByText("implicitMacroReturn.cj", source) as CjFile
+        awaitMacroSnapshotRefresh(file)
+
+        assertEquals(
+            listOf(
+                diagnostic(
+                    CangJieMacroBundle.message("macro.declaration.parameter.empty", "NoParameters"),
+                    source,
+                    "public macro NoParameters() { return quote(42) }",
+                    "{",
+                ),
+            ),
+            macroErrors(),
+        )
+    }
+
+    private data class MacroDiagnostic(val description: String, val range: TextRange)
+
+    private fun diagnostic(description: String, source: String, line: String, token: String): MacroDiagnostic {
+        val lineOffset = source.indexOf(line)
+        assertTrue(lineOffset >= 0, "Fixture line not found: $line")
+        val tokenInLineOffset = line.indexOf(token)
+        assertTrue(tokenInLineOffset >= 0, "Token '$token' not found on fixture line: $line")
+        val tokenOffset = lineOffset + tokenInLineOffset
+        return MacroDiagnostic(description, TextRange(tokenOffset, tokenOffset + token.length))
+    }
+
+    private fun macroErrors(): List<MacroDiagnostic> = myFixture.doHighlighting(HighlightSeverity.ERROR)
+        .mapNotNull { info -> info.description?.let { MacroDiagnostic(it, TextRange(info.startOffset, info.endOffset)) } }
+        .sortedWith(compareBy({ it.range.startOffset }, { it.range.endOffset }, { it.description }))
+
+    private fun awaitMacroSnapshotRefresh(file: CjFile) {
+        val sessionFuture = ApplicationManager.getApplication().executeOnPooledThread(
+            Callable {
+                project.runReadActionInSmartMode {
+                    val module = CaModuleProvider.getModule(project, file, useSiteModule = null) as CaSourceModule
+                    LLCfirSessionCache.getInstance(project).getSession(module) as LLCfirResolvableModuleSession
+                }
+            },
+        )
+        val session = PlatformTestUtil.waitForFuture(sessionFuture, TimeUnit.SECONDS.toMillis(30))
+        val refreshCompletion = MacroSemanticHighlightingRefreshService.getInstance(project)
+            .refreshCompletion(session)
+        PlatformTestUtil.waitForFuture(refreshCompletion, TimeUnit.SECONDS.toMillis(30))
     }
 }
