@@ -29,7 +29,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 **关键技术栈**：
 
 - Kotlin + Gradle Kotlin DSL（构建逻辑通过 `build-logic/` 中的 convention plugin 统一）
-- IntelliJ Platform Gradle Plugin 2.10.5
+- IntelliJ Platform Gradle Plugin 2.19.0
 - 默认基线平台 `platformVersion=253`，向下兼容 4 个版本（242 / 243 / 251 / 252 / 253）
 - Java 工具链由 `foojay-resolver-convention` 自动 provisioning
 
@@ -44,7 +44,8 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 模块清单以 `settings.gradle.kts` 为准。当前接入构建的模块：
 
 **产品装配**
-- `:product:idea-plugin` — 唯一插件入口，承载 `plugin.xml`、`META-INF/cangjie-all.xml` 与最终打包
+- `:` — 唯一插件入口，应用 Platform 插件并负责最终打包
+- `product/idea-plugin/` — 插件描述符、商店描述和产品级集成测试的源码目录，由根项目 source set 接入
 
 **Foundation**
 - `:modules:foundation` — 基础设施与公共能力（含历史 `common` / `util` / `messages` / `namedpipe` 已收敛能力）
@@ -89,9 +90,9 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ```bash
 ./gradlew build                              # 完整构建
-./gradlew :product:idea-plugin:runIde        # 在 IDE 沙箱中运行插件
-./gradlew :product:idea-plugin:buildPlugin   # 构建插件分发包
-./gradlew :product:idea-plugin:verifyPlugin  # 验证插件兼容性
+./gradlew runIde                             # 在 IDE 沙箱中运行插件
+./gradlew buildPlugin                        # 构建插件分发包
+./gradlew verifyPlugin                       # 验证插件兼容性
 ./gradlew prepareSandbox                      # 仅准备沙箱
 ./gradlew clean
 ```
@@ -131,7 +132,7 @@ CI=true ./gradlew test                                  # CI 模式（启用失�
 ### XML 接线布局
 
 主入口：`product/idea-plugin/src/main/resources/META-INF/plugin.xml`
-通过 `cangjie-all.xml` 用 `xi:include` 聚合：
+主描述符通过 `xi:include` 引入各 Gradle 模块的接线描述符；这些模块由根项目合并进经典插件 JAR。
 
 | 配置 | 职责 |
 |---|---|
@@ -201,7 +202,7 @@ val message = CangJieBundle.message("key.in.properties")
 ## 调试
 
 ```bash
-./gradlew :product:idea-plugin:runIde   # 启动调试模式 IDE
+./gradlew runIde   # 启动调试模式 IDE
 ```
 
 启用日志：Help → Diagnostic Tools → Debug Log Settings → 添加 `#org.cangnova.cangjie`。
@@ -228,7 +229,7 @@ val message = CangJieBundle.message("key.in.properties")
 
 - 检查 `plugin.xml` 的 `<id>` 与 `<dependencies>`
 - 验证所有 `xi:include` 引用的文件都存在
-- `./gradlew :product:idea-plugin:verifyPlugin`
+- `./gradlew verifyPlugin`
 
 ### 测试失败
 

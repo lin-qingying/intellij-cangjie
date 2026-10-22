@@ -2,10 +2,10 @@
 
 ## 当前状态
 
-本项目已经切换到新的多模块主结构：
+本项目已经切换到新的多模块主结构，Gradle 根项目是唯一插件入口：
 
 - `build-logic/`：统一承载 Gradle convention plugins。
-- `product/idea-plugin/`：唯一产品插件入口。
+- `product/idea-plugin/`：插件描述符、商店描述和产品级集成测试源码，由根项目的 source set 接入。
 - `modules/foundation`：基础设施与公共能力。
 - `modules/domain/*`：工具链、项目模型、包管理、遥测等领域能力。
 - `modules/ide/*`：IDE 注册、项目交互、运行、LSP、调试、UX 等能力。
@@ -16,7 +16,7 @@
 ## 第一阶段重构结果
 
 - 构建体系已从旧根工程脚本式拼装切换到 `build-logic`。
-- 产品层已改为单插件发布模型，内部通过 Gradle 多模块组织代码。
+- 产品层使用单个经典插件描述符；根项目以 `pluginComposedModule` 将代码模块合并进宿主插件 JAR。
 - `foundation / toolchain / project-model / package-manager / telemetry / ide-base / ide-project / ide-run / ide-lsp / debugger-* / macro / ux` 已纳入新主架构。
 - `ide-macro` 已纳入主架构（`:modules:ide:macro`）。
 - 旧的聚合式运行时装配问题已经移除，当前以单插件类加载器稳定运行。

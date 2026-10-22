@@ -63,10 +63,10 @@ The settings build requires `GITHUB_PACKAGES_USERNAME` and `GITHUB_PACKAGES_TOKE
 ./gradlew build
 
 # Run plugin in IDE sandbox
-./gradlew :product:idea-plugin:runIde
+./gradlew runIde
 
 # Build plugin distribution
-./gradlew :product:idea-plugin:buildPlugin
+./gradlew buildPlugin
 ```
 
 ### Running Tests

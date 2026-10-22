@@ -16,7 +16,7 @@
 intellij-ide/
 ├── build-logic/                 # Gradle convention plugins（独立 included build）
 ├── product/
-│   └── idea-plugin/             # 唯一插件入口：plugin.xml、cangjie-all.xml、最终打包
+│   └── idea-plugin/             # 插件描述符、商店描述和产品级集成测试源码（由根项目 source set 接入）
 ├── modules/
 │   ├── foundation/              # 基础设施与公共能力
 │   ├── domain/
@@ -68,7 +68,7 @@ intellij-ide/
 
 | Gradle 路径 | 职责 |
 |---|---|
-| `:product:idea-plugin` | 唯一产品插件入口，承载 `plugin.xml`、`META-INF/cangjie-all.xml`，负责最终装配与发布 |
+| `:` | 唯一产品插件入口，应用 IntelliJ Platform Plugin 并负责最终装配与发布 |
 
 ### Foundation 层
 
@@ -152,25 +152,12 @@ includeBuild("../") {
 
 版本特定的兼容层应放在 `platform/<version>/`（当前仅 `platform/253/`），**不应**在业务模块内散落 if-version 分支。
 
-## XML 接线（在 `product/idea-plugin`）
+## XML 接线（描述符源码在 `product/idea-plugin`）
 
 主入口：`product/idea-plugin/src/main/resources/META-INF/plugin.xml`
-通过 `cangjie-all.xml` 用 `xi:include` 聚合：
+主描述符通过 `xi:include` 引入各 Gradle 模块的接线描述符，再由它们引入责任域 XML：
 
-```
-cangjie-all.xml
-├── cangjie-product.xml              # startup / configurables / host product
-├── cangjie-language-shell.xml       # parser definition / language shell
-├── cangjie-editor.xml               # editor handlers
-├── cangjie-ide-features.xml         # 高亮等 IDE 集成
-├── cangjie-extensionPoints.xml      # 自定义扩展点
-├── cangjie-project.xml              # 项目集成
-├── cangjie-dependency.xml           # 依赖集成
-├── cangjie-toolchain.xml            # 工具链集成
-├── cangjie-run.xml                  # 运行集成
-├── cangjie-debugger.xml             # 调试器集成
-└── cangjie-analysis-entry.xml       # 仅 include 上游 analysis
-```
+`plugin.xml` 直接 include `org.cangnova.cangjie.*.xml` 模块聚合描述符。各聚合描述符再 include 自己模块资源目录下的 `META-INF/*.xml` 责任域注册。Gradle 根项目将这些模块合并到经典插件 JAR，使 XInclude 资源和实现类使用同一插件类加载器。
 
 详细约束见 [`docs/xml-wiring-layout.md`](docs/xml-wiring-layout.md)。
 
@@ -178,7 +165,7 @@ cangjie-all.xml
 
 - **语言**：Kotlin
 - **构建**：Gradle + Kotlin DSL，build-logic convention plugins
-- **平台 SDK**：IntelliJ Platform Gradle Plugin 2.10.5
+- **平台 SDK**：IntelliJ Platform Gradle Plugin 2.19.0
 - **协议**：DAP（Debug Adapter Protocol）、LSP（Language Server Protocol）
 - **解析**：Jackson（TOML / JSON）
 - **LSP 宿主**：RedHat LSP4IJ
@@ -186,7 +173,7 @@ cangjie-all.xml
 ## 模块依赖大致方向
 
 ```
-product:idea-plugin
+root plugin project (`:`)
   ↓
 modules:ide:*  (project / run / lsp / debugger-* / macro / ux / base)
   ↓

@@ -1,12 +1,12 @@
 # CangJie host-plugin architecture
 
-`intellij-ide/` is an independently built IntelliJ Platform host plugin. Its module graph is defined by [`settings.gradle.kts`](../settings.gradle.kts); the product assembly entry is `:product:idea-plugin`.
+`intellij-ide/` is an independently built IntelliJ Platform host plugin. Its module graph is defined by [`settings.gradle.kts`](../settings.gradle.kts); the Gradle root project is the sole plugin entry. Descriptor and product integration test sources remain under `product/idea-plugin/` and are added to the root source sets.
 
 ## Layers
 
 | Layer | Modules | Responsibility |
 | --- | --- | --- |
-| Product | `:product:idea-plugin` | Plugin metadata, XML aggregation, packaging, and Marketplace distribution |
+| Product | `:` | Plugin metadata, XML aggregation, packaging, and Marketplace distribution |
 | Foundation | `:modules:foundation`, `:modules:ide:ux` | Shared host-plugin services, notifications, and presentation support |
 | Project and toolchain | `:modules:domain:*`, `:modules:ide:project` | Toolchain discovery, project model, package management, workspace integration, and telemetry |
 | IDE integration | `:modules:ide:base`, `:modules:ide:run`, `:modules:ide:lsp`, `:modules:ide:debugger-*`, `:modules:ide:macro` | IntelliJ extension wiring, editor integration, run/debug, LSP client, and macro-facing UI |
@@ -20,7 +20,7 @@ Its `:prepare:ide-plugin-dependencies-module:*` projects substitute the frontend
 
 ### Completion capability: no upstream-change exception
 
-Native CangJie completion is consumed like the other code-insight capabilities: `:modules:ide:base` includes the upstream descriptor `META-INF/code-insight/cangjie-code-insight-completion.xml`, `:product:idea-plugin` declares the artifact as `runtimeOnly`, and the settings substitution resolves it to the `-module` project in source mode. The contributor itself is registered **by the upstream descriptor**, not by this repository.
+Native CangJie completion is consumed like the other code-insight capabilities: `:modules:ide:base` includes the upstream descriptor `META-INF/code-insight/cangjie-code-insight-completion.xml`, the root plugin declares the artifact as `runtimeOnly`, and the settings substitution resolves it to the `-module` project in source mode. The contributor itself is registered **by the upstream descriptor**, not by this repository.
 
 ### Default completion path and kill switch
 
@@ -43,8 +43,8 @@ The settings build requires `GITHUB_PACKAGES_USERNAME` and `GITHUB_PACKAGES_TOKE
 
 ```powershell
 # Run from intellij-ide/
-.\gradlew.bat :product:idea-plugin:buildPlugin
-.\gradlew.bat :product:idea-plugin:runIde
+.\gradlew.bat buildPlugin
+.\gradlew.bat runIde
 .\gradlew.bat test
 ```
 
