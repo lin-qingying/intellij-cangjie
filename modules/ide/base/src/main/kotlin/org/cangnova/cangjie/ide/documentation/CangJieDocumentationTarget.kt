@@ -33,6 +33,7 @@ import com.intellij.codeInsight.documentation.DocumentationManagerUtil
 import com.intellij.codeInsight.navigation.targetPresentation
 import com.intellij.lang.documentation.DocumentationSettings
 import com.intellij.model.Pointer
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.util.text.HtmlChunk
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.platform.backend.documentation.DocumentationResult
@@ -47,6 +48,10 @@ import org.cangnova.cangjie.analysis.api.analyze
 import org.cangnova.cangjie.analysis.api.components.containingDeclaration
 import org.cangnova.cangjie.analysis.api.components.findCDoc
 import org.cangnova.cangjie.analysis.api.components.render
+import org.cangnova.cangjie.analysis.api.resolution.CaCall
+import org.cangnova.cangjie.analysis.api.resolution.CaCallableMemberCall
+import org.cangnova.cangjie.analysis.api.resolution.CaErrorCallInfo
+import org.cangnova.cangjie.analysis.api.resolution.CaSuccessCallInfo
 import org.cangnova.cangjie.analysis.api.symbols.CaClassLikeSymbol
 import org.cangnova.cangjie.analysis.api.symbols.CaDeclarationSymbol
 import org.cangnova.cangjie.analysis.api.symbols.CaSymbol
@@ -93,9 +98,8 @@ internal class CangJieDocumentationTarget(
         return targetPresentation(element)
     }
 
-    override fun computeDocumentationHint(): String? {
-        return computeLocalDocumentation(element, originalElement, true)
-    }
+    override fun computeDocumentationHint(): String? =
+        computeLocalDocumentation(element, originalElement, true)
 
     override val navigatable: Navigatable?
         get() = element as? Navigatable
@@ -106,11 +110,30 @@ internal class CangJieDocumentationTarget(
     }
 }
 
+/** 传统 Quick Documentation 入口与 DocumentationTarget 共用同一套仓颉语义渲染。 */
+internal fun computeCangJieDocumentation(
+    element: PsiElement,
+    originalElement: PsiElement?,
+    quickNavigation: Boolean,
+): String? = computeLocalDocumentation(element, originalElement, quickNavigation)
+
 private fun computeLocalDocumentation(
     element: PsiElement,
     originalElement: PsiElement?,
     quickNavigation: Boolean
 ): String? {
+    // 宏生成声明的解析目标可能导航回物理宏调用；此时应从用户所在源码调用取得语义符号，
+    // 不能把来源 PSI 当作文档对应的声明。
+    val sourceCall = originalElement?.findEnclosingCalleeCall()
+    QUICK_DOCUMENTATION_TRACE.info(
+        "request element=${element.javaClass.simpleName}:${element.text.take(60)} " +
+            "original=${originalElement?.javaClass?.simpleName}:${originalElement?.text?.take(60)} " +
+            "sourceCall=${sourceCall?.text}",
+    )
+    if (sourceCall != null && element.navigationElement is CjMacroExpression) {
+        return computeResolvedCallDocumentation(sourceCall, element, quickNavigation)
+    }
+
     when {
         element is CjBindingPattern -> {
             return buildString {
@@ -129,12 +152,18 @@ private fun computeLocalDocumentation(
         element is CjNameReferenceExpression -> {
             val macroExpression = (element.parent as? CjMacroExpression)
                 ?.takeIf { it.referenceExpression == element }
-                ?: return null
-            val declaration = macroExpression.references
-                .mapNotNull { it.resolve() as? CjMacroDeclaration }
-                .singleOrNull()
-                ?: return null
-            return computeLocalDocumentation(declaration, macroExpression, quickNavigation)
+            if (macroExpression != null) {
+                val declaration = macroExpression.references
+                    .mapNotNull { it.resolve() as? CjMacroDeclaration }
+                    .singleOrNull()
+                    ?: return null
+                return computeLocalDocumentation(declaration, macroExpression, quickNavigation)
+            }
+
+            val callExpression = element.findEnclosingCallExpression() ?: return null
+            // 生成声明的源码引用可能没有 PSI resolve 目标；调用 Analysis API 仍能从已发布的 CFIR 快照取得符号。
+            val calledElement = element.mainReference.resolve() ?: element
+            return computeResolvedCallDocumentation(callExpression, calledElement, quickNavigation)
         }
 
         element is CjDeclaration -> {
@@ -161,13 +190,17 @@ private fun computeLocalDocumentation(
             val referenceExpression = element.prevSibling as? CjSimpleNameExpression ?: return null
             val calledElement = referenceExpression.mainReference.resolve()
             if (calledElement is CjNamedFunction || calledElement is CjConstructor<*>) {
-                return computeLocalDocumentation(calledElement as CjExpression, element, quickNavigation)
+                val callExpression = element.parent as? CjCallExpression ?: return null
+                return computeResolvedCallDocumentation(callExpression, calledElement, quickNavigation)
             }
         }
 
         element is CjCallExpression -> {
-            val calledElement = element.referenceExpression?.mainReference?.resolve() ?: return null
-            return computeLocalDocumentation(calledElement, originalElement, quickNavigation)
+            val referenceExpression = element.calleeReference() ?: return null
+            // 宏生成声明可能没有可供 PSI 引用直接返回的物理目标；调用级 Analysis API
+            // 仍可从已发布的 CFIR 快照解析它，必须继续把调用交给统一文档解析路径。
+            val calledElement = referenceExpression.mainReference.resolve() ?: referenceExpression
+            return computeResolvedCallDocumentation(element, calledElement, quickNavigation)
         }
 
         element.isModifier() -> {
@@ -176,6 +209,91 @@ private fun computeLocalDocumentation(
     }
     return null
 }
+
+private fun CjNameReferenceExpression.findEnclosingCallExpression(): CjCallExpression? {
+    var ancestor = parent
+    while (ancestor != null) {
+        val callExpression = ancestor as? CjCallExpression
+        if (callExpression?.calleeReference() == this) return callExpression
+        ancestor = ancestor.parent
+    }
+    return null
+}
+
+private fun PsiElement.findEnclosingCalleeCall(): CjCallExpression? {
+    if (this is CjCallExpression) return this
+
+    var current: PsiElement? = this
+    while (current != null) {
+        if (current is CjNameReferenceExpression) {
+            return current.findEnclosingCallExpression()
+        }
+        current = current.parent
+    }
+    return null
+}
+
+private fun CjCallExpression.calleeReference(): CjSimpleNameExpression? =
+    referenceExpression
+        ?: (calleeExpression as? CjQualifiedExpression)?.selectorExpression as? CjSimpleNameExpression
+
+/**
+ * 通过 Analysis API 解析调用并直接渲染其 CFIR-backed 声明符号，避免把宏生成 PSI
+ * 当作普通源码声明重新建立 PSI→CFIR 映射。
+ */
+private fun computeResolvedCallDocumentation(
+    callExpression: CjCallExpression,
+    target: PsiElement,
+    quickNavigation: Boolean,
+): String? {
+    val declaration = target as? CjElement ?: return null
+    return analyze(callExpression) {
+        val callInfo = callExpression.resolveToCall()
+        val callSymbol = when (callInfo) {
+            is CaSuccessCallInfo -> callInfo.call.toDeclarationSymbol()
+            is CaErrorCallInfo -> {
+                val candidates = callInfo.candidateCalls.mapNotNull(CaCall::toDeclarationSymbol)
+                candidates.singleOrNull()
+                    ?: candidates.singleOrNull { it.matchesTarget(target) }
+                    ?: candidates.singleOrNull { it.matchesNavigationTarget(target) }
+            }
+
+            null -> null
+        }
+        // 调用级解析在宏生成的成员调用上可能返回接收者构造器；文档符号必须先取被调用名称的引用解析结果。
+        val callReference = callExpression.calleeReference() as? CjReferenceExpression
+        val referenceSymbol = (callReference ?: target as? CjReferenceExpression)
+            ?.resolveToSymbol() as? CaDeclarationSymbol
+        val symbol = referenceSymbol ?: callSymbol ?: if (declaration is CjDeclaration && declaration.isPhysical) {
+            declaration.symbol as? CaDeclarationSymbol
+        } else {
+            null
+        } ?: return@analyze null
+        QUICK_DOCUMENTATION_TRACE.info(
+            "resolve call=${callExpression.text} target=${target.javaClass.simpleName}:${target.text.take(60)} " +
+                "callSymbol=${callSymbol?.javaClass?.simpleName} referenceSymbol=${referenceSymbol?.javaClass?.simpleName} " +
+                "selected=${symbol.javaClass.simpleName}",
+        )
+        buildString {
+            renderCangJieSymbol(symbol, declaration, quickNavigation)
+        }
+    }
+}
+
+private val QUICK_DOCUMENTATION_TRACE = Logger.getInstance("org.cangnova.cangjie.ide.documentation.CangJieDocumentationTarget")
+
+/** 调用解析候选的声明符号是文档渲染所需的稳定语义来源。 */
+private fun CaCall.toDeclarationSymbol(): CaDeclarationSymbol? =
+    (this as? CaCallableMemberCall<*, *>)
+        ?.partiallyAppliedSymbol
+        ?.signature
+        ?.symbol as? CaDeclarationSymbol
+
+private fun CaDeclarationSymbol.matchesTarget(target: PsiElement): Boolean =
+    psi?.isEquivalentTo(target) == true
+
+private fun CaDeclarationSymbol.matchesNavigationTarget(target: PsiElement): Boolean =
+    psi?.navigationElement?.isEquivalentTo(target.navigationElement) == true
 
 internal fun PsiElement?.isModifier(): Boolean =
     this != null &&
@@ -236,9 +354,10 @@ private fun renderCDoc(
 }
 
 context(_: CaSession)
-private fun getContainerInfo(element: CjElement): HtmlChunk {
-    val containingSymbol =  element.symbol
-    val fqName = (containingSymbol as? CaClassLikeSymbol)?.classId?.asFqNameString()
+private fun getContainerInfo(element: CjElement, symbol: CaSymbol): HtmlChunk {
+    val classLikeSymbol = symbol as? CaClassLikeSymbol
+        ?: symbol.containingDeclaration as? CaClassLikeSymbol
+    val fqName = classLikeSymbol?.classId?.asFqNameString()
         ?: (element.containingFile as? CjFile)?.packageFqName?.takeIf { !it.isRoot }?.asString()
 
     val fqNameSection = fqName?.let {
@@ -253,7 +372,7 @@ private fun getContainerInfo(element: CjElement): HtmlChunk {
         HtmlChunk.fragment(
             HtmlChunk.tag("icon").attr(
                 "src",
-                "CangJieBaseResourcesIcons.ClassCangJie"
+                CangJieQuickDocumentationIcons.classIconSource(),
             ),
             HtmlChunk.nbsp(),
             HtmlChunk.raw(link.toString()),
@@ -266,7 +385,10 @@ private fun getContainerInfo(element: CjElement): HtmlChunk {
 
         ?.let {
             HtmlChunk.fragment(
-                HtmlChunk.tag("icon").attr("src", "CangJieBaseResourcesIcons.CangJie_file"),
+                HtmlChunk.tag("icon").attr(
+                    "src",
+                    CangJieQuickDocumentationIcons.fileIconSource(),
+                ),
                 HtmlChunk.nbsp(),
                 HtmlChunk.text(it),
                 HtmlChunk.br()
@@ -306,7 +428,7 @@ private fun @receiver:Nls StringBuilder.renderCangJieSymbol(
         }
 
         if (passContainerInfo) {
-            getContainerInfo(declaration).toString().takeIf { it.isNotBlank() }?.let { info ->
+            getContainerInfo(declaration, symbol).toString().takeIf { it.isNotBlank() }?.let { info ->
                 containerInfo {
                     append(info)
                 }

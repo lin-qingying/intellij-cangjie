@@ -1,6 +1,12 @@
+import org.jetbrains.intellij.platform.gradle.extensions.IntelliJPlatformDependenciesExtension
+
 plugins {
     id("cangjie.intellij-module")
 }
+
+dependencies.extensions
+    .getByType(IntelliJPlatformDependenciesExtension::class.java)
+    .plugin("com.redhat.devtools.lsp4ij:${providers.gradleProperty("lsp4ijPluginVersion").get()}")
 
 dependencies {
     implementation(project(":modules:foundation"))
@@ -16,7 +22,4 @@ dependencies {
     compileOnly(libs.cangjieAnalysisApiForIde)
     compileOnly(libs.cangjieAnalysisApiCfirForIde)
 
-    intellijPlatform {
-        plugins("com.redhat.devtools.lsp4ij:0.19.2")
-    }
 }

@@ -23,16 +23,6 @@
   -->
 
 <idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude">
-    <dependencies>
-
-
-        <plugin id="com.intellij.modules.json"/>
-        <plugin id="org.toml.lang"/>
-
-
-    </dependencies>
-
-
     <!-- 注册 CJPM 项目提供者 -->
     <extensions defaultExtensionNs="org.cangnova.cangjie.project">
         <projectProvider implementation="org.cangnova.cangjie.cjpm.project.CjpmProjectProvider"/>

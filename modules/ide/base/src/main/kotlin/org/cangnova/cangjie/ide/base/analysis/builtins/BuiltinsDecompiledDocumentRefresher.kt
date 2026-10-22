@@ -1,5 +1,7 @@
 package org.cangnova.cangjie.ide.base.analysis.builtins
 
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
@@ -30,6 +32,27 @@ object BuiltinsDecompiledDocumentRefresher {
         builtinsFiles.forEach { virtualFile ->
             reloadCachedDocument(project, virtualFile, fileDocumentManager)
         }
+    }
+
+    /**
+     * 把 [refresh] 排到当前事件处理之后、且没有模态对话框时执行。
+     *
+     * SDK 变更消息由设置对话框的 Apply 同步派发，而 Apply 自身运行在 write-intent read 中；
+     * 此时 [PsiManager.dropPsiCaches] 只能“升级”成写锁，会一直等待后台正在执行的长读动作
+     * （例如宏语义快照的整模块 raw CFIR 构建），导致 EDT 冻结。
+     * 延后到对话框关闭后再刷新，避免与 Apply 的锁升级路径叠加。
+     */
+    fun scheduleRefresh(project: Project) {
+        if (project.isDisposed) return
+
+        ApplicationManager.getApplication().invokeLater(
+            {
+                if (!project.isDisposed) {
+                    refresh(project)
+                }
+            },
+            ModalityState.nonModal(),
+        )
     }
 
     private fun reloadCachedDocument(

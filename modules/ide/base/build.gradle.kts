@@ -1,14 +1,16 @@
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+import org.jetbrains.intellij.platform.gradle.extensions.IntelliJPlatformDependenciesExtension
 
 plugins {
     id("cangjie.intellij-module")
 }
 
-dependencies {
-    intellijPlatform {
+dependencies.extensions
+    .getByType(IntelliJPlatformDependenciesExtension::class.java)
+    .apply {
         testFramework(TestFrameworkType.Platform)
+        bundledModules("com.intellij.modules.jcef")
     }
-}
 
 dependencies {
     implementation(project(":modules:foundation"))
