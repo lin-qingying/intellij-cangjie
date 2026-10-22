@@ -18,36 +18,40 @@ package org.cangnova.cangjie.macro.references
 
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
-import org.cangnova.cangjie.idea.references.CjSimpleReference
+import org.cangnova.cangjie.idea.references.CjSimpleNameReference
 import org.cangnova.cangjie.name.Name
 import org.cangnova.cangjie.name.FqName
+import org.cangnova.cangjie.lexer.CjTokens
+import org.cangnova.cangjie.psi.CjImportAlias
 import org.cangnova.cangjie.psi.CjImportItem
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjMacroDeclaration
 import org.cangnova.cangjie.psi.CjMacroExpression
+import org.cangnova.cangjie.psi.CjNameReferenceExpression
 import org.cangnova.cangjie.psi.CjPsiUtil
-import org.cangnova.cangjie.lexer.CjTokens
 import org.cangnova.cangjie.references.CangJiePsiReferenceProviderContributor
 
-/** 把宏表达式的 callee 接入仓颉统一引用服务。 */
-class CjMacroReferenceProvider : CangJiePsiReferenceProviderContributor<CjMacroExpression> {
-    override val elementClass: Class<CjMacroExpression>
-        get() = CjMacroExpression::class.java
+/** 把宏 callee 名称 PSI 接入仓颉统一引用服务，使光标引用查找与宏语法节点对齐。 */
+class CjMacroReferenceProvider : CangJiePsiReferenceProviderContributor<CjNameReferenceExpression> {
+    override val elementClass: Class<CjNameReferenceExpression>
+        get() = CjNameReferenceExpression::class.java
 
-    override val referenceProvider: CangJiePsiReferenceProviderContributor.ReferenceProvider<CjMacroExpression>
-        get() = CangJiePsiReferenceProviderContributor.ReferenceProvider { expression ->
-            if (expression.macroReferenceName() == null) {
+    override val referenceProvider: CangJiePsiReferenceProviderContributor.ReferenceProvider<CjNameReferenceExpression>
+        get() = CangJiePsiReferenceProviderContributor.ReferenceProvider { referenceExpression ->
+            val macroExpression = referenceExpression.macroExpressionOrNull()
+            if (macroExpression == null || referenceExpression.macroReferenceName() == null) {
                 emptyList()
             } else {
-                listOf(CjMacroCallReference(expression))
+                listOf(CjMacroCallReference(referenceExpression, macroExpression))
             }
         }
 }
 
-/** 宏调用引用以宏表达式为宿主，范围精确覆盖 callee，解析按仓颉 macro-import 语义裁剪。 */
+/** 宏调用引用以光标实际命中的 callee 名称为宿主，并按仓颉 macro-import 语义解析。 */
 private class CjMacroCallReference(
-    expression: CjMacroExpression,
-) : CjSimpleReference<CjMacroExpression>(expression) {
+    expression: CjNameReferenceExpression,
+    private val macroExpression: CjMacroExpression,
+) : CjSimpleNameReference(expression) {
     private val macroName: String = requireNotNull(expression.macroReferenceName())
 
     override val resolvesByNames: Collection<Name>
@@ -56,25 +60,50 @@ private class CjMacroCallReference(
             return buildSet {
                 add(Name.identifier(macroName))
                 targets.mapNotNullTo(this) { it.name?.let(Name::identifier) }
-                MacroDeclarationIndex.allVisible(expression.project)
+                MacroDeclarationIndex.allVisible(macroExpression.project)
                     .asSequence()
                     .filter { it.declaration in targets }
                     .mapTo(this) { Name.identifier(it.visibleFqName.shortName().asString()) }
             }
         }
 
-    override fun getCanonicalText(): String = expression.referenceExpression?.text.orEmpty()
+    override fun getCanonicalText(): String = expression.text
 
-    override fun getRangeInElement(): TextRange {
-        val reference = requireNotNull(expression.referenceExpression)
-        return reference.textRange.shiftRight(-expression.textRange.startOffset)
+    override fun getRangeInElement(): TextRange = TextRange(0, expression.textLength)
+
+    override fun canBeReferenceTo(candidateTarget: PsiElement): Boolean = when (candidateTarget) {
+        is CjMacroDeclaration -> true
+        is CjImportAlias -> getImportAlias()?.let { alias ->
+            alias == candidateTarget || alias.manager.areElementsEquivalent(alias, candidateTarget)
+        } == true
+        else -> false
     }
 
-    override fun canBeReferenceTo(candidateTarget: PsiElement): Boolean = candidateTarget is CjMacroDeclaration
+    override fun getImportAlias(): CjImportAlias? {
+        val targets = resolveTargetElements().filterIsInstance<CjMacroDeclaration>().toSet()
+        if (targets.isEmpty()) return null
+
+        val visibleMacros = MacroDeclarationIndex.allVisible(expression.project)
+            .filter { it.declaration in targets }
+        return macroExpression.containingCjFile.importDirectivesItem
+            .filterIsInstance<CjImportItem>()
+            .firstOrNull { item ->
+                val importedFqName = item.importedFqName ?: return@firstOrNull false
+                item.isValidImport &&
+                    !item.isAllUnder &&
+                    item.alias != null &&
+                    item.aliasName == expression.referencedName &&
+                    visibleMacros.any { visibleMacro ->
+                        visibleMacro.visibleFqName == importedFqName &&
+                            (item.organizationName == null || visibleMacro.organizationName == item.organizationName)
+                    }
+            }
+            ?.alias
+    }
 
     override fun resolveTargetElements(): Collection<PsiElement> {
-        val file = expression.containingCjFile
-        val referenceText = expression.referenceExpression?.text?.let(::normalizeMacroReference) ?: return emptyList()
+        val file = macroExpression.containingCjFile
+        val referenceText = expression.text.let(::normalizeMacroReference)
         val imports = file.importDirectivesItem.filterIsInstance<CjImportItem>()
         val indexNames = buildSet {
             add(macroName)
@@ -165,8 +194,14 @@ private fun isImportedMacroTarget(
 }
 
 /** Qualified macro callee 的最后一个 identifier 才是宏名；NameReference 的 name 不是路径解析器。 */
-private fun CjMacroExpression.macroReferenceName(): String? =
-    referenceExpression?.text?.substringAfterLast('.')?.let(CjPsiUtil::unquoteIdentifier)
+private fun CjNameReferenceExpression.macroReferenceName(): String? =
+    text.substringAfterLast('.')
+        .let(CjPsiUtil::unquoteIdentifier)
+        .takeIf(String::isNotEmpty)
+
+/** 只有宏表达式直接持有的 callee PSI 才由宏引用 provider 处理。 */
+private fun CjNameReferenceExpression.macroExpressionOrNull(): CjMacroExpression? =
+    (parent as? CjMacroExpression)?.takeIf { it.referenceExpression === this }
 
 private fun normalizeMacroReference(referenceText: String): String =
     referenceText.split('.').joinToString(".", transform = CjPsiUtil::unquoteIdentifier)

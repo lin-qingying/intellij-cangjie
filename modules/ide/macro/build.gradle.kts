@@ -1,13 +1,16 @@
+import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+import org.jetbrains.intellij.platform.gradle.extensions.IntelliJPlatformDependenciesExtension
+
 plugins {
     id("cangjie.intellij-module")
 }
 
-dependencies {
-    intellijPlatform {
-        testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
-        plugins("com.redhat.devtools.lsp4ij:0.19.2")
+dependencies.extensions
+    .getByType(IntelliJPlatformDependenciesExtension::class.java)
+    .apply {
+        testFramework(TestFrameworkType.Platform)
+        plugin("com.redhat.devtools.lsp4ij:${providers.gradleProperty("lsp4ijPluginVersion").get()}")
     }
-}
 
 dependencies {
     implementation(project(":modules:foundation"))

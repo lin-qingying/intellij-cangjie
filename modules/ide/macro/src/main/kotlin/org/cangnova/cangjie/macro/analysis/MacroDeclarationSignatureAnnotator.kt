@@ -19,65 +19,98 @@ package org.cangnova.cangjie.macro.analysis
 import com.intellij.lang.annotation.AnnotationHolder
 import com.intellij.lang.annotation.Annotator
 import com.intellij.lang.annotation.HighlightSeverity
+import com.intellij.openapi.util.TextRange
+import com.intellij.psi.PsiComment
+import com.intellij.psi.PsiErrorElement
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiWhiteSpace
+import com.intellij.psi.util.PsiTreeUtil
 import org.cangnova.cangjie.lexer.CjTokens
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjMacroDeclaration
+import org.cangnova.cangjie.psi.CjParameter
+import org.cangnova.cangjie.psi.psiUtil.nextLeaf
 
 /** 校验宏声明所在包、对外可见性以及编译器支持的 Tokens 函数签名。 */
 class MacroDeclarationSignatureAnnotator : Annotator {
 
     override fun annotate(element: PsiElement, holder: AnnotationHolder) {
         val declaration = element as? CjMacroDeclaration ?: return
-        val name = declaration.name ?: "<unnamed>"
+        val nameIdentifier = declaration.nameIdentifier ?: return
+        val name = declaration.name ?: return
         val packageDirective = (declaration.containingFile as? CjFile)?.packageDirective
 
         if (packageDirective?.isMacroPackage != true) {
             report(
                 holder,
-                declaration.nameIdentifier ?: declaration,
+                nameIdentifier,
                 "macro.declaration.package.required",
                 name,
             )
         }
 
         if (!declaration.hasModifier(CjTokens.PUBLIC_KEYWORD)) {
-            report(
-                holder,
-                declaration.nameIdentifier ?: declaration,
-                "macro.declaration.public.required",
-                name,
-            )
-        }
-
-        val parameters = declaration.valueParameters
-        if (parameters.size !in SUPPORTED_PARAMETER_COUNTS) {
-            report(
-                holder,
-                declaration.valueParameterList ?: declaration,
-                "macro.declaration.parameter.count",
-                name,
-            )
-        }
-
-        for (parameter in parameters) {
-            if (parameter.typeReference?.text != TOKENS_TYPE) {
+            declaration.node.findChildByType(CjTokens.MACRO_KEYWORD)?.psi?.let { macroKeyword ->
                 report(
                     holder,
-                    parameter.typeReference ?: parameter,
-                    "macro.declaration.parameter.type",
-                    parameter.name ?: "?",
+                    macroKeyword,
+                    "macro.declaration.public.required",
                     name,
                 )
             }
-            if (parameter.isNamed) {
+        }
+
+        val parameters = declaration.valueParameters
+        val parameterList = declaration.valueParameterList
+        val parameterCountIsSupported = parameters.size in SUPPORTED_PARAMETER_COUNTS
+        val parameterListIsSyntacticallyBroken = parameterList?.let {
+            PsiTreeUtil.findChildOfType(it, PsiErrorElement::class.java) != null
+        } ?: true
+        val reportParameterCount = !parameterCountIsSupported &&
+            !parameterListIsSyntacticallyBroken &&
+            parameterList?.rightParenthesis != null
+        if (reportParameterCount) {
+            val countAnchor = when (parameters.size) {
+                0 -> parameterList?.rightParenthesis?.nextLeaf(::isSignificantLeaf)
+                else -> parameters.firstOrNull()?.let(::macroParameterBegin)
+            }
+            if (countAnchor != null) {
                 report(
                     holder,
-                    parameter.nameIdentifier ?: parameter,
-                    "macro.declaration.parameter.named",
+                    TextRange(countAnchor.textRange.startOffset, countAnchor.textRange.startOffset + 1),
+                    if (parameters.isEmpty()) {
+                        "macro.declaration.parameter.empty"
+                    } else {
+                        "macro.declaration.parameter.too.many"
+                    },
                     name,
                 )
+            }
+        }
+
+        if (!reportParameterCount) {
+            for (parameter in parameters) {
+                val parameterName = parameter.name ?: continue
+                val parameterType = parameter.typeReference
+                if (parameterType != null && parameterType.text != TOKENS_TYPE) {
+                    report(
+                        holder,
+                        parameterType,
+                        "macro.declaration.parameter.type",
+                        parameterName,
+                        name,
+                    )
+                }
+                if (parameter.isNamed) {
+                    val namedMarker = parameter.node.findChildByType(CjTokens.EXCL)?.psi ?: continue
+                    report(
+                        holder,
+                        namedMarker,
+                        "macro.declaration.parameter.named",
+                        name,
+                    )
+                }
             }
         }
 
@@ -92,6 +125,23 @@ class MacroDeclarationSignatureAnnotator : Annotator {
         }
     }
 
+    /** 映射 cjc FuncParam.begin：先取最早修饰符，否则取参数名之后的首个语法 token。 */
+    private fun macroParameterBegin(parameter: CjParameter): PsiElement? {
+        val modifierList = parameter.modifierList
+        if (modifierList != null) {
+            return firstSignificantLeaf(modifierList)
+        }
+        return parameter.nameIdentifier?.nextLeaf(::isSignificantLeaf)
+    }
+
+    private fun firstSignificantLeaf(element: PsiElement): PsiElement? {
+        var leaf = element
+        while (leaf.firstChild != null) leaf = leaf.firstChild
+        return if (isSignificantLeaf(leaf)) leaf else leaf.nextLeaf(::isSignificantLeaf)
+    }
+
+    private fun isSignificantLeaf(element: PsiElement): Boolean = element !is PsiWhiteSpace && element !is PsiComment
+
     private fun report(
         holder: AnnotationHolder,
         range: PsiElement,
@@ -102,6 +152,18 @@ class MacroDeclarationSignatureAnnotator : Annotator {
             HighlightSeverity.ERROR,
             CangJieMacroBundle.message(messageKey, *parameters),
         ).range(range.textRange).create()
+    }
+
+    private fun report(
+        holder: AnnotationHolder,
+        range: TextRange,
+        messageKey: String,
+        vararg parameters: Any,
+    ) {
+        holder.newAnnotation(
+            HighlightSeverity.ERROR,
+            CangJieMacroBundle.message(messageKey, *parameters),
+        ).range(range).create()
     }
 
     private companion object {

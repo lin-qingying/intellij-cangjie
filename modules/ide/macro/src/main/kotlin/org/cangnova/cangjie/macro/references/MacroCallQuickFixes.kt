@@ -148,7 +148,7 @@ private class AddMacroPackageImportIntentionAction(
     override fun isAvailable(project: Project, editor: Editor?, file: PsiFile?): Boolean {
         val expression = expressionPointer.element ?: return false
         val cjFile = expression.containingFile as? CjFile ?: return false
-        return expression.isValid && expression.mainReference?.multiResolve(false).orEmpty()
+        return expression.isValid && expression.referenceExpression?.mainReference?.multiResolve(false).orEmpty()
             .none { it.element is org.cangnova.cangjie.psi.CjMacroDeclaration } &&
             !MacroImportEditor.hasEquivalentImport(cjFile, macroPackage, organizationName, macroFqName)
     }
@@ -183,7 +183,7 @@ private class ChangeMacroNameIntentionAction(
         val expression = expressionPointer.element ?: return false
         if (!expression.isValid || expression.referenceExpression !is CjSimpleNameExpression ||
             CjMacroReferenceNames.unquote(expression.referenceExpression?.text.orEmpty()) != originalName ||
-            expression.mainReference?.multiResolve(false).orEmpty()
+            expression.referenceExpression?.mainReference?.multiResolve(false).orEmpty()
                 .any { it.element is org.cangnova.cangjie.psi.CjMacroDeclaration }
         ) return false
 

@@ -57,6 +57,7 @@ import org.cangnova.cangjie.result.CjResult
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import java.io.File
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicReference
 
@@ -152,9 +153,11 @@ class LspMacroServerProvider(private val project: Project) :
                 // Step 1: 按需编译宏包
                 // Windows 下 LSPMacroServer 加载 DLL 后会持有文件锁，导致链接器无法覆写输出文件。
                 // 重新编译前必须先关闭服务端以释放所有已加载的宏动态库文件锁。
-                if (options.autoCompileMacros) {
+                val compiledMacroLibPaths = if (options.autoCompileMacros) {
                     resetClient()
                     compileMacros(options, file)
+                } else {
+                    emptyList()
                 }
 
                 // Step 2: 确保服务端已启动
@@ -165,7 +168,7 @@ class LspMacroServerProvider(private val project: Project) :
 
                 // Step 3: 加载宏动态库（必须成功才能进行展开）
                 // 直接扫描项目输出目录查找已编译的宏库，与 cjc 引擎保持一致
-                val macroLibPaths = findMacroLibsFromProjectOutput(sdk)
+                val macroLibPaths = (compiledMacroLibPaths + findMacroLibsFromProjectOutput(sdk)).distinct()
                 if (macroLibPaths.isEmpty()) {
                     return@withContext CjResult.Err(
                         MacroExpansionError.CompilerUnavailable(CangJieMacroBundle.message("macro.error.no.macro.libs"))
@@ -406,15 +409,29 @@ class LspMacroServerProvider(private val project: Project) :
         }
     }
 
-    private suspend fun compileMacros(options: MacroExpansionOptions, file: VirtualFile? = null) {
+    private suspend fun compileMacros(options: MacroExpansionOptions, file: VirtualFile? = null): List<String> {
         val compilationService = MacroCompilationService.getInstance(project)
-        if (!compilationService.isAvailable()) return
+        if (!compilationService.isAvailable()) return emptyList()
+        val macroLibraryExtension = CjProjectSdkConfig.getInstance(project).getProjectSdk()?.macroLibExtension
+            ?: return emptyList()
         val compileOptions = MacroCompilationOptions(
             forceRecompile = options.forceRecompile,
             timeoutMs = options.timeoutMs / 2,
             parallel = true,
         )
-        compilationService.compileAllMacrosInProject(compileOptions)
+        return when (val result = compilationService.compileAllMacrosInProject(compileOptions)) {
+            is CjResult.Ok -> result.ok.outputFiles
+                .filter { path ->
+                    val fileName = path.fileName.toString()
+                    fileName.startsWith("lib-macro_") &&
+                        fileName.endsWith(".$macroLibraryExtension")
+                }
+                .map(Path::toString)
+            is CjResult.Err -> {
+                logger.warn("宏包自动编译失败: ${result.err.message}")
+                emptyList()
+            }
+        }
     }
 
     /**
@@ -487,7 +504,7 @@ class LspMacroServerProvider(private val project: Project) :
                     filePath = file.path,
                     startOffset = extracted.startOffset,
                     endOffset = extracted.endOffset,
-                    expandedText = lspResult.toExpandedText(),
+                    expandedText = normalizeMacroLineSeparators(lspResult.toExpandedText()),
                     macroName = extracted.callInfo.idName,
                     diagnostics = diagnostics,
                     source = MacroExpansionSource.Engine(LspMacroServerEngine),
@@ -891,10 +908,18 @@ class LspMacroServerProvider(private val project: Project) :
         val directory = File(dir)
         if (!directory.exists() || !directory.isDirectory) return emptyList()
         val ext = sdk.macroLibExtension
-        return directory.listFiles()
-            ?.filter { it.name.startsWith("lib-macro_") && it.name.endsWith(".$ext") }
-            ?.map { it.absolutePath }
-            ?: emptyList()
+        return runCatching {
+            Files.walk(directory.toPath()).use { paths ->
+                paths
+                    .filter(Files::isRegularFile)
+                    .filter { path ->
+                        val fileName = path.fileName.toString()
+                        fileName.startsWith("lib-macro_") && fileName.endsWith(".$ext")
+                    }
+                    .map(Path::toString)
+                    .toList()
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun resolveExecutable(sdk: CjSdk): File {

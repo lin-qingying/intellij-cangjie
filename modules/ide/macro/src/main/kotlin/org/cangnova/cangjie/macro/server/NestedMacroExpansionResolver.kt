@@ -13,6 +13,7 @@ package org.cangnova.cangjie.macro.server
 import com.intellij.openapi.util.TextRange
 import org.cangnova.cangjie.macro.server.protocol.MacroMsgCodec
 import org.cangnova.cangjie.macro.service.MacroExpansionContribution
+import org.cangnova.cangjie.macro.service.normalizeMacroLineSeparators
 
 /**
  * 递归展开引擎共享的算法：生产环境提供 PSI/LSP 适配器，测试提供确定性协议响应。
@@ -29,12 +30,15 @@ internal class NestedMacroExpansionResolver(
         depth: Int,
         timeoutMs: Long,
     ): NestedMacroExpansion {
-        if (depth > maxNestingDepth || text.isBlank()) return NestedMacroExpansion(text, emptyList())
+        val normalizedText = normalizeMacroLineSeparators(text)
+        if (depth > maxNestingDepth || normalizedText.isBlank()) {
+            return NestedMacroExpansion(normalizedText, emptyList())
+        }
 
-        val extractedCalls = extractCalls(text, macroLibs, depth)
-        if (extractedCalls.isEmpty()) return NestedMacroExpansion(text, emptyList())
+        val extractedCalls = extractCalls(normalizedText, macroLibs, depth)
+        if (extractedCalls.isEmpty()) return NestedMacroExpansion(normalizedText, emptyList())
 
-        val calls = selectOutermostCalls(text, extractedCalls)
+        val calls = selectOutermostCalls(normalizedText, extractedCalls)
 
         val callInfos = calls.map { it.callInfo.copy(parentNames = parentNames) }
         val results = expandCalls(callInfos, timeoutMs, depth)
@@ -45,7 +49,7 @@ internal class NestedMacroExpansionResolver(
             .filter { (_, result) -> result.isSuccess }
             .map { (call, result) ->
                 val nested = resolve(
-                    text = result.toExpandedText(),
+                    text = normalizeMacroLineSeparators(result.toExpandedText()),
                     macroLibs = macroLibs,
                     parentNames = parentNames + call.callInfo.idName,
                     depth = depth + 1,
@@ -59,7 +63,7 @@ internal class NestedMacroExpansionResolver(
         val orderedReplacements = replacements.sortedBy { it.startOffset }
 
         // 逆序替换保留原始 PSI 偏移；贡献区间则按升序累计已替换文本的长度差。
-        val expandedText = StringBuilder(text)
+        val expandedText = StringBuilder(normalizedText)
         orderedReplacements.asReversed().forEach { replacement ->
             expandedText.replace(replacement.startOffset, replacement.endOffset, replacement.expansion.text)
         }
@@ -92,7 +96,7 @@ internal class NestedMacroExpansionResolver(
             }
         }
 
-        return NestedMacroExpansion(expandedText.toString(), contributions)
+        return NestedMacroExpansion(normalizeMacroLineSeparators(expandedText.toString()), contributions)
     }
 
     /** 同一轮只提交最外层调用；它的展开结果会重新解析并处理内部调用。 */

@@ -46,7 +46,7 @@ class MacroContextAnnotator : Annotator {
         if (DumbService.isDumb(expression.project)) return
 
         val expectedArity = if (expression.attr == null) PLAIN_MACRO_ARITY else ATTRIBUTE_MACRO_ARITY
-        val declarations = expression.mainReference
+        val declarations = expression.referenceExpression?.mainReference
             ?.multiResolve(false)
             ?.mapNotNull { it.element as? CjMacroDeclaration }
             ?.filter { it.valueParameters.size == expectedArity }

@@ -32,7 +32,6 @@ import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
@@ -45,7 +44,7 @@ import org.cangnova.cangjie.macro.service.MacroDiagnostic
 import org.cangnova.cangjie.macro.service.MacroSourcePosition
 import org.cangnova.cangjie.macro.service.MacroExpansionResult
 import org.cangnova.cangjie.macro.ui.MacroExpansionPanel
-import org.cangnova.cangjie.macro.ui.disposeExpansionPanelOnClose
+import org.cangnova.cangjie.macro.ui.showMacroExpansionPopup
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjMacroExpression
 
@@ -222,16 +221,7 @@ class MacroCallSiteAnnotator : Annotator {
                     expandedLength,
                     sourceContext,
                 )
-                val popup = JBPopupFactory.getInstance()
-                    .createComponentPopupBuilder(panel, panel.getPreferredFocusableComponent())
-                    .setTitle(CangJieMacroBundle.message("macro.expansion.popup.title"))
-                    .setResizable(true)
-                    .setMovable(true)
-                    .setFocusable(true)
-                    .setRequestFocus(true)
-                    .createPopup()
-                popup.disposeExpansionPanelOnClose(panel::dispose)
-                popup.showCenteredInCurrentWindow(project)
+                showMacroExpansionPopup(project, panel)
             }
         })
     }

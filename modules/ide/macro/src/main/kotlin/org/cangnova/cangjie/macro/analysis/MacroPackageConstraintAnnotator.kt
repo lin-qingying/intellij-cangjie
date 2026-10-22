@@ -34,7 +34,7 @@ class MacroPackageConstraintAnnotator : Annotator {
         val expression = element as? CjMacroExpression ?: return
         if (expression.hasDeclarationInput || DumbService.isDumb(expression.project)) return
 
-        val declarations = expression.mainReference?.multiResolve(false)
+        val declarations = expression.referenceExpression?.mainReference?.multiResolve(false)
             .orEmpty()
             .mapNotNull { it.element as? CjMacroDeclaration }
             .distinct()

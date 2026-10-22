@@ -187,7 +187,7 @@ internal class MacroExpansionServiceImpl(private val project: Project) : MacroEx
         val startedNanos = System.nanoTime()
         val sourceDocumentModificationStamp = cache.documentModificationStamp(file)
         val preferredEngineId = MacroExpansionSettings.getInstance(project).preferredEngineId
-        if (options.useCache && !options.forceRecompile) {
+        if (options.useCache && !options.forceRecompile && !options.forceRefresh) {
             cache.get(file, offset, options, preferredEngineId)?.let { cached ->
                 logger.debug("缓存命中: ${file.path}:$offset")
                 val result = cached.asCachedResult()
@@ -248,7 +248,7 @@ internal class MacroExpansionServiceImpl(private val project: Project) : MacroEx
         val startedNanos = System.nanoTime()
         val sourceDocumentModificationStamp = cache.documentModificationStamp(file)
         val preferredEngineId = MacroExpansionSettings.getInstance(project).preferredEngineId
-        if (options.useCache && !options.forceRecompile) {
+        if (options.useCache && !options.forceRecompile && !options.forceRefresh) {
             cache.getForFile(file, options, preferredEngineId)?.let { cached ->
                 logger.debug("文件缓存命中: ${file.path}")
                 val results = cached.map { r ->

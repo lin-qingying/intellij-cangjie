@@ -1,15 +1,16 @@
 package org.cangnova.cangjie.macro.analysis
 
-import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.util.PsiModificationTracker
 import com.intellij.util.concurrency.AppExecutorUtil
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.CangJieCompilerSettingsTracker
@@ -26,6 +27,7 @@ import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroDemandClassificati
 import org.cangnova.cangjie.cfir.resolve.providers.macro.PreMacroRawBuildResult
 import org.cangnova.cangjie.cfir.resolve.providers.macro.bindMacroImports
 import org.cangnova.cangjie.cfir.resolve.providers.macro.buildMacroSymbolIndex
+import org.cangnova.cangjie.cfir.session.beginAnnotationMetadataRegistryGeneration
 import org.cangnova.cangjie.cfir.session.ensureAnnotationMetadataRegistry
 import org.cangnova.cangjie.config.CompilerConfiguration
 import org.cangnova.cangjie.config.addCangJieSourceRoot
@@ -49,11 +51,13 @@ import org.cangnova.cangjie.frontend.pipeline.macroCompilationCacheContext
 import org.cangnova.cangjie.frontend.pipeline.macroCompilerEnvironment
 import org.cangnova.cangjie.frontend.pipeline.prepareMacroArtifactDefinitionsForExpansion
 import org.cangnova.cangjie.macro.process.LspMacroServerMacroExecutor
+import org.cangnova.cangjie.macro.compiler.IntelliJMacroCompilerCommandRunner
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import java.util.Collections
 import java.util.IdentityHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 为源码 LL-CFIR session 异步构造并发布宏语义快照。
@@ -67,30 +71,43 @@ internal class LLCfirMacroSessionConfigurator : LLCfirSessionConfigurator {
         val resolvableSession = session as? LLCfirResolvableModuleSession ?: return
         if (!session.isValid || session.project.isDisposed) return
 
+        val taskStartedOrCancellationClaimed = AtomicBoolean()
         val task = AppExecutorUtil.getAppExecutorService().submit {
+            if (!taskStartedOrCancellationClaimed.compareAndSet(false, true)) return@submit
             runConstruction(resolvableSession, sourceModule)
         }
-        Disposer.register(session.requestDisposable(), Disposable { task.cancel(true) })
+        Disposer.register(resolvableSession.requestDisposable(), Disposable {
+            task.cancel(true)
+            if (taskStartedOrCancellationClaimed.compareAndSet(false, true)) {
+                MacroSemanticHighlightingRefreshService.getInstance(resolvableSession.project)
+                    .finishConstruction(resolvableSession)
+            }
+        })
     }
 
     private fun runConstruction(session: LLCfirResolvableModuleSession, sourceModule: CaSourceModule) {
-        runMacroSemanticSnapshotConstructionUntilStable(
-            shouldContinue = {
-                session.isValid && !session.project.isDisposed && !Thread.currentThread().isInterrupted
-            },
-            waitForInputStabilization = {
-                LOG.info(
-                    "Macro semantic snapshot input changed during construction for " +
-                        "${session.caModule.moduleDescription}; recapturing after input stabilization",
-                )
-                try {
-                    Thread.sleep(INPUT_STABILIZATION_DELAY_MILLIS)
-                } catch (interrupted: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                }
-            },
-        ) {
-            runConstructionAttempt(session, sourceModule)
+        try {
+            runMacroSemanticSnapshotConstructionUntilStable(
+                shouldContinue = {
+                    session.isValid && !session.project.isDisposed && !Thread.currentThread().isInterrupted
+                },
+                waitForInputStabilization = {
+                    LOG.info(
+                        "Macro semantic snapshot input changed during construction for " +
+                            "${session.caModule.moduleDescription}; recapturing after input stabilization",
+                    )
+                    try {
+                        Thread.sleep(INPUT_STABILIZATION_DELAY_MILLIS)
+                    } catch (interrupted: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
+                },
+            ) {
+                runConstructionAttempt(session, sourceModule)
+            }
+        } finally {
+            MacroSemanticHighlightingRefreshService.getInstance(session.project)
+                .finishConstruction(session)
         }
     }
 
@@ -99,28 +116,28 @@ internal class LLCfirMacroSessionConfigurator : LLCfirSessionConfigurator {
         sourceModule: CaSourceModule,
     ): MacroSnapshotConstructionAttempt {
         try {
+            val revisionBeforeBuild = ReadAction.compute<MacroSemanticSnapshotInputRevision?, RuntimeException> {
+                if (!session.isValid || session.project.isDisposed) return@compute null
+                session.beginAnnotationMetadataRegistryGeneration()
+                capturedRevision(session)
+            } ?: return MacroSnapshotConstructionAttempt.COMPLETED
+
+            // 逐文件读访问构建，不把整模块构建包进单个读动作：
+            // 否则 EDT 上的写动作（SDK 变更后的 dropPsiCaches 等）会等待全部文件构建完成，冻结 UI。
+            val pre = session.buildPreMacroRawBuildResultForModule() ?: run {
+                LOG.warn(
+                    "Macro semantic snapshot input is unavailable for ${session.caModule.moduleDescription}: " +
+                        "the source module has no complete pre-macro raw CFIR input",
+                )
+                return MacroSnapshotConstructionAttempt.COMPLETED
+            }
+
             val capturedInput = ReadAction.compute<CapturedInput?, RuntimeException> {
                 if (!session.isValid || session.project.isDisposed) return@compute null
-                val pre = session.buildPreMacroRawBuildResultForModule() ?: run {
-                    LOG.warn(
-                        "Macro semantic snapshot input is unavailable for ${session.caModule.moduleDescription}: " +
-                            "the source module has no complete pre-macro raw CFIR input",
-                    )
-                    return@compute null
-                }
-                val sdk = CjProjectSdkConfig.getInstance(session.project).getProjectSdk()
                 CapturedInput(
-                    pre = pre,
                     roots = collectRoots(sourceModule),
-                    sdk = sdk,
-                    revision = MacroSemanticSnapshotInputRevision(
-                        psiModificationCount = PsiModificationTracker.getInstance(session.project).modificationCount,
-                        projectRootModificationCount = ProjectRootManager.getInstance(session.project).modificationCount,
-                        compilerSettingsModificationCount = CangJieCompilerSettingsTracker
-                            .getInstance(session.project)
-                            .modificationCount,
-                        projectSdkId = sdk?.id,
-                    ),
+                    sdk = CjProjectSdkConfig.getInstance(session.project).getProjectSdk(),
+                    revision = capturedRevision(session),
                 )
             }
 
@@ -129,7 +146,11 @@ internal class LLCfirMacroSessionConfigurator : LLCfirSessionConfigurator {
                 return MacroSnapshotConstructionAttempt.COMPLETED
             }
 
-            if (!stableInput.isCurrent(session) || Thread.currentThread().isInterrupted) {
+            // 构建期间插入的写动作会改变 revision，此时本次快照输入已不完整，需要重新捕获。
+            if (revisionBeforeBuild != stableInput.revision ||
+                !stableInput.isCurrent(session) ||
+                Thread.currentThread().isInterrupted
+            ) {
                 return MacroSnapshotConstructionAttempt.INPUT_CHANGED
             }
 
@@ -143,7 +164,6 @@ internal class LLCfirMacroSessionConfigurator : LLCfirSessionConfigurator {
             compilerConfiguration.macroConstructionReadAccess = IntelliJMacroConstructionReadAccess
             session.ensureAnnotationMetadataRegistry()
 
-            val pre = stableInput.pre
             val classification = MacroDemandClassification.create(pre)
             session.register(MacroDemandClassification::class, classification)
 
@@ -173,7 +193,7 @@ internal class LLCfirMacroSessionConfigurator : LLCfirSessionConfigurator {
                 preConstructionDiagnostics = artifactPreparation.diagnostics,
             )
 
-            val successfulResult = result as? MacroConstructionResult.Success ?: run {
+            val recordableResult = result as? MacroConstructionResult.Recordable ?: run {
                 val surfacesById = result.registry.originSurfaceById
                 val details = result.registry.diagnostics.joinToString(separator = "; ") { diagnostic ->
                     val surface = diagnostic.originSurfaceId?.let(surfacesById::get)
@@ -192,34 +212,49 @@ internal class LLCfirMacroSessionConfigurator : LLCfirSessionConfigurator {
                 )
                 return MacroSnapshotConstructionAttempt.COMPLETED
             }
-            return ReadAction.compute<MacroSnapshotConstructionAttempt, RuntimeException> {
-                if (!stableInput.isCurrent(session)) {
-                    return@compute MacroSnapshotConstructionAttempt.INPUT_CHANGED
-                }
-                session.publishMacroSemanticSnapshot(pre, successfulResult).also { published ->
-                    if (published) {
-                        val sourcePaths = pre.files.mapNotNull { file ->
-                            (file.sourceFileIdentity as? CjFile)?.let { sourceFile ->
-                                sourceFile.virtualFile?.path ?: sourceFile.name
-                            }
-                        }
-                        val macroSurfaces = pre.allSurfaces.joinToString { surface ->
-                            "${surface.qualifiedName?.asString() ?: "<unresolved>"}@${surface.sourceRange?.startOffset}"
-                        }
-                        LOG.info(
-                            "Published macro semantic snapshot for ${session.caModule.moduleDescription}; " +
-                                "sourceFiles=$sourcePaths; macroSurfaces=[$macroSurfaces]; " +
-                                "expandedFiles=${successfulResult.recordableFiles.files.size}; " +
-                                "generatedSources=${successfulResult.registry.generatedSourceOriginById.size}; " +
-                                "refreshing highlighting for ${pre.files.size} source files",
-                        )
-                        scheduleHighlightingRefresh(session, pre)
-                    } else {
-                        LOG.warn("Macro semantic snapshot did not match its source session for ${session.caModule.moduleDescription}")
+            if (!ReadAction.compute<Boolean, RuntimeException> { stableInput.isCurrent(session) }) {
+                return MacroSnapshotConstructionAttempt.INPUT_CHANGED
+            }
+            val preparedSnapshot = session.prepareMacroSemanticSnapshot(pre, recordableResult) ?: run {
+                LOG.warn("Macro semantic snapshot could not be prepared for ${session.caModule.moduleDescription}")
+                return MacroSnapshotConstructionAttempt.COMPLETED
+            }
+
+            // 预构建整模块索引已经结束；在 EDT 写访问屏障内等待现有分析读者退出，再原子切换语义视图与关联缓存。
+            var publishAttempt: Boolean? = null
+            ApplicationManager.getApplication().invokeAndWait(
+                Runnable {
+                    publishAttempt = WriteAction.compute<Boolean?, RuntimeException> {
+                        if (!stableInput.isCurrent(session)) return@compute null
+                        session.publishMacroSemanticSnapshot(pre, recordableResult, preparedSnapshot)
+                    }
+                },
+                ModalityState.defaultModalityState(),
+            )
+            val published = publishAttempt ?: return MacroSnapshotConstructionAttempt.INPUT_CHANGED
+
+            if (published) {
+                val sourcePaths = pre.files.mapNotNull { file ->
+                    (file.sourceFileIdentity as? CjFile)?.let { sourceFile ->
+                        sourceFile.virtualFile?.path ?: sourceFile.name
                     }
                 }
-                MacroSnapshotConstructionAttempt.COMPLETED
+                val macroSurfaces = pre.allSurfaces.joinToString { surface ->
+                    "${surface.qualifiedName?.asString() ?: "<unresolved>"}@${surface.sourceRange?.startOffset}"
+                }
+                LOG.info(
+                    "Published macro semantic snapshot for ${session.caModule.moduleDescription}; " +
+                        "sourceFiles=$sourcePaths; macroSurfaces=[$macroSurfaces]; " +
+                        "constructionResult=${result::class.simpleName}; " +
+                        "expandedFiles=${recordableResult.recordableFiles.files.size}; " +
+                        "generatedSources=${recordableResult.registry.generatedSources.size}; " +
+                        "scheduling highlighting refresh for ${pre.files.size} source files",
+                )
+                scheduleHighlightingRefresh(session, pre)
+            } else {
+                LOG.warn("Macro semantic snapshot did not match its source session for ${session.caModule.moduleDescription}")
             }
+            return MacroSnapshotConstructionAttempt.COMPLETED
         } catch (cancelled: ProcessCanceledException) {
             LOG.debug("Macro semantic snapshot task canceled for ${session.caModule.moduleDescription}", cancelled)
             throw cancelled
@@ -237,19 +272,18 @@ internal class LLCfirMacroSessionConfigurator : LLCfirSessionConfigurator {
         }
     }
 
-    /** 快照发布发生在首轮 daemon 分析之后时，重启整组源码文件的高亮以消费同一份已发布快照。 */
+    /** 快照发布后交由项目级 daemon 协调器合并源码文件的下一轮分析请求。 */
     private fun scheduleHighlightingRefresh(
         session: LLCfirResolvableModuleSession,
         pre: PreMacroRawBuildResult,
     ) {
-        val sourceFiles = pre.files.mapNotNull { it.sourceFileIdentity as? CjFile }
-        if (sourceFiles.isEmpty()) return
-
-        ApplicationManager.getApplication().invokeLater({
-            if (!session.isValid || session.project.isDisposed) return@invokeLater
-            val daemonCodeAnalyzer = DaemonCodeAnalyzer.getInstance(session.project)
-            sourceFiles.filter { it.isValid }.forEach { file -> daemonCodeAnalyzer.restart(file) }
-        }, ModalityState.any())
+        val sourceFiles = ReadAction.compute<Set<VirtualFile>, RuntimeException> {
+            pre.files.mapNotNullTo(linkedSetOf()) { file ->
+                (file.sourceFileIdentity as? CjFile)?.virtualFile
+            }
+        }
+        MacroSemanticHighlightingRefreshService.getInstance(session.project)
+            .scheduleRefresh(session, sourceFiles)
     }
 
     @OptIn(CompilerConfiguration.Internals::class)
@@ -279,7 +313,9 @@ internal class LLCfirMacroSessionConfigurator : LLCfirSessionConfigurator {
 
             if (usableSdk != null) {
                 addClasspathRoot(usableSdk.stdlibPath.toString())
-                macroPackageCompilationOrchestrator = ExternalCjcMacroPackageCompilationOrchestrator()
+                macroPackageCompilationOrchestrator = ExternalCjcMacroPackageCompilationOrchestrator(
+                    commandRunner = IntelliJMacroCompilerCommandRunner,
+                )
                 macroExecutorFactory = org.cangnova.cangjie.frontend.pipeline.MacroExecutorFactory {
                     LspMacroServerMacroExecutor(
                         macroServerPath = usableSdk.getExecutable("LSPMacroServer", "tools", "bin").toString(),
@@ -319,8 +355,18 @@ internal class LLCfirMacroSessionConfigurator : LLCfirSessionConfigurator {
         return ModuleRoots(sourceRoots.toList(), classpathRoots.toList())
     }
 
+    /** 记录快照输入依赖的 PSI / 根目录 / 编译设置 / SDK 版本，用于判定构建期间输入是否变化。 */
+    private fun capturedRevision(session: LLCfirResolvableModuleSession): MacroSemanticSnapshotInputRevision =
+        MacroSemanticSnapshotInputRevision(
+            psiModificationCount = PsiModificationTracker.getInstance(session.project).modificationCount,
+            projectRootModificationCount = ProjectRootManager.getInstance(session.project).modificationCount,
+            compilerSettingsModificationCount = CangJieCompilerSettingsTracker
+                .getInstance(session.project)
+                .modificationCount,
+            projectSdkId = CjProjectSdkConfig.getInstance(session.project).getProjectSdk()?.id,
+        )
+
     private data class CapturedInput(
-        val pre: org.cangnova.cangjie.cfir.resolve.providers.macro.PreMacroRawBuildResult,
         val roots: ModuleRoots,
         val sdk: CjSdk?,
         val revision: MacroSemanticSnapshotInputRevision,
