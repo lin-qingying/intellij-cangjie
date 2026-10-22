@@ -29,7 +29,7 @@ pluginManagement {
 }
 
 plugins {
-    id("org.jetbrains.intellij.platform.settings") version "2.10.5"
+    id("org.jetbrains.intellij.platform.settings") version "2.19.0"
     id("org.gradle.toolchains.foojay-resolver-convention") version "0.5.0"
 }
 // 工作树通过显式路径接入上游；普通 checkout 保留相邻主仓库的默认布局。
@@ -117,7 +117,7 @@ val resolvedGitHubPackagesToken = requireGitHubPackagesCredential(
 )
 
 dependencyResolutionManagement {
-    repositoriesMode = RepositoriesMode.PREFER_SETTINGS
+    repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
 
     repositories {
         // 优先解析本地发布产物，支持与主仓库联调：
@@ -129,6 +129,12 @@ dependencyResolutionManagement {
         mavenLocal()
         mavenCentral()
         maven { url = uri("https://maven.pkg.jetbrains.space/kotlin/p/kotlin/kotlin-dependencies") }
+        maven {
+            url = uri("https://packages.jetbrains.team/maven/p/ij/intellij-dependencies")
+            content {
+                includeGroup("org.jetbrains.jediterm")
+            }
+        }
         maven {
             url = uri("https://repo.huaweicloud.com/repository/maven/")
             content {
@@ -166,8 +172,6 @@ dependencyResolutionManagement {
         }
     }
 }
-
-include(":product:idea-plugin")
 
 include(":modules:foundation")
 include(":modules:domain:toolchain")
