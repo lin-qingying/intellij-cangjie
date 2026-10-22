@@ -177,15 +177,15 @@
 ```
 
 ```bash
-./gradlew :product:idea-plugin:test
+./gradlew test
 ```
 
 ```bash
-./gradlew :product:idea-plugin:buildPlugin
+./gradlew buildPlugin
 ```
 
 ```bash
-./gradlew :product:idea-plugin:verifyPlugin
+./gradlew verifyPlugin
 ```
 
 受影响 LSP 回归：

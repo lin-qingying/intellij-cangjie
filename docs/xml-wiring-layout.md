@@ -2,21 +2,15 @@
 
 ## Main entry
 
-`plugin.xml` -> `META-INF/cangjie-all.xml`
+`product/idea-plugin/src/main/resources/META-INF/plugin.xml` includes the descriptor aggregator from each Gradle module. The root plugin project composes those module resources into the classic plugin JAR, so the `xi:include` resources share the plugin class loader.
 
 ## Wiring domains
 
-- `cangjie-product.xml`: startup, configurables, and host product services
-- `cangjie-language-shell.xml`: parser definition and language shell
-- `cangjie-editor.xml`: editor handlers and editor shell
-- `cangjie-ide-features.xml`: highlighting and other IDE-facing integrations
-- `cangjie-extensionPoints.xml`: host extension points
-- `cangjie-project.xml` / `cangjie-dependency.xml` / `cangjie-toolchain.xml`: project-side integrations
-- `cangjie-run.xml`: run integration
-- `cangjie-debugger.xml`: debugger integration
-- `cangjie-analysis-entry.xml`: upstream analysis include only
+- `org.cangnova.cangjie.domain.*.xml`: domain module aggregators
+- `org.cangnova.cangjie.ide.*.xml`: IDE module aggregators
+- `META-INF/*.xml`: individual extension and service registration groups owned by each module
 
 ## Rule
 
-Each XML should describe one responsibility domain.
+Each registration file should describe one responsibility domain. A module aggregator may include its registrations, while the main plugin descriptor only declares plugin identity dependencies and includes module aggregators.
 No historical “catch-all” implementation registration should remain.

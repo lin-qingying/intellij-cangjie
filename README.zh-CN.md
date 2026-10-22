@@ -63,10 +63,10 @@ settings 构建需要通过 Gradle 属性或环境变量提供 `GITHUB_PACKAGES_
 ./gradlew build
 
 # 在 IDE 沙箱中运行插件
-./gradlew :product:idea-plugin:runIde
+./gradlew runIde
 
 # 构建插件分发包
-./gradlew :product:idea-plugin:buildPlugin
+./gradlew buildPlugin
 ```
 
  
