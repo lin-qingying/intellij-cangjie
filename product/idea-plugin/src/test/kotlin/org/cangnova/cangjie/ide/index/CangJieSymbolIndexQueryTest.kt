@@ -34,7 +34,7 @@ import kotlin.test.assertTrue
  *
  * 验的是「写侧 + 读侧 + 注册」整条链：夹具把一个**未打开**的文件放进项目，然后只按前缀查索引。
  *
- * **为什么在产品级夹具跑**：服务的注册在 `modules/ide/base` 的 `cangjie-decompiled.xml` 里，而那条描述符链由**产品描述符** include（`/org.cangnova.cangjie.ide.base.xml`）。在 `:modules:ide:base:test` 里没有这层装配，`CaSymbolIndexQueryService` 会解析不到（实测报 "Cannot find service"），所以这条端到端用例必须在 `product:idea-plugin` 跑。
+ * **为什么在产品级夹具跑**：服务的注册在 `modules/ide/base` 的 `cangjie-decompiled.xml` 里，而那条描述符链由**产品描述符** include（`/org.cangnova.cangjie.ide.base.xml`）。在 `:modules:ide:base:test` 里没有这层装配，`CaSymbolIndexQueryService` 会解析不到（实测报 "Cannot find service"），所以这条端到端用例必须在根产品插件的测试 source set 中运行。
  * 三条边界各有用例钉死：
  * - **只收顶层**：嵌套类与局部函数不得出现（它们不该作为跨包候选被召回）；
  * - **extend 内声明不入**：extend 成员只在 extend 可见处成立；
