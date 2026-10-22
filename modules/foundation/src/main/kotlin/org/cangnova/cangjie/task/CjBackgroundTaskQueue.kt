@@ -119,6 +119,9 @@ class CjBackgroundTaskQueue {
     @Volatile
     private var isDisposed: Boolean = false
 
+    /** 串行化提交顺序，不用于保护状态或覆盖任务执行和取消。 */
+    private val submissionLock = Any()
+
     /**
      * 释放队列资源
      *
@@ -126,19 +129,28 @@ class CjBackgroundTaskQueue {
      * 调用此方法后，队列将不再可用。
      */
     fun dispose() {
-        isDisposed = true
+        val (tasks, runningTasks) = synchronized(this) {
+            if (isDisposed) return
+
+            isDisposed = true
+            val pendingTasks = cancelableTasks.toList()
+            cancelableTasks.clear()
+            val synchronousTasks = synchronousTasks.toList()
+            this.synchronousTasks.clear()
+            pendingTasks to synchronousTasks
+        }
+
         processor.clear()
-        cancelAll()
+        tasks.forEach(BackgroundableTaskData::cancel)
+        runningTasks.forEach(SynchronousTaskData::cancel)
     }
 
-    /**
-     * 可取消的任务列表
-     *
-     * 保存所有正在排队或运行的任务，用于按类型取消或全部取消。
-     * 访问此列表必须在 `@Synchronized` 方法中进行。
-     */
-    // Guarded by self object monitor (@Synchronized)
+    /** 保存排队或运行中的异步任务；访问必须持有队列实例锁。 */
+    // Guarded by synchronized(this).
     private val cancelableTasks: MutableList<BackgroundableTaskData> = mutableListOf()
+
+    /** 单元测试同步任务也参与类型取消与项目释放，不只记录它们的进度指示器。 */
+    private val synchronousTasks: MutableSet<SynchronousTaskData> = mutableSetOf()
 
     /**
      * 队列是否为空
@@ -160,31 +172,22 @@ class CjBackgroundTaskQueue {
      *
      * @param taskType 要取消的任务类型
      */
-    @Synchronized
     fun cancelTasks(taskType: CangJieTask.TaskType) {
-        cancelableTasks.removeIf { data ->
-            if (data.task is CangJieTask && taskType.canCancelOther(data.task.taskType)) {
-                data.cancel()
-                true
-            } else {
-                false
-            }
+        val (tasksToCancel, synchronousTasksToCancel) = synchronized(this) {
+            cancelableTasks.filter { data -> isCancelableBy(taskType, data.task) } to
+                synchronousTasks.filter { data -> isCancelableBy(taskType, data.task) }
+        }
+        tasksToCancel.forEach(BackgroundableTaskData::cancel)
+        synchronousTasksToCancel.forEach(SynchronousTaskData::cancel)
+
+        synchronized(this) {
+            cancelableTasks.removeAll(tasksToCancel.toSet())
+            synchronousTasks.removeAll(synchronousTasksToCancel.toSet())
         }
     }
 
-    /**
-     * 取消所有任务
-     *
-     * 取消队列中的所有任务，包括正在等待和正在运行的任务。
-     * 此方法在 [dispose] 时被调用。
-     */
-    @Synchronized
-    private fun cancelAll() {
-        for (task in cancelableTasks) {
-            task.cancel()
-        }
-        cancelableTasks.clear()
-    }
+    private fun isCancelableBy(taskType: CangJieTask.TaskType, task: Task.Backgroundable): Boolean =
+        (task as? CangJieTask)?.let { taskType.canCancelOther(it.taskType) } == true
 
     /**
      * 在当前线程同步运行任务（仅用于单元测试）
@@ -195,10 +198,29 @@ class CjBackgroundTaskQueue {
      * @param task 要执行的任务
      * @throws IllegalStateException 如果不在单元测试模式
      */
-    private fun runTaskInCurrentThread(task: Task.Backgroundable) {
+    private fun registerSynchronousTask(task: Task.Backgroundable): SynchronousTaskData? {
+        val synchronousTask = SynchronousTaskData(task, EmptyProgressIndicator())
+        synchronized(this) {
+            if (isDisposed) return null
+            synchronousTasks += synchronousTask
+        }
+        return synchronousTask
+    }
+
+    private fun runTaskInCurrentThread(task: Task.Backgroundable, synchronousTask: SynchronousTaskData) {
         check(isUnitTestMode)
         val pm = ProgressManager.getInstance() as ProgressManagerImpl
-        pm.runProcessWithProgressInCurrentThread(task, EmptyProgressIndicator(), ModalityState.NON_MODAL)
+        try {
+            pm.runProcessWithProgressInCurrentThread(
+                task,
+                synchronousTask.indicator,
+                ModalityState.NON_MODAL,
+            )
+        } finally {
+            synchronized(this) {
+                synchronousTasks -= synchronousTask
+            }
+        }
     }
 
     /**
@@ -218,21 +240,41 @@ class CjBackgroundTaskQueue {
      *
      * @param task 要执行的后台任务
      */
-    @Synchronized
     fun run(task: Task.Backgroundable) {
         if (isUnitTestMode && task is CangJieTask && task.runSyncInUnitTests) {
-            runTaskInCurrentThread(task)
-        } else {
-            LOG.debug("Scheduling task $task")
-            if (task is CangJieTask) {
+            // 同步任务可能等待 EDT；不得在持有队列状态锁时运行任务。
+            val synchronousTask = synchronized(submissionLock) {
+                if (isDisposed) return
                 cancelTasks(task.taskType)
+                registerSynchronousTask(task)
+            } ?: return
+            runTaskInCurrentThread(task, synchronousTask)
+        } else {
+            synchronized(submissionLock) {
+                val (tasksToCancel, synchronousTasksToCancel) = synchronized(this) {
+                    if (isDisposed) return
+                    if (task is CangJieTask) {
+                        cancelableTasks.filter { data -> isCancelableBy(task.taskType, data.task) } to
+                            synchronousTasks.filter { data -> isCancelableBy(task.taskType, data.task) }
+                    } else {
+                        emptyList<BackgroundableTaskData>() to emptyList<SynchronousTaskData>()
+                    }
+                }
+                tasksToCancel.forEach(BackgroundableTaskData::cancel)
+                synchronousTasksToCancel.forEach(SynchronousTaskData::cancel)
+
+                synchronized(this) {
+                    cancelableTasks.removeAll(tasksToCancel.toSet())
+                    synchronousTasks.removeAll(synchronousTasksToCancel.toSet())
+                    if (isDisposed) return
+
+                    LOG.debug("Scheduling task $task")
+                    val data = BackgroundableTaskData(task, ::onFinish)
+                    // 非 CangJieTask 也登记，项目释放时才能统一取消。
+                    cancelableTasks += data
+                    processor.add(data)
+                }
             }
-            val data = BackgroundableTaskData(task, ::onFinish)
-
-            // Add to cancelable tasks even if the task is not [CjTaskExt] b/c it still can be canceled by [cancelAll]
-            cancelableTasks += data
-
-            processor.add(data)
         }
     }
 
@@ -243,9 +285,17 @@ class CjBackgroundTaskQueue {
      *
      * @param data 已完成的任务数据
      */
-    @Synchronized
     private fun onFinish(data: BackgroundableTaskData) {
-        cancelableTasks.remove(data)
+        synchronized(this) {
+            cancelableTasks.remove(data)
+        }
+    }
+
+    private class SynchronousTaskData(
+        val task: Task.Backgroundable,
+        val indicator: EmptyProgressIndicator,
+    ) {
+        fun cancel() = indicator.cancel()
     }
 
     /**

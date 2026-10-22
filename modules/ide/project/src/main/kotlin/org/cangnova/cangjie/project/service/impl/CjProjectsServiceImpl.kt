@@ -38,8 +38,10 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.RootsChangeRescanningInfo
 import com.intellij.openapi.project.ex.ProjectEx
 import com.intellij.openapi.project.guessProjectDir
+import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.roots.ex.ProjectRootManagerEx
 import com.intellij.openapi.util.EmptyRunnable
+import com.intellij.util.Alarm
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
@@ -70,6 +72,7 @@ import org.cangnova.cangjie.utils.*
 import org.jdom.Element
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
+import java.util.concurrent.atomic.AtomicBoolean
 
 
 /**
@@ -124,6 +127,21 @@ internal class CjProjectsServiceImpl(
     override val intellijProject: Project,
     @Suppress("UNUSED_PARAMETER") private val cs: CoroutineScope
 ) : CjProjectsService, PersistentStateComponent<Element>, Disposable {
+
+    /**
+     * 合并启动期重复的索引重建请求。
+     *
+     * workspace 同步会在启动阶段反复调用 [requestStubIndexRebuild]（实测单次启动 18 次），
+     * 每次都是 `TOTAL_RESCAN`，会把 VFS 全量扫描与后续索引重建重复排队。
+     * 这里做两层收敛：窗口内合并同一批请求；roots 指纹未变化时直接跳过。
+     */
+    private val stubIndexRebuildAlarm: Alarm by lazy { Alarm(Alarm.ThreadToUse.POOLED_THREAD, this) }
+    private val stubIndexRebuildScheduled = AtomicBoolean(false)
+
+    /**
+     * 上一次真正执行重建时的 source roots 指纹；用于跳过没有根变化的重复请求。
+     */
+    private var lastStubIndexRebuildRoots: List<String>? = null
 
     /**
      * 项目提供者缓存
@@ -280,7 +298,10 @@ internal class CjProjectsServiceImpl(
                     override fun projectSdkChanged(event: CjProjectSdkConfigChangedEvent) {
                         CangJieProjectStructureProviderService.getInstance(intellijProject)
                             .incOutOfBlockModificationCount()
-                        BuiltinsDecompiledDocumentRefresher.refresh(intellijProject)
+                        // 该回调可能由设置对话框 Apply 同步派发（write-intent read 内）。
+                        // 直接重建 builtins PSI 会申请写锁并与后台长读动作互等，冻结 EDT；
+                        // 这里只登记刷新，等对话框关闭后再执行。
+                        BuiltinsDecompiledDocumentRefresher.scheduleRefresh(intellijProject)
                         refreshProject()
                     }
                 },
@@ -572,31 +593,50 @@ internal class CjProjectsServiceImpl(
      *
      * 在工作空间模型同步完成后调用，重新索引之前延迟构建的 stub。
      * 使用协程异步执行，避免阻塞主线程。
+     *
+     * 启动期同一批同步会产生大量重复请求，因此这里先做窗口期合并；真正执行前再比较
+     * source roots 指纹，没有变化就跳过——没有新的根就没有需要重新索引的内容。
      */
     private fun requestStubIndexRebuild() {
-        // 在协程中异步执行索引重建请求
-
-        try {
-
-
-            // invokeAndWaitIfNeeded 会自动处理 EDT 线程切换
-            // 不需要 withContext(Dispatchers.EDT)，避免嵌套调度
-            invokeAndWaitIfNeeded {
-                runWriteAction {
-                    runWithNonLightProject(intellijProject) {
-                        val rootManager = ProjectRootManagerEx.getInstanceEx(intellijProject)
-                        rootManager.makeRootsChange(
-                            EmptyRunnable.getInstance(),
-                            RootsChangeRescanningInfo.TOTAL_RESCAN
-                        )
-                    }
-                }
-            }
-
-            log.info("Stub index rebuild requested after workspace initialization")
-        } catch (e: Exception) {
-            log.error("Failed to request stub index rebuild", e)
+        if (!stubIndexRebuildScheduled.compareAndSet(false, true)) {
+            return
         }
+
+        stubIndexRebuildAlarm.addRequest(
+            {
+                stubIndexRebuildScheduled.set(false)
+                try {
+                    val roots = ProjectRootManager.getInstance(intellijProject)
+                        .contentSourceRoots
+                        .map { it.path }
+                        .sorted()
+                    if (roots == lastStubIndexRebuildRoots) {
+                        log.debug("Skip stub index rebuild: source roots are unchanged")
+                        return@addRequest
+                    }
+
+                    // invokeAndWaitIfNeeded 会自动处理 EDT 线程切换
+                    // 不需要 withContext(Dispatchers.EDT)，避免嵌套调度
+                    invokeAndWaitIfNeeded {
+                        runWriteAction {
+                            runWithNonLightProject(intellijProject) {
+                                val rootManager = ProjectRootManagerEx.getInstanceEx(intellijProject)
+                                rootManager.makeRootsChange(
+                                    EmptyRunnable.getInstance(),
+                                    RootsChangeRescanningInfo.TOTAL_RESCAN
+                                )
+                            }
+                        }
+                    }
+
+                    lastStubIndexRebuildRoots = roots
+                    log.info("Stub index rebuild requested after workspace initialization")
+                } catch (e: Exception) {
+                    log.error("Failed to request stub index rebuild", e)
+                }
+            },
+            STUB_INDEX_REBUILD_COALESCE_DELAY_MS,
+        )
     }
 
 
@@ -749,6 +789,13 @@ internal class CjProjectsServiceImpl(
          * 系统属性：是否在创建时禁用项目刷新
          */
         const val CANGJIE_DISABLE_PROJECT_REFRESH_ON_CREATION: String = "cangjie.disable.project.refresh.on.creation"
+
+        /**
+         * 索引重建请求的合并窗口（毫秒）。
+         *
+         * 启动期 workspace 同步会连续触发多次请求，窗口内的重复请求合并为一次全量 rescan。
+         */
+        private const val STUB_INDEX_REBUILD_COALESCE_DELAY_MS = 1_000
     }
 }
 

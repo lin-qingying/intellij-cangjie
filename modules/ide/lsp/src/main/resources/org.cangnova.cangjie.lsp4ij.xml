@@ -24,10 +24,6 @@
 
 <idea-plugin>
 
-    <dependencies>
-        <plugin id="com.redhat.devtools.lsp4ij"/>
-    </dependencies>
-
     <projectListeners>
         <!-- 监听项目同步事件，在项目刷新成功后重启 LSP 服务器 -->
         <listener
