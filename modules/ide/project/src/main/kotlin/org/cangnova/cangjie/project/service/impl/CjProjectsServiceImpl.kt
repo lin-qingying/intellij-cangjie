@@ -62,7 +62,6 @@ import org.cangnova.cangjie.project.service.GeneratedFilesHolder
 import org.cangnova.cangjie.project.service.ModifyProjectsOptions
 import org.cangnova.cangjie.project.task.CangJieProjectSyncTask
 import org.cangnova.cangjie.project.workspace.CjWorkspaceModelSync
-import org.cangnova.cangjie.projectStructure.CangJieProjectStructureProviderService
 import org.cangnova.cangjie.result.CjProcessResult
 import org.cangnova.cangjie.task.taskQueue
 import org.cangnova.cangjie.toolchain.api.CANGJIE_PROJECT_SDK_CONFIG_TOPIC
@@ -296,8 +295,6 @@ internal class CjProjectsServiceImpl(
                 CANGJIE_PROJECT_SDK_CONFIG_TOPIC,
                 object : CjProjectSdkConfigListener {
                     override fun projectSdkChanged(event: CjProjectSdkConfigChangedEvent) {
-                        CangJieProjectStructureProviderService.getInstance(intellijProject)
-                            .incOutOfBlockModificationCount()
                         // 该回调可能由设置对话框 Apply 同步派发（write-intent read 内）。
                         // 直接重建 builtins PSI 会申请写锁并与后台长读动作互等，冻结 EDT；
                         // 这里只登记刷新，等对话框关闭后再执行。
