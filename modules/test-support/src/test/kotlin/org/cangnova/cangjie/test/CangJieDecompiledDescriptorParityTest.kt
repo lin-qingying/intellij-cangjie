@@ -21,6 +21,9 @@ import kotlin.test.assertTrue
  *    `stubElementTypeHolder` 允许不同。
  *
  * 描述符以类路径资源方式读取（IDE 侧是资源目录，主仓侧是复合构建替换进来的项目资源），不依赖 jar 解包。
+ *
+ * 同类约束同样适用于 Analysis API 描述符对：主仓 `cangjie-analysis-api-cfir.xml` 与 IDE 仓
+ * `cangjie-ide-analysis-api-cfir.xml` 也是一份手抄镜像，见 [ideAnalysisCfirDescriptorMirrorsMainDescriptor]。
  */
 class CangJieDecompiledDescriptorParityTest {
     /**
@@ -82,6 +85,82 @@ class CangJieDecompiledDescriptorParityTest {
             "IDE descriptor registrations drifted from the main descriptor; onlyInMain=${mainRegistrations - ideRegistrations} onlyInIde=${ideRegistrations - mainRegistrations}",
         )
     }
+
+    // ------------------------------------------------------------------ Analysis API 描述符对
+
+    /**
+     * Analysis API 描述符对不得漂移：主仓注册的能力 IDE 侧必须逐项有对应项。
+     *
+     * 为什么需要这条约束：IDE 侧 `cangjie-ide-analysis-api-cfir.xml` 是主仓
+     * `cangjie-analysis-api-cfir.xml` 的**手抄镜像**而非 `xi:include`（IDE 需要专属的
+     * `CaIdePlatformSettings` / OpenTelemetry 后端，且不能透传 CLI 专用的 decompiled 服务）。
+     * 手抄必然漂移，而漂移的表现是静默的：headless 的 analysis 测试加载主仓描述符，全绿；
+     * IDE 沙箱加载 IDE 描述符，能力缺失。
+     *
+     * 真实事故：`CaCfirCDocReference$Provider` 曾只在主仓注册。`CDocName.getReferences()` 的唯一
+     * 来源是按 `elementClass` 分发的 contributor，而 `CaCfirSimpleNameReference$Provider` 的
+     * `elementClass` 是 `CjSimpleNameExpression`，不覆盖 `CDocName`，于是 IDE 里文档注释链接全部失效，
+     * 但 `AnalysisApiCDocTest` 三条用例仍然通过。
+     *
+     * 反向不约束：IDE 可以多出 IDE 专属注册，但必须落在 [IDE_ONLY_ANALYSIS_CFIR_REGISTRATIONS] 里，
+     * 避免“顺手多加一条”绕过本用例。
+     */
+    @Test
+    fun ideAnalysisCfirDescriptorMirrorsMainDescriptor() {
+        val main = assertNotNull(
+            parse(MAIN_ANALYSIS_CFIR_DESCRIPTOR),
+            "`$MAIN_ANALYSIS_CFIR_DESCRIPTOR` must be on the test classpath",
+        )
+        val ide = assertNotNull(
+            parse(IDE_ANALYSIS_CFIR_DESCRIPTOR),
+            "`$IDE_ANALYSIS_CFIR_DESCRIPTOR` must be on the test classpath",
+        )
+
+        val mainRegistrations = main.registrations.map(::registrationKey).toSet()
+        val ideRegistrations = ide.registrations.map(::registrationKey).toSet()
+
+        val onlyInMain = mainRegistrations - ideRegistrations
+        assertTrue(
+            onlyInMain.isEmpty(),
+            "IDE Analysis API 描述符漏注册了主仓能力，沙箱会静默缺功能：" +
+                onlyInMain.joinToString(separator = "\n  ", prefix = "\n  "),
+        )
+
+        val onlyInIde = ideRegistrations - mainRegistrations
+        val unexpectedIdeOnly = onlyInIde.filterNot { key -> key in IDE_ONLY_ANALYSIS_CFIR_REGISTRATIONS }
+        assertTrue(
+            unexpectedIdeOnly.isEmpty(),
+            "IDE Analysis API 描述符出现了未经登记的 IDE 专属项；若确实需要，请加入 " +
+                "IDE_ONLY_ANALYSIS_CFIR_REGISTRATIONS 并说明理由：" +
+                unexpectedIdeOnly.joinToString(separator = "\n  ", prefix = "\n  "),
+        )
+
+        assertEquals(
+            main.extensionPoints,
+            ide.extensionPoints,
+            "Analysis API 描述符的 extension point 声明必须逐项一致",
+        )
+    }
+
+    /**
+     * 注册项的去重标识：`实现类 / 服务接口 / 扩展点名`，忽略属性书写顺序。
+     *
+     * 与 [normalize] 的区别：这里不折叠 builtins provider，因为 Analysis API 描述符对必须逐项对齐，
+     * 任何实现类差异都属于漂移。
+     *
+     * 不把标识再包成 `Registration` 再比较：那样会让 `"key"` 这个属性名本身参与相等性，
+     * 所有条目退化成同一个值，漏注册就永远检不出来。
+     *
+     * `registryKey` 这类没有上述属性的条目退化为「标签 + 全部属性」：两侧逐字相同才算匹配，
+     * 真实差异会以带属性的形式暴露出来，而不是被折叠成一个空 key。
+     */
+    private fun registrationKey(registration: Registration): String =
+        registration.attributes["implementation"]
+            ?: registration.attributes["implementationClass"]
+            ?: registration.attributes["serviceInterface"]
+            ?: registration.attributes["serviceImplementation"]
+            ?: registration.attributes["qualifiedName"]
+            ?: "${registration.tag}:${registration.attributes.toSortedMap()}"
 
     // ------------------------------------------------------------------ 模型
 
@@ -221,6 +300,29 @@ class CangJieDecompiledDescriptorParityTest {
 
         /** IDE `.cjo` 描述符在类路径上的位置。 */
         const val IDE_DESCRIPTOR = "META-INF/cangjie-decompiled.xml"
+
+        /** 主仓 Analysis API (CFIR) 描述符在类路径上的位置。 */
+        const val MAIN_ANALYSIS_CFIR_DESCRIPTOR = "META-INF/analysis-api/cangjie-analysis-api-cfir.xml"
+
+        /** IDE Analysis API (CFIR) 描述符在类路径上的位置。 */
+        const val IDE_ANALYSIS_CFIR_DESCRIPTOR = "META-INF/cangjie-ide-analysis-api-cfir.xml"
+
+        /**
+         * Analysis API 描述符对里允许 IDE 侧独有的注册项。
+         *
+         * 键取 [registrationKey] 的口径（优先 `serviceInterface`，其次 `implementation`）。
+         * 每一项都必须是“IDE 宿主确实需要、headless 主仓不需要”的，而不是把漂移登记成白名单：
+         * - `CaPlatformSettings` → IDE 用 `CaIdePlatformSettings`（库声明走 STUBS）；主仓描述符不注册该服务，
+         *   改由 standalone 装配与测试 configurator 各自提供；
+         * - `CangJieOpenTelemetryProvider`（实现 `CangJieGlobalOpenTelemetryProvider`）→ IDE 复用平台已初始化的
+         *   全局 OpenTelemetry 实例，headless 侧没有该实例；
+         * - `CaIdeStatisticsStartupActivity` → 工程打开后启动统计收集，属于 IDE 生命周期。
+         */
+        val IDE_ONLY_ANALYSIS_CFIR_REGISTRATIONS = setOf(
+            "org.cangnova.cangjie.analysis.api.platform.CaPlatformSettings",
+            "org.cangnova.cangjie.analysis.api.platform.statistics.CangJieOpenTelemetryProvider",
+            "org.cangnova.cangjie.ide.base.analysisApiPlatform.CaIdeStatisticsStartupActivity",
+        )
 
         /** 测试宿主插件描述符；IDE 侧描述符集合从这里引用的生产描述符出发。 */
         const val TEST_HOST_DESCRIPTOR = "META-INF/plugin.xml"
