@@ -25,6 +25,7 @@
 @file:OptIn(
     CaNonPublicApi::class,
     CjNonPublicApi::class,
+    CjImplementationDetail::class,
 )
 
 package org.cangnova.cangjie.ide.documentation
@@ -33,9 +34,7 @@ import com.intellij.codeInsight.documentation.DocumentationManagerUtil
 import com.intellij.codeInsight.navigation.targetPresentation
 import com.intellij.lang.documentation.DocumentationSettings
 import com.intellij.model.Pointer
-import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.util.text.HtmlChunk
-import com.intellij.openapi.util.text.StringUtil
 import com.intellij.platform.backend.documentation.DocumentationResult
 import com.intellij.platform.backend.documentation.DocumentationTarget
 import com.intellij.platform.backend.presentation.TargetPresentation
@@ -55,17 +54,16 @@ import org.cangnova.cangjie.analysis.api.resolution.CaSuccessCallInfo
 import org.cangnova.cangjie.analysis.api.symbols.CaClassLikeSymbol
 import org.cangnova.cangjie.analysis.api.symbols.CaDeclarationSymbol
 import org.cangnova.cangjie.analysis.api.symbols.CaSymbol
+import org.cangnova.cangjie.analysis.api.symbols.CaSymbolLocation
 import org.cangnova.cangjie.highlighter.CDocRenderer
 import org.cangnova.cangjie.highlighter.CDocRenderer.createHighlightingManager
-import org.cangnova.cangjie.highlighter.CDocRenderer.renderCDoc
 import org.cangnova.cangjie.highlighter.CangJieIdeDeclarationRenderer
 import org.cangnova.cangjie.highlighter.findCDocByPsi
 import org.cangnova.cangjie.lexer.CjTokens
 import org.cangnova.cangjie.lexer.cdoc.CDocContent
 import org.cangnova.cangjie.lexer.cdoc.CDocTemplate
 import org.cangnova.cangjie.lexer.cdoc.insert
-import org.cangnova.cangjie.lexer.cdoc.psi.api.CDocCommentDescriptor
-import org.cangnova.cangjie.lexer.cdoc.psi.impl.CDocSection
+import org.cangnova.cangjie.lexer.cdoc.render.CDocRenderer.renderCDoc
 import org.cangnova.cangjie.psi.*
 import org.cangnova.cangjie.references.mainReference
 import org.jetbrains.annotations.Nls
@@ -109,31 +107,31 @@ internal class CangJieDocumentationTarget(
         return DocumentationResult.documentation(html)
     }
 }
-
-/** 传统 Quick Documentation 入口与 DocumentationTarget 共用同一套仓颉语义渲染。 */
-internal fun computeCangJieDocumentation(
-    element: PsiElement,
-    originalElement: PsiElement?,
-    quickNavigation: Boolean,
-): String? = computeLocalDocumentation(element, originalElement, quickNavigation)
-
 private fun computeLocalDocumentation(
     element: PsiElement,
     originalElement: PsiElement?,
     quickNavigation: Boolean
 ): String? {
-    // 宏生成声明的解析目标可能导航回物理宏调用；此时应从用户所在源码调用取得语义符号，
-    // 不能把来源 PSI 当作文档对应的声明。
+    // 宏生成声明的导航 PSI 可能回到物理宏调用；从用户所在源码调用解析实际被调符号。
     val sourceCall = originalElement?.findEnclosingCalleeCall()
-    QUICK_DOCUMENTATION_TRACE.info(
-        "request element=${element.javaClass.simpleName}:${element.text.take(60)} " +
-            "original=${originalElement?.javaClass?.simpleName}:${originalElement?.text?.take(60)} " +
-            "sourceCall=${sourceCall?.text}",
-    )
     if (sourceCall != null && element.navigationElement is CjMacroExpression) {
         return computeResolvedCallDocumentation(sourceCall, element, quickNavigation)
     }
 
+    /*
+     * K2 Quick Doc 中以下分支依赖 Kotlin 专属 PSI / 名称逻辑，不能直接复用到仓颉：
+     * - PsiWhiteSpace 上查找隐式 lambda 参数 `it`：仓颉 lambda 没有隐式参数名；
+     * - KtCallableDeclaration.receiverTypeReference 上的 `this`：仓颉 extend 目标属于 CjExtend 声明，
+     *   不是 callable receiver type；
+     * - KtClass/KtLightMethod 的 enum 特例：K2 会解析 Kotlin 原生 enum 合成的 `values` / `valueOf`，
+     *   再从 enum 超类型中查找对应 tag 文档。仓颉原生 enum 使用源码显式声明的 enum constructors，
+     *   不合成这两个方法；Java enum mirror 是独立的 Java 互操作路径，不是该分支的仓颉原生 enum 对位；
+     * - KtEnumEntry ordinal：对应的仓颉 CjEnumConstructor 源码序号在下方单独移植；
+     * - `lateinit` / `tailrec` modifier help：仓颉没有对应 modifier token；
+     * - Java PsiMethod 文档委派：K2 在 value-argument-list 分支直接委派 Java method 文档；本插件未引入
+     *   `com.intellij.java`，仓颉 Analysis API 也没有 Java method call target，因此该平台集成目前没有承载物。
+     * 仓颉已有对应语义时须依据 CFIR / Analysis API 承载实现，不能照搬 Kotlin PSI / 名称逻辑或猜测替代。
+     */
     when {
         element is CjBindingPattern -> {
             return buildString {
@@ -142,10 +140,7 @@ private fun computeLocalDocumentation(
         }
 
         element is CjMacroExpression -> {
-            val declaration = element.references
-                .mapNotNull { it.resolve() as? CjMacroDeclaration }
-                .singleOrNull()
-                ?: return null
+            val declaration = element.referenceExpression?.resolveMacroDeclaration() ?: return null
             return computeLocalDocumentation(declaration, element, quickNavigation)
         }
 
@@ -153,54 +148,63 @@ private fun computeLocalDocumentation(
             val macroExpression = (element.parent as? CjMacroExpression)
                 ?.takeIf { it.referenceExpression == element }
             if (macroExpression != null) {
-                val declaration = macroExpression.references
-                    .mapNotNull { it.resolve() as? CjMacroDeclaration }
-                    .singleOrNull()
-                    ?: return null
+                val declaration = element.resolveMacroDeclaration() ?: return null
                 return computeLocalDocumentation(declaration, macroExpression, quickNavigation)
             }
+            return null
+        }
 
-            val callExpression = element.findEnclosingCallExpression() ?: return null
-            // 生成声明的源码引用可能没有 PSI resolve 目标；调用 Analysis API 仍能从已发布的 CFIR 快照取得符号。
-            val calledElement = element.mainReference.resolve() ?: element
-            return computeResolvedCallDocumentation(callExpression, calledElement, quickNavigation)
+        element is CjEnumConstructor && !quickNavigation -> {
+            val ordinal = element.parentEnum
+                ?.constructor
+                ?.indexOf(element)
+
+            return buildString {
+                renderCangJieDeclaration(element, false) {
+                    definition {
+                        it.inherit()
+                        ordinal?.let {
+                            append("<br>")
+                            append(CDocRenderer.highlight("// ", element.project) { asInfo })
+                            append(
+                                CDocRenderer.highlight(
+                                    CjPsiBundle.message("quick.doc.text.enum.ordinal", it),
+                                    element.project,
+                                ) { asInfo },
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         element is CjDeclaration -> {
             return buildString {
                 renderCangJieDeclaration(element, quickNavigation)
-                if (element is CjMacroDeclaration) {
-                    append(
-                        HtmlChunk.fragment(
-                            HtmlChunk.br(),
-                            HtmlChunk.text("Expansion preview: available when a valid Cangjie SDK and expansion engine are configured."),
-                            HtmlChunk.br(),
-                            HtmlChunk.text("debugMacro launch configuration: unavailable."),
-                            HtmlChunk.br(),
-                            HtmlChunk.text(
-                                "cjc debug-mode limits: newline-sensitive calls, macro calls inside macro definitions, and parenthesized macro calls are unsupported.",
-                            ),
-                        ).toString(),
-                    )
-                }
             }
+        }
+
+        element is CjLightElement<*, *> -> {
+            val origin = element.cangjieOrigin ?: return null
+            return computeLocalDocumentation(origin, element, quickNavigation)
         }
 
         element is CjValueArgumentList -> {
             val referenceExpression = element.prevSibling as? CjSimpleNameExpression ?: return null
             val calledElement = referenceExpression.mainReference.resolve()
-            if (calledElement is CjNamedFunction || calledElement is CjConstructor<*>) {
-                val callExpression = element.parent as? CjCallExpression ?: return null
-                return computeResolvedCallDocumentation(callExpression, calledElement, quickNavigation)
+            if (
+                calledElement is CjNamedFunction ||
+                calledElement is CjConstructor<*> ||
+                calledElement is CjEnumConstructor
+            ) {
+                return computeLocalDocumentation(calledElement, element, quickNavigation)
             }
         }
 
         element is CjCallExpression -> {
             val referenceExpression = element.calleeReference() ?: return null
-            // 宏生成声明可能没有可供 PSI 引用直接返回的物理目标；调用级 Analysis API
-            // 仍可从已发布的 CFIR 快照解析它，必须继续把调用交给统一文档解析路径。
-            val calledElement = referenceExpression.mainReference.resolve() ?: referenceExpression
-            return computeResolvedCallDocumentation(element, calledElement, quickNavigation)
+            val calledElement = referenceExpression.mainReference.resolve() ?: return null
+            return computeLocalDocumentation(calledElement, originalElement, quickNavigation)
         }
 
         element.isModifier() -> {
@@ -233,14 +237,30 @@ private fun PsiElement.findEnclosingCalleeCall(): CjCallExpression? {
     return null
 }
 
+/** CjBindingPattern 不是 CjDeclaration；通过其 Analysis API 符号渲染绑定变量文档。 */
+private fun @receiver:Nls StringBuilder.renderCangJieBindingPatternVariable(
+    declaration: CjBindingPattern,
+    onlyDefinition: Boolean,
+    symbolFinder: CaSession.(CaSymbol) -> CaSymbol? = { it },
+    preBuild: CDocTemplate.() -> Unit = {},
+) {
+    analyze(declaration) {
+        val symbol = symbolFinder(declaration.symbol)
+        if (symbol !is CaDeclarationSymbol) return
+
+        renderCangJieSymbol(symbol, declaration, onlyDefinition, true, preBuild)
+    }
+}
+
 private fun CjCallExpression.calleeReference(): CjSimpleNameExpression? =
     referenceExpression
         ?: (calleeExpression as? CjQualifiedExpression)?.selectorExpression as? CjSimpleNameExpression
 
-/**
- * 通过 Analysis API 解析调用并直接渲染其 CFIR-backed 声明符号，避免把宏生成 PSI
- * 当作普通源码声明重新建立 PSI→CFIR 映射。
- */
+/** 从宏引用 provider 的实际 PSI host 解析宏声明；不完整或有歧义的编辑态引用不产生文档目标。 */
+private fun CjNameReferenceExpression.resolveMacroDeclaration(): CjMacroDeclaration? =
+    references.singleOrNull()?.resolve() as? CjMacroDeclaration
+
+/** 使用项目的 CFIR Analysis API 解析调用，取得宏生成声明的语义符号后复用现有 renderer。 */
 private fun computeResolvedCallDocumentation(
     callExpression: CjCallExpression,
     target: PsiElement,
@@ -260,7 +280,6 @@ private fun computeResolvedCallDocumentation(
 
             null -> null
         }
-        // 调用级解析在宏生成的成员调用上可能返回接收者构造器；文档符号必须先取被调用名称的引用解析结果。
         val callReference = callExpression.calleeReference() as? CjReferenceExpression
         val referenceSymbol = (callReference ?: target as? CjReferenceExpression)
             ?.resolveToSymbol() as? CaDeclarationSymbol
@@ -269,20 +288,14 @@ private fun computeResolvedCallDocumentation(
         } else {
             null
         } ?: return@analyze null
-        QUICK_DOCUMENTATION_TRACE.info(
-            "resolve call=${callExpression.text} target=${target.javaClass.simpleName}:${target.text.take(60)} " +
-                "callSymbol=${callSymbol?.javaClass?.simpleName} referenceSymbol=${referenceSymbol?.javaClass?.simpleName} " +
-                "selected=${symbol.javaClass.simpleName}",
-        )
+
         buildString {
             renderCangJieSymbol(symbol, declaration, quickNavigation)
         }
     }
 }
 
-private val QUICK_DOCUMENTATION_TRACE = Logger.getInstance("org.cangnova.cangjie.ide.documentation.CangJieDocumentationTarget")
-
-/** 调用解析候选的声明符号是文档渲染所需的稳定语义来源。 */
+/** 调用解析候选的公开声明符号是文档渲染所需的 CFIR-backed 语义来源。 */
 private fun CaCall.toDeclarationSymbol(): CaDeclarationSymbol? =
     (this as? CaCallableMemberCall<*, *>)
         ?.partiallyAppliedSymbol
@@ -300,20 +313,6 @@ internal fun PsiElement?.isModifier(): Boolean =
             parent is CjModifierList &&
             CjTokens.MODIFIER_KEYWORDS_ARRAY.firstOrNull { it.value == text } != null
 
-private fun @receiver:Nls StringBuilder.renderCangJieBindingPatternVariable(
-    declaration: CjBindingPattern,
-    onlyDefinition: Boolean,
-    symbolFinder: CaSession.(CaSymbol) -> CaSymbol? = { it },
-    preBuild: CDocTemplate.() -> Unit = {},
-) {
-    analyze(declaration) {
-        val symbol = symbolFinder(declaration.symbol)
-        if (symbol !is CaDeclarationSymbol) return
-
-        renderCangJieSymbol(symbol, declaration, onlyDefinition, true, preBuild)
-    }
-}
-
 private fun @receiver:Nls StringBuilder.renderCangJieDeclaration(
     declaration: CjDeclaration,
     onlyDefinition: Boolean,
@@ -321,6 +320,19 @@ private fun @receiver:Nls StringBuilder.renderCangJieDeclaration(
     preBuild: CDocTemplate.() -> Unit = {},
 ) {
     analyze(declaration) {
+        if (declaration is CjParameter && declaration.isFunctionTypeParameter()) {
+            val definition = CangJieIdeDeclarationRenderer(
+                createHighlightingManager(declaration.project),
+            ).renderFunctionTypeParameter(declaration)
+
+            insert(CDocTemplate()) {
+                definition {
+                    append(definition)
+                }
+            }
+            return
+        }
+
         val symbol = symbolFinder(declaration.symbol)
         if (symbol !is CaDeclarationSymbol) return
 
@@ -355,8 +367,9 @@ private fun renderCDoc(
 
 context(_: CaSession)
 private fun getContainerInfo(element: CjElement, symbol: CaSymbol): HtmlChunk {
-    val classLikeSymbol = symbol as? CaClassLikeSymbol
-        ?: symbol.containingDeclaration as? CaClassLikeSymbol
+    val classLikeSymbol = symbol.containingDeclaration as? CaClassLikeSymbol
+    // Extend members have package-level CallableIds but `EXTEND` location; K2 has no matching container branch.
+    val isTopLevel = symbol.location == CaSymbolLocation.TOP_LEVEL
     val fqName = classLikeSymbol?.classId?.asFqNameString()
         ?: (element.containingFile as? CjFile)?.packageFqName?.takeIf { !it.isRoot }?.asString()
 
@@ -372,7 +385,7 @@ private fun getContainerInfo(element: CjElement, symbol: CaSymbol): HtmlChunk {
         HtmlChunk.fragment(
             HtmlChunk.tag("icon").attr(
                 "src",
-                CangJieQuickDocumentationIcons.classIconSource(),
+                if (isTopLevel) "AllIcons.Nodes.Package" else CangJieQuickDocumentationIcons.classIconSource(),
             ),
             HtmlChunk.nbsp(),
             HtmlChunk.raw(link.toString()),
@@ -382,7 +395,7 @@ private fun getContainerInfo(element: CjElement, symbol: CaSymbol): HtmlChunk {
 
     val fileNameSection = element.navigationElement.containingFile
         ?.name
-
+        ?.takeIf { isTopLevel }
         ?.let {
             HtmlChunk.fragment(
                 HtmlChunk.tag("icon").attr(
@@ -436,72 +449,5 @@ private fun @receiver:Nls StringBuilder.renderCangJieSymbol(
         }
 
         preBuild()
-    }
-}
-
-internal data class CangJieRenderedDocumentation(
-    val signature: String?,
-    val body: String?,
-)
-
-internal fun renderDocumentation(declaration: CjDeclaration): CangJieRenderedDocumentation? {
-    val rendered = analyze(declaration) {
-        val symbol = declaration.symbol
-        CangJieRenderedDocumentation(
-            signature = symbol.render().takeIf { it.isNotBlank() },
-            body = (symbol as? CaDeclarationSymbol)
-                ?.findCDoc()
-                ?.renderToDocumentationString()
-                ?.takeIf { it.isNotBlank() },
-        )
-    }
-
-    return rendered.takeIf { it.signature != null || it.body != null }
-}
-
-private fun String.asDocumentationHtml(): String {
-    return StringUtil.escapeXmlEntities(this)
-        .replace("\r\n", "\n")
-        .replace('\r', '\n')
-        .replace("\n", "<br/>")
-}
-
-private fun CDocCommentDescriptor.renderToDocumentationString(): String? {
-    val rendered = buildString {
-        val primaryContent = primaryTag.getContent().trim()
-        if (primaryContent.isNotEmpty()) {
-            append(primaryContent)
-        }
-
-        additionalSections
-            .filterNot { section -> section == primaryTag }
-            .forEach { section ->
-                val renderedSection = section.renderSectionLine()
-                if (renderedSection.isNotEmpty()) {
-                    if (isNotEmpty()) appendLine()
-                    append(renderedSection)
-                }
-            }
-    }
-
-    return rendered.ifBlank { null }
-}
-
-private fun CDocSection.renderSectionLine(): String {
-    val tagName = name ?: return ""
-    val content = getContent().trim()
-    val subjectName = getSubjectName()
-
-    return buildString {
-        append("@")
-        append(tagName)
-        if (!subjectName.isNullOrBlank()) {
-            append(" ")
-            append(subjectName)
-        }
-        if (content.isNotEmpty()) {
-            append(" ")
-            append(content)
-        }
     }
 }

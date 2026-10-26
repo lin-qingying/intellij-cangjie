@@ -61,7 +61,6 @@ private fun CjElement.lookupOwnedCDoc(): CDocContent? {
         val cdoc = psiDeclaration.docComment
         if (cdoc != null) {
             if (this is CjConstructor<*>) {
-                // ConstructorDescriptor resolves to the same JetDeclaration
                 val constructorSection = cdoc.findSectionByTag(CDocKnownTag.CONSTRUCTOR)
                 if (constructorSection != null) {
                     // if annotated with @constructor tag and the caret is on constructor definition,
