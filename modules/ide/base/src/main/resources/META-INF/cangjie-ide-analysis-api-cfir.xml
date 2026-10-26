@@ -12,6 +12,15 @@
 
     <extensions defaultExtensionNs="org.cangnova.cangjie">
         <psiReferenceProvider implementation="org.cangnova.cangjie.analysis.api.cfir.references.CaCfirSimpleNameReference$Provider"/>
+        <!--
+          CDoc 链接引用必须与简单名引用同时注册：`CDocName.getReferences()` 的唯一来源是
+          `CangJieReferenceProvidersService` 按 `elementClass` 分发的 contributor，而
+          `CaCfirSimpleNameReference$Provider.elementClass` 是 `CjSimpleNameExpression`，
+          不覆盖 `CDocName`。漏掉这一条时文档注释里的 `[Foo]` / `@param [x]` / `@see [Bar]`
+          在 IDE 中会退化成纯文本（不能跳转、不能 rename），但 headless 的 analysis 测试
+          因为加载主仓 `cangjie-analysis-api-cfir.xml` 仍然全绿。
+        -->
+        <psiReferenceProvider implementation="org.cangnova.cangjie.analysis.api.cfir.references.CaCfirCDocReference$Provider"/>
     </extensions>
 
     <extensions defaultExtensionNs="com.intellij">
