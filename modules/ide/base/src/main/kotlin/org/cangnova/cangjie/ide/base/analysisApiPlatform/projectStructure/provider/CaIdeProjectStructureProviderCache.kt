@@ -2,10 +2,18 @@
 
 package org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.provider
 
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.project.Project
 import com.intellij.platform.workspace.jps.entities.LibraryId
 import com.intellij.platform.workspace.jps.entities.ModuleId
 import com.intellij.platform.workspace.storage.EntityStorage
+import org.cangnova.cangjie.analysis.api.platform.analysisMessageBus
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinGlobalModuleStateModificationEvent
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinGlobalSourceModuleStateModificationEvent
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModificationEvent
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModificationEventListener
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModuleStateModificationEvent
+import org.cangnova.cangjie.analysis.api.projectStructure.CaModule
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.modules.CaIdeBuiltinsModule
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.modules.CaIdeLibraryFallbackDependenciesModule
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.modules.library.CaIdeLibraryModule
@@ -24,7 +32,9 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class CaIdeProjectStructureProviderCache(
     private val project: Project,
-) {
+) : Disposable {
+    private val analysisMessageBus = project.analysisMessageBus
+
     private val productionSourceModulesById = ConcurrentHashMap<ModuleId, CaIdeSourceModule>()
     private val testSourceModulesById = ConcurrentHashMap<ModuleId, CaIdeSourceModule>()
     private val libraryModulesByKey = ConcurrentHashMap<LibraryId, CaIdeLibraryModule>()
@@ -32,19 +42,29 @@ class CaIdeProjectStructureProviderCache(
     private val fallbackDependencyModulesByOwnerKey = ConcurrentHashMap<String, CaIdeLibraryFallbackDependenciesModule>()
     private val builtinsModulesByPlatform = ConcurrentHashMap<TargetPlatform, CaIdeBuiltinsModule>()
 
-    internal fun getBuiltinsModule(targetPlatform: TargetPlatform): CaIdeBuiltinsModule =
-        builtinsModulesByPlatform.computeIfAbsent(targetPlatform) {
+    init {
+        analysisMessageBus.connect(this).subscribe(
+            KotlinModificationEvent.TOPIC,
+            KotlinModificationEventListener(::handleModificationEvent),
+        )
+    }
+
+    internal fun getBuiltinsModule(targetPlatform: TargetPlatform): CaIdeBuiltinsModule {
+        if (!isItSafeToCacheModules()) return CaIdeBuiltinsModule(project, targetPlatform)
+        return builtinsModulesByPlatform.computeIfAbsent(targetPlatform) {
             CaIdeBuiltinsModule(
                 project = project,
                 targetPlatform = targetPlatform,
             )
         }
+    }
 
     internal fun cachedSourceModule(
         moduleId: ModuleId,
         kind: CaSourceModuleKind,
         builder: () -> CaIdeSourceModule,
     ): CaIdeSourceModule {
+        if (!isItSafeToCacheModules()) return builder()
         return sourceModuleCache(kind).computeIfAbsent(moduleId) { builder() }
     }
 
@@ -52,6 +72,7 @@ class CaIdeProjectStructureProviderCache(
         libraryId: LibraryId,
         builder: () -> CaIdeLibraryModule,
     ): CaIdeLibraryModule {
+        if (!isItSafeToCacheModules()) return builder()
         return libraryModulesByKey.computeIfAbsent(libraryId) { builder() }
     }
 
@@ -75,6 +96,7 @@ class CaIdeProjectStructureProviderCache(
         key: LibrarySourceKey,
         builder: () -> CaIdeLibrarySourceModule,
     ): CaIdeLibrarySourceModule {
+        if (!isItSafeToCacheModules()) return builder()
         return librarySourceModulesByKey.computeIfAbsent(key) { builder() }
     }
 
@@ -82,6 +104,7 @@ class CaIdeProjectStructureProviderCache(
         ownerKey: String,
         builder: () -> CaIdeLibraryFallbackDependenciesModule,
     ): CaIdeLibraryFallbackDependenciesModule {
+        if (!isItSafeToCacheModules()) return builder()
         return fallbackDependencyModulesByOwnerKey.computeIfAbsent(ownerKey) { builder() }
     }
 
@@ -98,6 +121,53 @@ class CaIdeProjectStructureProviderCache(
             CaSourceModuleKind.TEST -> testSourceModulesById
         }
     }
+
+    internal fun isItSafeToCacheModules(): Boolean =
+        !analysisMessageBus.hasUndeliveredEvents(KotlinModificationEvent.TOPIC)
+
+    private fun handleModificationEvent(event: KotlinModificationEvent) {
+        when (event) {
+            KotlinGlobalModuleStateModificationEvent -> invalidateAllModuleCaches()
+            KotlinGlobalSourceModuleStateModificationEvent -> invalidateSourceModuleCaches()
+            is KotlinModuleStateModificationEvent -> invalidateCaches(event.module)
+            else -> Unit
+        }
+    }
+
+    private fun invalidateCaches(module: CaModule) {
+        when (module) {
+            is CaIdeSourceModule -> invalidateSourceModuleCaches()
+            is CaIdeLibraryModule -> {
+                removeLibraryBinaryModule(module.entityId)
+                invalidateSourceModuleCaches()
+            }
+
+            is CaIdeLibrarySourceModule -> {
+                removeLibraryBinaryModule(module.binaryLibraryModule.entityId)
+                invalidateSourceModuleCaches()
+            }
+
+            is CaIdeBuiltinsModule -> builtinsModulesByPlatform.remove(module.targetPlatform)
+            is CaIdeLibraryFallbackDependenciesModule ->
+                fallbackDependencyModulesByOwnerKey.entries.removeIf { entry -> entry.value == module }
+            else -> Unit
+        }
+    }
+
+    private fun invalidateAllModuleCaches() {
+        invalidateSourceModuleCaches()
+        libraryModulesByKey.clear()
+        librarySourceModulesByKey.clear()
+        fallbackDependencyModulesByOwnerKey.clear()
+        builtinsModulesByPlatform.clear()
+    }
+
+    private fun invalidateSourceModuleCaches() {
+        productionSourceModulesById.clear()
+        testSourceModulesById.clear()
+    }
+
+    override fun dispose() = Unit
 }
 
 internal data class LibrarySourceKey(

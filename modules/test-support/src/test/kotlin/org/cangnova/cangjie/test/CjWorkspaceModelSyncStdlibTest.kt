@@ -3,6 +3,7 @@
 package org.cangnova.cangjie.test
 
 import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.roots.libraries.LibraryTablesRegistrar
 import com.intellij.openapi.project.Project
@@ -29,12 +30,12 @@ import org.cangnova.cangjie.analysis.api.platform.analysisMessageBus
 import org.cangnova.cangjie.analysis.api.platform.modification.KotlinGlobalModuleStateModificationEvent
 import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModificationEvent
 import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModificationEventListener
+import org.cangnova.cangjie.analysis.api.platform.modification.publishGlobalSourceModuleStateModificationEvent
 import org.cangnova.cangjie.analysis.decompiled.psi.BuiltinsVirtualFileProvider
 import org.cangnova.cangjie.analysis.decompiled.psi.file.CjDecompiledFile
 import kotlinx.coroutines.runBlocking
 import org.cangnova.cangjie.psi.stubs.CangJieCompiledFileErrors
 import org.cangnova.cangjie.projectStructure.CaSourceModuleKind
-import org.cangnova.cangjie.projectStructure.CangJieProjectStructureProviderService
 import org.cangnova.cangjie.projectStructure.toCaSourceModule
 import org.cangnova.cangjie.project.model.CjDependency
 import org.cangnova.cangjie.project.model.CjModule
@@ -579,7 +580,9 @@ class CjWorkspaceModelSyncStdlibTest : AbstractCangJieMultiModuleTest() {
             }
         }
 
-        CangJieProjectStructureProviderService.getInstance(project).incOutOfBlockModificationCount()
+        runWriteAction {
+            project.publishGlobalSourceModuleStateModificationEvent()
+        }
     }
 
     private fun registerToolchain(displayName: String, vararg relativeStdlibPaths: String): CjSdk {

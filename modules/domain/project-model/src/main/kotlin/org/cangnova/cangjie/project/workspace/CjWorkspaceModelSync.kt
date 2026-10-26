@@ -45,11 +45,11 @@ import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 import com.intellij.psi.PsiFile
 import com.intellij.workspaceModel.ide.legacyBridge.LegacyBridgeJpsEntitySourceFactory
 import org.cangnova.cangjie.analysis.api.platform.modification.publishGlobalModuleStateModificationEvent
+import org.cangnova.cangjie.analysis.api.platform.modification.publishGlobalSourceModuleStateModificationEvent
 import org.cangnova.cangjie.config.CangJieSourceRootTypes
 import org.cangnova.cangjie.name.Name
 import org.cangnova.cangjie.project.model.*
 import org.cangnova.cangjie.project.service.CjDependencyService
-import org.cangnova.cangjie.projectStructure.CangJieProjectStructureProviderService
 import org.cangnova.cangjie.project.workspace.compat.ExcludeUrlCompat
 import org.cangnova.cangjie.project.workspace.compat.SourceRootCompat
 import org.cangnova.cangjie.project.workspace.compat.createExcludeUrl
@@ -158,12 +158,12 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         val storageSnapshot = workspaceModel.currentSnapshot
         val storage = MutableEntityStorage.from(storageSnapshot)
 
-        // builtins/library 搜索根的唯一真相是 stdlib project library 的根列表；
-        // 同步前先记下旧根，同步后只在根真的变化时才发布全局模块状态事件。
-        val previousStdlibRoots = stdlibLibraryRootsOf(storage)
+        // 全局模块状态事件需覆盖 stdlib 库实体的身份与根变化，不能只比较 roots。
+        val previousStdlibState = stdlibLibraryStateOf(storage)
 
         // 检测项目类型是否发生变化（单模块 ↔ 工作空间）
         val needsFullRebuild = detectProjectTypeChange(storage, project)
+        var sourceModuleStructureChanged = needsFullRebuild
 
         if (needsFullRebuild) {
             LOG.info("Detected project type change, performing full rebuild")
@@ -171,7 +171,8 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
             cleanupAllProjectModules(storage, project)
         }
 
-        val newStdlibRoots = syncProjectStdlibLibrary(storage, project)
+        syncProjectStdlibLibrary(storage, project)
+        val newStdlibState = stdlibLibraryStateOf(storage)
 
         // 增量更新：只删除/更新/添加变化的模块
         if (project.isWorkspace) {
@@ -180,6 +181,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
 
             // 1. 获取或创建/更新主模块
             val mainModule = syncOrCreateMainModule(storage, project)
+            sourceModuleStructureChanged = true
 
             // 2. 收集现有的子模块
             val existingModules = storage.entities(ModuleEntity::class.java)
@@ -192,6 +194,9 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
 
             // 4. 计算需要删除的模块（存在于旧列表但不在新列表中）
             val modulesToRemove = existingModules.keys - newModules.keys
+            if (modulesToRemove.isNotEmpty()) {
+                sourceModuleStructureChanged = true
+            }
             for (moduleName in modulesToRemove) {
                 existingModules[moduleName]?.let { moduleEntity ->
                     LOG.info("Removing deleted module: $moduleName")
@@ -210,6 +215,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                                      shouldUpdateModule(storage, existingEntity, module, dependencyGraph, "${mainModule.name}.")
 
                     if (needsUpdate) {
+                        sourceModuleStructureChanged = true
                         // 只在内容变化时才更新
                         existingEntity?.let { oldEntity ->
                             LOG.info("Module content changed, updating: ${module.name}")
@@ -248,6 +254,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                                      shouldUpdateModule(storage, existingModule, module, dependencyGraph, MODULE_NAME_PREFIX)
 
                     if (needsUpdate) {
+                        sourceModuleStructureChanged = true
                         // 只在内容变化时才更新 - 删除所有同名模块（避免 ID 冲突）
                         if (existingModules.isNotEmpty()) {
                             LOG.info("Single module content changed, removing ${existingModules.size} existing module(s): ${module.name}")
@@ -274,12 +281,12 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         workspaceModel.update("Sync CangJie Projects") {
             it.applyChangesFrom(storage)
         }
-        CangJieProjectStructureProviderService.getInstance(intellijProject).incOutOfBlockModificationCount()
 
-        // builtins session 会把搜索根烤死在创建期，SDK 切换 / 依赖变化后必须靠这个事件丢弃重建；
-        // 事件只能在 workspace model 更新落盘之后、写动作内发布，否则监听方读到的仍是旧结构。
-        if (newStdlibRoots != previousStdlibRoots) {
-            publishBuiltinsRootsChanged()
+        // 事件必须在 workspace model 更新落盘后发布。库变化的全局事件也覆盖同一轮源码模块变化。
+        if (newStdlibState != previousStdlibState) {
+            publishProjectLibrariesChanged()
+        } else if (sourceModuleStructureChanged) {
+            publishSourceModuleStructureChanged()
         }
 
         // 同步完成后，将 IntelliJ Module 关联到 CjModule
@@ -409,28 +416,51 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
     }
 
     /**
-     * 读取 storage 中当前 stdlib project library 的根集合。
+     * 读取 storage 中当前 stdlib project library 的名称与根集合。
      *
-     * 用集合而非列表比较：`LibraryRoot` 按 URL 与根类型判等，同一组根无论同步顺序如何都相等。
+     * 库身份变化也需要模块状态事件，即使新旧实体引用相同的一组 roots。
      */
-    private fun stdlibLibraryRootsOf(storage: MutableEntityStorage): Set<LibraryRoot> = storage
+    private fun stdlibLibraryStateOf(storage: MutableEntityStorage): Set<StdlibLibraryState> = storage
         .entities(LibraryEntity::class.java)
         .filter { library ->
             library.tableId == LibraryTableId.ProjectLibraryTableId && isStdlibLibraryName(library.name)
         }
-        .flatMapTo(mutableSetOf()) { library -> library.roots }
+        .mapTo(mutableSetOf()) { library ->
+            StdlibLibraryState(library.name, library.roots.toSet())
+        }
+
+    private data class StdlibLibraryState(
+        val name: String,
+        val roots: Set<LibraryRoot>,
+    )
 
     /**
-     * 在写动作内发布全局模块状态事件，让分析层丢弃并重建全部 builtins/library session。
+     * 在写动作内发布全局项目模块状态事件。
      *
      * `workspaceModel.update {}` 是挂起事务，不能被写动作包住；事件必须在它返回之后单独发布。
      * 同步可能来自 EDT（设置页）或后台线程，这里统一收敛到写动作。
      */
-    private fun publishBuiltinsRootsChanged() {
-        LOG.info("Stdlib library roots changed, publishing global module state modification event")
+    private fun publishProjectLibrariesChanged() {
+        LOG.info("Stdlib library state changed, publishing global module state modification event")
+        publishStructureModificationEvent {
+            publishGlobalModuleStateModificationEvent()
+        }
+    }
+
+    /**
+     * 源码模块结构变化时使用 K2 Analysis API 的全局源码模块状态事件。
+     */
+    private fun publishSourceModuleStructureChanged() {
+        LOG.info("Source module structure changed, publishing global source module state modification event")
+        publishStructureModificationEvent {
+            publishGlobalSourceModuleStateModificationEvent()
+        }
+    }
+
+    private fun publishStructureModificationEvent(publishEvent: Project.() -> Unit) {
         invokeAndWaitIfNeeded {
             runWriteAction {
-                intellijProject.publishGlobalModuleStateModificationEvent()
+                intellijProject.publishEvent()
             }
         }
     }

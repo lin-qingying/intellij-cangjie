@@ -5,6 +5,7 @@
 
 package org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.provider
 
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.module.ModuleManager
@@ -37,6 +38,12 @@ import com.intellij.workspaceModel.ide.impl.legacyBridge.library.LibraryBridge
 import com.intellij.workspaceModel.ide.impl.legacyBridge.module.findModuleEntity
 import com.intellij.workspaceModel.ide.legacyBridge.ModuleBridge
 import org.cangnova.cangjie.analysis.api.impl.base.projectStructure.CaBaseResolutionScopeProvider
+import org.cangnova.cangjie.analysis.api.platform.analysisMessageBus
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinGlobalModuleStateModificationEvent
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinGlobalSourceModuleStateModificationEvent
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModificationEvent
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModificationEventListener
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModuleStateModificationEvent
 import org.cangnova.cangjie.analysis.api.platform.projectStructure.CaDanglingFileModuleImpl
 import org.cangnova.cangjie.analysis.api.platform.projectStructure.CaProjectStructureSnapshot
 import org.cangnova.cangjie.analysis.api.platform.projectStructure.CaResolutionScope
@@ -81,7 +88,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class CaIdeProjectStructureState(
     private val project: Project,
-) {
+) : Disposable {
     private val psiManager = PsiManager.getInstance(project)
     private val projectFileIndex = ProjectFileIndex.getInstance(project)
     private val projectRootManager = ProjectRootManager.getInstance(project)
@@ -95,6 +102,13 @@ class CaIdeProjectStructureState(
     @Volatile
     private var cachedSnapshotState: CachedSnapshotState? = null
     private val resolutionScopeProvider = CaBaseResolutionScopeProvider()
+
+    init {
+        project.analysisMessageBus.connect(this).subscribe(
+            KotlinModificationEvent.TOPIC,
+            KotlinModificationEventListener(::handleModificationEvent),
+        )
+    }
 
     val allModules: List<CaModule>
         get() = snapshot.allModules
@@ -247,11 +261,22 @@ class CaIdeProjectStructureState(
     /**
      * 仅提升全局 project-structure 修改计数。
      *
-     * 对位 Kotlin `ProjectStructureProviderService.incOutOfBlockModificationCount()` 所需的全局失效钩子。
-     * 这里不伪造模块集合，避免把“全局缓存失效”偷换成错误的模块依赖语义。
+     * 由全局模块状态、全局源码模块状态和模块状态 Analysis API 事件触发，
+     * 使缓存快照与事件发布后的 workspace model 保持一致。
      */
     fun invalidateGlobal() {
         explicitGlobalInvalidationCount.incrementAndGet()
+    }
+
+    private fun handleModificationEvent(event: KotlinModificationEvent) {
+        when (event) {
+            is KotlinModuleStateModificationEvent,
+            KotlinGlobalModuleStateModificationEvent,
+            KotlinGlobalSourceModuleStateModificationEvent,
+                -> invalidateGlobal()
+
+            else -> Unit
+        }
     }
 
     /**
@@ -313,6 +338,10 @@ class CaIdeProjectStructureState(
      * 保证 session provider、模块查询和低层 resolve 至少围绕同一轮 Analysis API 结构视图工作。
      */
     private fun getOrBuildSnapshot(): CaProjectStructureSnapshot {
+        if (!cache.isItSafeToCacheModules()) {
+            return synchronized(this) { buildSnapshot() }
+        }
+
         val currentStamp = currentSnapshotStamp()
         val cached = cachedSnapshotState
         if (cached?.stamp == currentStamp) {
@@ -320,16 +349,25 @@ class CaIdeProjectStructureState(
         }
 
         synchronized(this) {
+            if (!cache.isItSafeToCacheModules()) {
+                return buildSnapshot()
+            }
+
             val synchronizedCached = cachedSnapshotState
-            if (synchronizedCached?.stamp == currentStamp) {
+            val synchronizedStamp = currentSnapshotStamp()
+            if (synchronizedCached?.stamp == synchronizedStamp) {
                 return synchronizedCached.snapshot
             }
 
             return buildSnapshot().also { snapshot ->
-                cachedSnapshotState = CachedSnapshotState(currentStamp, snapshot)
+                if (cache.isItSafeToCacheModules()) {
+                    cachedSnapshotState = CachedSnapshotState(currentSnapshotStamp(), snapshot)
+                }
             }
         }
     }
+
+    override fun dispose() = Unit
 
     private fun currentSnapshotStamp(): SnapshotStamp {
         return SnapshotStamp(
