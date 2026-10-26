@@ -11,8 +11,8 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.psi.PsiInvalidElementAccessException
 import com.intellij.psi.util.PsiModificationTracker
-import com.intellij.util.concurrency.AppExecutorUtil
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.CangJieCompilerSettingsTracker
 import org.cangnova.cangjie.analysis.api.projectStructure.CaLibraryModule
 import org.cangnova.cangjie.analysis.api.projectStructure.CaModule
@@ -71,11 +71,50 @@ internal class LLCfirMacroSessionConfigurator : LLCfirSessionConfigurator {
         val resolvableSession = session as? LLCfirResolvableModuleSession ?: return
         if (!session.isValid || session.project.isDisposed) return
 
-        val taskStartedOrCancellationClaimed = AtomicBoolean()
-        val task = AppExecutorUtil.getAppExecutorService().submit {
-            if (!taskStartedOrCancellationClaimed.compareAndSet(false, true)) return@submit
-            runConstruction(resolvableSession, sourceModule)
+        val service = LLCfirMacroSnapshotService.getInstance(session.project)
+        val currentRevision = capturedRevision(resolvableSession)
+
+        // 同一 revision 已经失败过：不再重复整模块构建，等输入变化后再试。
+        if (service.isSnapshotFailed(sourceModule, currentRevision)) {
+            LOG.info(
+                "Skip macro semantic snapshot rebuild for ${sourceModule.moduleDescription}: " +
+                    "the same input revision previously failed",
+            )
+            return
         }
+
+        // 快照按模块共享：输入 revision 未变化时直接复用，不再为每个新 session 重跑整模块构建。
+        if (resolvableSession.macroSemanticSnapshot != null) {
+            if (service.isSnapshotUpToDate(sourceModule, currentRevision)) {
+                LOG.info("Reused macro semantic snapshot for ${sourceModule.moduleDescription}")
+                return
+            }
+
+            // 快照仍在，但输入已变化：先丢弃模块级快照，再重新构造。
+            LOG.info("Macro semantic snapshot input changed for ${sourceModule.moduleDescription}; rebuilding")
+            resolvableSession.invalidateMacroSemanticSnapshot()
+            service.forgetSnapshot(sourceModule)
+        }
+
+        val taskStartedOrCancellationClaimed = AtomicBoolean()
+        val task = service.submit(sourceModule, resolvableSession) {
+            if (!taskStartedOrCancellationClaimed.compareAndSet(false, true)) return@submit
+
+            // 等待模块锁期间，其它会话可能已完成发布：直接复用，避免再做一次整模块 pre-macro 构建。
+            if (resolvableSession.macroSemanticSnapshot != null &&
+                service.isSnapshotUpToDate(sourceModule, capturedRevision(resolvableSession))
+            ) {
+                LOG.info(
+                    "Reused macro semantic snapshot published by another session for " +
+                        sourceModule.moduleDescription,
+                )
+                MacroSemanticHighlightingRefreshService.getInstance(resolvableSession.project)
+                    .finishConstruction(resolvableSession)
+                return@submit
+            }
+
+            runConstruction(resolvableSession, sourceModule)
+        } ?: return
         Disposer.register(resolvableSession.requestDisposable(), Disposable {
             task.cancel(true)
             if (taskStartedOrCancellationClaimed.compareAndSet(false, true)) {
@@ -104,6 +143,10 @@ internal class LLCfirMacroSessionConfigurator : LLCfirSessionConfigurator {
                 },
             ) {
                 runConstructionAttempt(session, sourceModule)
+            }
+            if (session.macroSemanticSnapshot != null) {
+                LLCfirMacroSnapshotService.getInstance(session.project)
+                    .markSnapshotPublished(sourceModule, capturedRevision(session))
             }
         } finally {
             MacroSemanticHighlightingRefreshService.getInstance(session.project)
@@ -266,8 +309,22 @@ internal class LLCfirMacroSessionConfigurator : LLCfirSessionConfigurator {
             )
             Thread.currentThread().interrupt()
             return MacroSnapshotConstructionAttempt.COMPLETED
+        } catch (invalidPsi: PsiInvalidElementAccessException) {
+            // 逐文件读访问允许写动作在整模块构建期间替换 PSI；这是可恢复的“输入已变”，
+            // 交给重试循环重新捕获 revision，而不是判为构造失败。
+            LOG.debug(
+                "Macro semantic snapshot PSI was invalidated during construction for " +
+                    session.caModule.moduleDescription,
+                invalidPsi,
+            )
+            return MacroSnapshotConstructionAttempt.INPUT_CHANGED
         } catch (failure: Throwable) {
             LOG.error("Failed to construct the macro semantic snapshot for ${session.caModule.moduleDescription}", failure)
+            // 记录失败 revision，避免同一输入在没有变化时被反复整模块重试。
+            runCatching {
+                LLCfirMacroSnapshotService.getInstance(session.project)
+                    .markSnapshotFailed(session.caModule, capturedRevision(session))
+            }
             return MacroSnapshotConstructionAttempt.COMPLETED
         }
     }
