@@ -54,19 +54,15 @@
             id="CangJieDocumentationTargetProvider"
             implementation="org.cangnova.cangjie.ide.documentation.CangJiePsiDocumentationTargetProvider"/>
 
+        <platform.backend.documentation.linkHandler
+            implementation="org.cangnova.cangjie.ide.documentation.CangJieDocumentationLinkHandler"/>
+
         <platform.backend.documentation.targetProvider
             id="CangJieDocumentationTargetProvider"
             implementation="org.cangnova.cangjie.ide.documentation.CangJieDocumentationTargetProvider"/>
 
         <platform.backend.documentation.inlineDocumentationProvider
             implementation="org.cangnova.cangjie.ide.documentation.CangJieInlineDocumentationProvider"/>
-
-        <lang.documentationProvider
-            language="CangJie"
-            implementationClass="org.cangnova.cangjie.ide.documentation.CangJieDocumentationProvider"
-            order="first"/>
-        <documentationProvider
-            implementation="org.cangnova.cangjie.ide.documentation.CangJieDocumentationProvider"/>
 
         <enterHandlerDelegate
             id="CangJieMultilineStringEnterHandler"

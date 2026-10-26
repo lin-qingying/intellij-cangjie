@@ -30,6 +30,7 @@ import com.intellij.testFramework.fixtures.CodeInsightTestFixture
 import org.cangnova.cangjie.test.CangJieLightPlatformCodeInsightFixtureTestCase
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 
 class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTestCase() {
 
@@ -130,6 +131,129 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
         assertContains(html!!, "func plain(): Int64")
     }
 
+    fun testAbstractClassMemberQuickDocUsesEffectiveModalityAndFullSignature() {
+        val signature = configureAndRender(
+            """
+            package sample.docs
+
+            abstract class NumberOps {
+                protected func shiftLeft(local numDigits: Int32): Unit
+            }
+            """.trimIndent(),
+        ).plainText()
+
+        assertContains(signature, "protected open func shiftLeft(local numDigits: Int32): Unit")
+        assertFalse(Regex("\\b(?:abstract|final)\\s+func shiftLeft").containsMatchIn(signature))
+    }
+
+    fun testInterfaceDefaultImplementationQuickDocShowsOpen() {
+        val signature = configureAndRender(
+            """
+            package sample.docs
+
+            interface DefaultTransform {
+                func transform(value: Int32): Int32 {
+                    return value
+                }
+            }
+            """.trimIndent(),
+        ).plainText()
+
+        assertContains(signature, "open func transform(value: Int32): Int32")
+    }
+
+    fun testInterfaceOverrideOfAbstractMemberQuickDocShowsOpenOverride() {
+        val signature = configureAndRender(
+            """
+            package sample.docs
+
+            interface ParentTransform {
+                func transform(value: Int32): Int32
+            }
+
+            interface ChildTransform <: ParentTransform {
+                override func trans<caret>form(value: Int32): Int32
+            }
+            """.trimIndent(),
+        ).plainText()
+
+        assertContains(signature, "open override func transform(value: Int32): Int32")
+        assertFalse(Regex("\\babstract\\s+override\\s+func transform").containsMatchIn(signature))
+    }
+
+    fun testInterfaceOverrideOfDefaultImplementationQuickDocShowsOpenOverride() {
+        val signature = configureAndRender(
+            """
+            package sample.docs
+
+            interface ParentTransform {
+                func transform(value: Int32): Int32 {
+                    return value
+                }
+            }
+
+            interface ChildTransform <: ParentTransform {
+                override func trans<caret>form(value: Int32): Int32 {
+                    return value + 1
+                }
+            }
+            """.trimIndent(),
+        ).plainText()
+
+        assertContains(signature, "open override func transform(value: Int32): Int32")
+    }
+
+    fun testDeclarationFileInterfaceOverrideOfAbstractMemberQuickDocShowsOpenOverride() {
+        myFixture.addFileToProject(
+            "ParentTransform.cj",
+            """
+            package sample.docs
+
+            public interface ParentTransform {
+                func transform(value: Int32): Int32
+            }
+            """.trimIndent(),
+        )
+        val signature = configureAndRender(
+            """
+            package sample.docs
+
+            public interface ChildTransform <: ParentTransform {
+                override func trans<caret>form(value: Int32): Int32
+            }
+            """.trimIndent(),
+            fileName = "ChildTransform.cj.d",
+        ).plainText()
+
+        assertContains(signature, "open override func transform(value: Int32): Int32")
+    }
+
+    fun testOverridePropertyKeepsExplicitOpenModifier() {
+        val signature = configureAndRender(
+            """
+            package sample.docs
+
+            open class BaseValue {
+                public open prop value: Int32 {
+                    get() {
+                        return 1
+                    }
+                }
+            }
+
+            open class DerivedValue <: BaseValue {
+                public open override prop val<caret>ue: Int32 {
+                    get() {
+                        return 2
+                    }
+                }
+            }
+            """.trimIndent(),
+        ).plainText()
+
+        assertContains(signature, "public open override prop value: Int32")
+    }
+
     fun testTopLevelFunctionDocumentationWithoutDeclaredReturnTypeUsesPsiContainerInfo() {
         val html = configureAndRender(
             """
@@ -172,9 +296,20 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
         assertContains(text, "@return inline greeting text")
     }
 
-    private fun configureAndRender(text: String): String? {
-        myFixture.configureByText("quickDoc.cj", text)
+    private fun configureAndRender(text: String, fileName: String = "quickDoc.cj"): String? {
+        myFixture.configureByText(fileName, text)
         return renderDocumentation(myFixture)
+    }
+
+    private fun String?.plainText(): String {
+        assertNotNull(this)
+        return requireNotNull(this)
+            .replace(Regex("<[^>]*>"), "")
+            .replace("&nbsp;", " ")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+            .replace(Regex("\\s+"), " ")
     }
 
     private fun renderDocumentation(fixture: CodeInsightTestFixture): String? {
