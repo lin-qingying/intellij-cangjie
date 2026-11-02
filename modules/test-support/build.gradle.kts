@@ -47,6 +47,14 @@ val hostPluginDescriptorJar = tasks.register<Jar>("hostPluginDescriptorJar") {
     destinationDirectory.set(layout.buildDirectory.dir("libs"))
     from(layout.projectDirectory.dir("src/test/hostPlugin"))
 }
+
+// 模块级 IDE 集成测试可显式选用同一测试宿主；描述符不会随 testFixtures 自动传播。
+configurations.create("testHostPluginDescriptor") {
+    isCanBeConsumed = true
+    isCanBeResolved = false
+    outgoing.artifact(hostPluginDescriptorJar)
+}
+
 dependencies {
     testRuntimeOnly(files(hostPluginDescriptorJar))
     // 被聚合的 `ide/base` 描述符引用了 code-insight 实现类，`ide/base` 对这些模块是 compileOnly，

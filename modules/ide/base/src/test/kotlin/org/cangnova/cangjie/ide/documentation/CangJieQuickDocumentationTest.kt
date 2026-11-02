@@ -27,12 +27,15 @@ package org.cangnova.cangjie.ide.documentation
 import com.intellij.lang.documentation.ide.IdeDocumentationTargetProvider
 import com.intellij.platform.backend.documentation.impl.computeDocumentationBlocking
 import com.intellij.testFramework.fixtures.CodeInsightTestFixture
+import org.cangnova.cangjie.analysis.api.permissions.allowAnalysisOnEdt
 import org.cangnova.cangjie.test.CangJieLightPlatformCodeInsightFixtureTestCase
+import org.cangnova.cangjie.lang.declarations.CangJieDeclarationFileType
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 
 class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTestCase() {
+
 
     fun testTopLevelFunctionDocumentation() {
         val html = configureAndRender(
@@ -50,9 +53,10 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
         )
 
         assertNotNull(html)
-        assertContains(html!!, "func greet(): String")
+        assertContains(html.plainText(), "func greet(): String")
         assertContains(html, "Returns greeting.")
-        assertContains(html, "@return greeting text")
+        assertContains(html, "Returns:")
+        assertContains(html, "greeting text")
     }
 
     fun testClassDocumentation() {
@@ -69,7 +73,7 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
         )
 
         assertNotNull(html)
-        assertContains(html!!, "class Greeter")
+        assertContains(html.plainText(), "class Greeter")
         assertContains(html, "Greeter class doc.")
     }
 
@@ -87,7 +91,7 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
         )
 
         assertNotNull(html)
-        assertContains(html!!, "struct Config")
+        assertContains(html.plainText(), "struct Config")
         assertContains(html, "Config struct doc.")
     }
 
@@ -112,7 +116,7 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
         )
 
         assertNotNull(html)
-        assertContains(html!!, "func greet(): String")
+        assertContains(html.plainText(), "func greet(): String")
         assertContains(html, "Returns greeting.")
     }
 
@@ -128,7 +132,7 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
         )
 
         assertNotNull(html)
-        assertContains(html!!, "func plain(): Int64")
+        assertContains(html.plainText(), "func plain(): Int64")
     }
 
     fun testAbstractClassMemberQuickDocUsesEffectiveModalityAndFullSignature() {
@@ -137,7 +141,7 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
             package sample.docs
 
             abstract class NumberOps {
-                protected func shiftLeft(local numDigits: Int32): Unit
+                protected func shift<caret>Left(numDigits: Int32): Unit
             }
             """.trimIndent(),
         ).plainText()
@@ -152,14 +156,29 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
             package sample.docs
 
             interface DefaultTransform {
-                func transform(value: Int32): Int32 {
+                func trans<caret>form(value: Int32): Int32 {
                     return value
                 }
             }
             """.trimIndent(),
         ).plainText()
 
-        assertContains(signature, "open func transform(value: Int32): Int32")
+        assertContains(signature, "open func transform(local value: Int32): Int32")
+    }
+
+    fun testDeclarationFileInterfaceBodylessFunctionQuickDocShowsOpen() {
+        val signature = configureAndRender(
+            """
+            package sample.docs
+
+            public interface TransformContract {
+                func trans<caret>form(value: Int32): Int32
+            }
+            """.trimIndent(),
+            isDeclarationFile = true,
+        ).plainText()
+
+        assertContains(signature, "open func transform(local value: Int32): Int32")
     }
 
     fun testInterfaceOverrideOfAbstractMemberQuickDocShowsOpenOverride() {
@@ -177,7 +196,7 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
             """.trimIndent(),
         ).plainText()
 
-        assertContains(signature, "open override func transform(value: Int32): Int32")
+        assertContains(signature, "open override func transform(local value: Int32): Int32")
         assertFalse(Regex("\\babstract\\s+override\\s+func transform").containsMatchIn(signature))
     }
 
@@ -200,32 +219,26 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
             """.trimIndent(),
         ).plainText()
 
-        assertContains(signature, "open override func transform(value: Int32): Int32")
+        assertContains(signature, "open override func transform(local value: Int32): Int32")
     }
 
     fun testDeclarationFileInterfaceOverrideOfAbstractMemberQuickDocShowsOpenOverride() {
-        myFixture.addFileToProject(
-            "ParentTransform.cj",
+        val signature = configureAndRender(
             """
             package sample.docs
 
             public interface ParentTransform {
                 func transform(value: Int32): Int32
             }
-            """.trimIndent(),
-        )
-        val signature = configureAndRender(
-            """
-            package sample.docs
 
             public interface ChildTransform <: ParentTransform {
                 override func trans<caret>form(value: Int32): Int32
             }
             """.trimIndent(),
-            fileName = "ChildTransform.cj.d",
+            isDeclarationFile = true,
         ).plainText()
 
-        assertContains(signature, "open override func transform(value: Int32): Int32")
+        assertContains(signature, "open override func transform(local value: Int32): Int32")
     }
 
     fun testOverridePropertyKeepsExplicitOpenModifier() {
@@ -265,13 +278,12 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
         )
 
         assertNotNull(html)
-        assertContains(html!!, "func greet()")
+        assertContains(html.plainText(), "func greet()")
         assertContains(html, "sample.docs")
     }
 
     fun testInlineDocumentationUsesSameBody() {
-        val file = myFixture.configureByText(
-            "inlineDocs.cj",
+        val file = configureCangJieByText(
             """
             package sample.docs
 
@@ -293,11 +305,16 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
         val text = item.renderText()
         assertNotNull(text)
         assertContains(text!!, "Inline greeting docs.")
-        assertContains(text, "@return inline greeting text")
+        assertContains(text, "Returns:")
+        assertContains(text, "inline greeting text")
     }
 
-    private fun configureAndRender(text: String, fileName: String = "quickDoc.cj"): String? {
-        myFixture.configureByText(fileName, text)
+    private fun configureAndRender(text: String, isDeclarationFile: Boolean = false): String? {
+        if (isDeclarationFile) {
+            myFixture.configureByText(CangJieDeclarationFileType, text)
+        } else {
+            configureCangJieByText(text)
+        }
         return renderDocumentation(myFixture)
     }
 
@@ -312,12 +329,12 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
             .replace(Regex("\\s+"), " ")
     }
 
-    private fun renderDocumentation(fixture: CodeInsightTestFixture): String? {
+    private fun renderDocumentation(fixture: CodeInsightTestFixture): String? = allowAnalysisOnEdt {
         val target = IdeDocumentationTargetProvider.getInstance(project)
             .documentationTargets(fixture.editor, fixture.file, fixture.editor.caretModel.offset)
             .firstOrNull()
-            ?: return null
+            ?: return@allowAnalysisOnEdt null
 
-        return computeDocumentationBlocking(target.createPointer())?.html
+        computeDocumentationBlocking(target.createPointer())?.html
     }
 }

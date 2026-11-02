@@ -315,9 +315,9 @@ internal class CangJieIdeDeclarationRenderer(
                 }
                 printer.printCollection(
                     valueParameters,
-                    prefix = "(\n    ",
-                    postfix = "\n)",
-                    separator = ",\n    ",
+                    prefix = "(",
+                    postfix = ")",
+                    separator = ", ",
                 ) {
                     declarationRenderer.renderDeclaration(analysisSession, it, printer)
                 }

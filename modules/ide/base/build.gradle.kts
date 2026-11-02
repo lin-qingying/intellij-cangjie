@@ -12,6 +12,11 @@ dependencies.extensions
         bundledModules("com.intellij.modules.jcef")
     }
 
+val testHostPluginDescriptorFiles = configurations.create("testHostPluginDescriptorFiles") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
 dependencies {
     implementation(project(":modules:foundation"))
     implementation(project(":modules:ide:ux"))
@@ -37,6 +42,9 @@ dependencies {
     implementation(libs.toml4j)
     implementation(libs.jansi)
     testImplementation(testFixtures(project(":modules:test-support")))
+    // Quick Doc 等 IDE 集成测试需要生产 extension/service/stub 注册片段组成的完整宿主。
+    add(testHostPluginDescriptorFiles.name, project(path = ":modules:test-support", configuration = "testHostPluginDescriptor"))
+    testRuntimeOnly(files(testHostPluginDescriptorFiles))
     testImplementation(libs.junit4)
     testImplementation(kotlin("test"))
     testImplementation(libs.cangjieCommonForIde)
