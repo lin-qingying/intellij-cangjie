@@ -64,6 +64,11 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
     private var holder: HighlightInfoHolder? = null
     private var coroutineScope: CoroutineScope? = null
 
+    private companion object {
+        /** quick-fix factory 失败的降级日志；不影响其余修复枚举。 */
+        private val LOG = Logger.getInstance(CangJieDiagnosticHighlightVisitor::class.java)
+    }
+
     override fun suitableForFile(file: PsiFile): Boolean {
         return shouldHighlightDiagnostics(file)
     }
@@ -193,9 +198,16 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
 
         val quickFixService = CangJieQuickFixService.getInstance()
         with(quickFixService) {
-            session.getQuickFixesFor(diagnostic)
-        }.forEach { quickFix ->
-            builder.registerFix(quickFix, null, null, null, null)
+            session.getQuickFixesWithCatchingFor(diagnostic)
+        }.forEach { result ->
+            result.fold(
+                onSuccess = { quickFix -> builder.registerFix(quickFix, null, null, null, null) },
+                onFailure = { error ->
+                    // 与 Kotlin K2 一致用 catching 版本枚举：单个 factory 失败只降级为本条修复缺失，
+                    // 不允许异常冒泡中断整条修复链甚至整个高亮 pass。
+                    LOG.warn("Error while creating quick-fixes for $diagnostic", error)
+                },
+            )
         }
         registerLazyFixes(builder, quickFixService, diagnostic)
 
@@ -224,8 +236,10 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
                     .filter { it.factoryName == diagnosticFactoryName }
 
                 for (diagnostic in restoredDiagnostics) {
-                    for (quickFix in with(quickFixService) { restoredSession.getLazyQuickFixesFor(diagnostic) }) {
-                        registrar.register(quickFix)
+                    for (result in with(quickFixService) { restoredSession.getQuickFixesWithCatchingFor(diagnostic) }) {
+                        // lazy 通道同样按条降级：注册成功才挂载，失败只记日志。
+                        result.onSuccess { quickFix -> registrar.register(quickFix) }
+                            .onFailure { LOG.warn("Error while creating lazy quick-fixes for $diagnostic", it) }
                     }
                 }
             }
