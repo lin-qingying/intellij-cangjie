@@ -21,7 +21,7 @@ class CangJieVersionInfoProviderByModuleDependencies : CangJieVersionInfoProvide
     }
 
     override fun getCompilerVersion(): String? {
-        return PluginManagerCore.getPlugin(PluginId.getId("cn.cangnova.cangjie"))?.version
+        return PluginManagerCore.getPlugin(PluginId.getId("org.cangnova.cangjie"))?.version
     }
 
     override fun getLibraryVersionsSequence(

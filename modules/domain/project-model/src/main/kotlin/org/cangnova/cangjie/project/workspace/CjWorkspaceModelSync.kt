@@ -96,7 +96,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         private const val MODULE_NAME_PREFIX: String = ""
         private val CANGJIE_EXTERNAL_SOURCE: ProjectModelExternalSource = object : ProjectModelExternalSource {
             override fun getDisplayName(): String = "CangJie"
-            override fun getId(): String = "cn.cangnova.cangjie.workspace"
+            override fun getId(): String = "org.cangnova.cangjie.workspace"
         }
     }
 
