@@ -67,7 +67,7 @@ intellijPlatform {
     autoReload = false
 
     pluginConfiguration {
-        id = "cn.cangnova.cangjie"
+        id = "org.cangnova.cangjie"
         name = "CangJie"
         version = provider { project.version.toString() }
         description = provider {

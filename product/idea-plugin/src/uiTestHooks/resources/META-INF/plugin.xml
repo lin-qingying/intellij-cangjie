@@ -1,8 +1,8 @@
 <idea-plugin>
-    <id>cn.cangnova.cangjie.ui.test.hooks</id>
+    <id>org.cangnova.cangjie.ui.test.hooks</id>
     <name>CangJie UI Test Hooks</name>
     <vendor>Lin_Qing_Ying</vendor>
-    <depends>cn.cangnova.cangjie</depends>
+    <depends>org.cangnova.cangjie</depends>
 
     <extensionPoints>
         <extensionPoint

@@ -20,4 +20,10 @@
     <xi:include href="/org.cangnova.cangjie.ide.debuggerDap.xml"/>
     <xi:include href="/org.cangnova.cangjie.ide.debuggerProto.xml"/>
     <xi:include href="/org.cangnova.cangjie.ide.macro.xml"/>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <!-- JetBrains Marketplace Error Handler：插件归属的异常/卡顿上报（插件页 Exceptions / Freezes）。
+             平台自 2023.3 提供该类；必须注册在前端/共享插件模块，后端模块注册无效。 -->
+        <errorHandler implementation="com.intellij.diagnostic.JetBrainsMarketplaceErrorReportSubmitter"/>
+    </extensions>
 </idea-plugin>

@@ -1006,7 +1006,7 @@ class IdeRemoteAccess internal constructor(@PublishedApi internal val driver: Dr
 
 @Remote(
     value = "org.cangnova.cangjie.test.ui.hooks.UiTestHookService",
-    plugin = "cn.cangnova.cangjie.ui.test.hooks",
+    plugin = "org.cangnova.cangjie.ui.test.hooks",
 )
 private interface RemoteUiTestHookService {
     fun invoke(id: String, payload: String): String

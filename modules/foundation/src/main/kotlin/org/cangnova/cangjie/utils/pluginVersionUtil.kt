@@ -72,7 +72,7 @@ fun getSavePluginVersion(): String? {
  * 注意：如果插件未安装或版本号为 null，则不会写入文件。
  */
 fun savePluginVersion() {
-    val plugin = PluginManagerCore.getPlugin(PluginId.getId("cn.cangnova.cangjie"))
+    val plugin = PluginManagerCore.getPlugin(PluginId.getId("org.cangnova.cangjie"))
     val version = plugin?.version
     if (version != null) {
         Files.write(Paths.get("${System.getProperty("user.home")}/.cangjie/version"), version.toString().toByteArray())
