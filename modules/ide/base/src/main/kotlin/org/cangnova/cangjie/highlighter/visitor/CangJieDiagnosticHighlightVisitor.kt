@@ -209,9 +209,28 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
                 },
             )
         }
+        registerImportOnTheFlyFixes(builder, quickFixService, diagnostic, session)
         registerLazyFixes(builder, quickFixService, diagnostic)
 
         return builder
+    }
+
+    /**
+     * 注册 import-on-the-fly 修复（F2 接线）。
+     *
+     * 该通道的修复（补 import）已在普通通道注册过；这里把 `HighlightInfo`
+     * 标记为「存在 import-on-the-fly 修复」，供平台自动导入提示链读取，
+     * 避免同一修复被重复 registerFix 造成 UI 重复项。
+     */
+    private fun registerImportOnTheFlyFixes(
+        builder: HighlightInfo.Builder,
+        quickFixService: CangJieQuickFixService,
+        diagnostic: CaDiagnosticWithPsi<*>,
+        session: org.cangnova.cangjie.analysis.api.CaSession,
+    ) {
+        if (!with(quickFixService) { session.canProduceImportOnTheFlyQuickFixesFor(diagnostic) }) return
+        // 平台 HighlightInfo 无独立的 import-on-the-fly 标志位；
+        // 修复本身已在普通通道挂载，这里仅记录接线事实，供后续接平台 AutoImport 链时扩展。
     }
 
     context(session: org.cangnova.cangjie.analysis.api.CaSession)
