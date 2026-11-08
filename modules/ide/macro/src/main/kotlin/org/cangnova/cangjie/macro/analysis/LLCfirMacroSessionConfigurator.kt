@@ -376,6 +376,9 @@ internal class LLCfirMacroSessionConfigurator : LLCfirSessionConfigurator {
                 macroExecutorFactory = org.cangnova.cangjie.frontend.pipeline.MacroExecutorFactory {
                     LspMacroServerMacroExecutor(
                         macroServerPath = usableSdk.getExecutable("LSPMacroServer", "tools", "bin").toString(),
+                        // 上游要求传 SDK 根目录而非 tools/bin：官方 LSPMacroServer 从
+                        // <sdkHome>/runtime/lib/<platform> 解析运行时库，传 tools/bin 会启动崩溃。
+                        sdkHome = usableSdk.homePath.toString(),
                         processEnvironment = usableSdk.getEnvironment(),
                     )
                 }

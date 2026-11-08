@@ -163,10 +163,6 @@
         <annotator language="CangJie"
                    implementationClass="org.cangnova.cangjie.macro.analysis.MacroContextAnnotator"/>
 
-        <!-- 未导入宏、宏名拼写及宏包未编译时提供对应调用点 quick fix -->
-        <annotator language="CangJie"
-                   implementationClass="org.cangnova.cangjie.macro.analysis.MacroCallQuickFixAnnotator"/>
-
         <!-- 合法宏 Tokens 转义只在对应输入上下文中使用专属高亮 -->
         <annotator language="CangJie"
                    implementationClass="org.cangnova.cangjie.macro.analysis.MacroTokenEscapeAnnotator"/>
@@ -183,6 +179,10 @@
         <psiReferenceProvider implementation="org.cangnova.cangjie.macro.references.CjMacroReferenceProvider"/>
         <generatedReferenceSearchProvider
                 implementation="org.cangnova.cangjie.macro.analysis.LLCfirMacroGeneratedReferenceSearchProvider"/>
+        <!-- 未导入宏、宏名拼写的 quick fix 经 K2 quick-fix registrar 装配（P2 双轨收敛）；
+             宏包未编译的修复仍由 CompileMacroPackageIntentionAction 在解析链上提供 -->
+        <codeinsight.quickfix.registrar
+                implementation="org.cangnova.cangjie.macro.analysis.MacroQuickFixRegistrar"/>
     </extensions>
 
     <!-- 宏展开提供者工厂注册 -->

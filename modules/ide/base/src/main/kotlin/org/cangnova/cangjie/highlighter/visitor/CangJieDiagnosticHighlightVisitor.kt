@@ -64,11 +64,6 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
     private var holder: HighlightInfoHolder? = null
     private var coroutineScope: CoroutineScope? = null
 
-    private companion object {
-        /** quick-fix factory 失败的降级日志；不影响其余修复枚举。 */
-        private val LOG = Logger.getInstance(CangJieDiagnosticHighlightVisitor::class.java)
-    }
-
     override fun suitableForFile(file: PsiFile): Boolean {
         return shouldHighlightDiagnostics(file)
     }
@@ -141,6 +136,9 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
     }
 
     companion object {
+        /** quick-fix factory 失败的降级日志；不影响其余修复枚举。 */
+        private val LOG = Logger.getInstance(CangJieDiagnosticHighlightVisitor::class.java)
+
         fun shouldHighlightDiagnostics(file: PsiFile): Boolean {
             if (file !is CjFile || file.isCompiled) return false
 
