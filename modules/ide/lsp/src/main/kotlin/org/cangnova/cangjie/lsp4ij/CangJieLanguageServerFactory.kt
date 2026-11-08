@@ -718,6 +718,40 @@ class CangJieLSPClientFeatures : LSPClientFeatures() {
                         }
                     }
                 }
+                is CjDependency.Library -> {
+                    // 中心仓依赖：cjpm update 后源码落在 ~/.cjpm/repository/...，
+                    // 按源码模块接入 LSP（补全/跳转可用），编译语义仍由 cjpm build 负责
+                    val resolvedPackage = resolveDependency(project, dep)
+                    if (resolvedPackage is CjPackage.Library) {
+                        resolvedPackage.downloadPath?.let { downloadPath ->
+                            val virtualFile = VirtualFileManager.getInstance()
+                                .findFileByNioPath(downloadPath)
+                            virtualFile?.let {
+                                val uri = toString(it)
+
+                                // 防止重复处理和循环依赖
+                                if (visited.contains(uri)) return@let
+                                visited.add(uri)
+
+                                if (!dependencyModules.containsKey(uri)) {
+                                    val depInfo = DependencyModuleInfo(
+                                        name = dep.name,
+                                        rootPath = it,
+                                        dependency = dep,
+                                        resolvedPackage = resolvedPackage
+                                    )
+                                    dependencyModules[uri] = depInfo
+
+                                    // 递归处理传递依赖
+                                    val transitiveDeps = getTransitiveDependencies(resolvedPackage)
+                                    if (transitiveDeps.isNotEmpty()) {
+                                        collectSourceDependenciesRecursive(transitiveDeps, dependencyModules, visited)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 else -> {
                     // Library 和 Binary 依赖不需要在这里处理
                 }
@@ -736,8 +770,7 @@ class CangJieLSPClientFeatures : LSPClientFeatures() {
                 pkg.dependencies
             }
             is CjPackage.Path -> {
-                // Path 包的传递依赖
-                // 依赖解析器已经从 cjpm.toml 中读取并解析了传递依赖
+                // Path 包的传递依赖                // 依赖解析器已经从 cjpm.toml 中读取并解析了传递依赖
                 pkg.dependencies
             }
             is CjPackage.Library -> {
@@ -844,8 +877,20 @@ class CangJieLSPClientFeatures : LSPClientFeatures() {
                         }
                     }
                 }
+                is CjDependency.Library -> {
+                    // 中心仓源码依赖：cjpm update 后源码落在本地缓存，作为工作区源码模块参与解析。
+                    // 该依赖没有编译产物（纯源码），必须通过模块依赖边让 `import <包名>` 可解析。
+                    val resolvedPackage = resolveDependency(project, dep)
+                    if (resolvedPackage is CjPackage.Library) {
+                        resolvedPackage.downloadPath?.let { downloadPath ->
+                            VirtualFileManager.getInstance().findFileByNioPath(downloadPath)?.let {
+                                requires[dep.name] = mapOf("path" to toString(it))
+                            }
+                        }
+                    }
+                }
                 else -> {
-                    // Library 和 Binary 依赖不在 requires 中
+                    // Binary 等依赖不在 requires 中（由 package_requires 处理）
                 }
             }
         }
@@ -861,7 +906,10 @@ class CangJieLSPClientFeatures : LSPClientFeatures() {
         dependencyModules: Map<String, DependencyModuleInfo>
     ): Map<String, Map<String, String>> {
         val requires = mutableMapOf<String, Map<String, String>>()
-        val allDeps = module.dependencies + module.buildDependencies + module.testDependencies
+        // 生产模块的 requires 不能包含 test-only 依赖：cjpm 的 [test-dependencies]
+        // 仅供测试构建使用，混入会让生产源码错误地"看到"测试专用包。
+        val allDeps = (module.dependencies + module.buildDependencies + module.testDependencies)
+            .filterNot { dependency -> dependency.scope == org.cangnova.cangjie.project.model.CjDependencyScope.TEST }
 
         for (dep in allDeps) {
             when (dep) {
@@ -888,8 +936,20 @@ class CangJieLSPClientFeatures : LSPClientFeatures() {
                         }
                     }
                 }
+                is CjDependency.Library -> {
+                    // 中心仓源码依赖：cjpm update 后源码落在本地缓存，作为工作区源码模块参与解析。
+                    // 该依赖没有编译产物（纯源码），必须通过模块依赖边让 `import <包名>` 可解析。
+                    val resolvedPackage = resolveDependency(project, dep)
+                    if (resolvedPackage is CjPackage.Library) {
+                        resolvedPackage.downloadPath?.let { downloadPath ->
+                            VirtualFileManager.getInstance().findFileByNioPath(downloadPath)?.let {
+                                requires[dep.name] = mapOf("path" to toString(it))
+                            }
+                        }
+                    }
+                }
                 else -> {
-                    // Library 和 Binary 依赖不在 requires 中
+                    // Binary 等依赖不在 requires 中（由 package_requires 处理）
                 }
             }
         }

@@ -76,6 +76,17 @@ interface CjModule : CjDependencyDeclarant, UserDataHolder {
         get() = emptyList()
 
     /**
+     * 由 workspace 根 `cjpm.toml` 声明、对本模块可见的依赖名集合。
+     *
+     * cjpm 语义（`cjpm_manual` §workspace）：workspace 根的 `[dependencies]`
+     * 对所有成员模块生效，成员模块的 `cjpm.toml` 不再重复声明（实测重复声明
+     * 会被 cjpm 判为同名依赖冲突）。该集合用于按作用域选择 IDE 载体：
+     * workspace 级依赖 → 项目级共享；模块级依赖 → 模块级。
+     */
+    val workspaceDependencyNames: Set<String>
+        get() = emptySet()
+
+    /**
      * 构建依赖列表
      *
      * 返回仅在构建时需要的依赖，这些依赖不会被传递给依赖此模块的其他模块。

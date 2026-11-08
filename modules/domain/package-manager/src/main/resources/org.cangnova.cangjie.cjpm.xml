@@ -49,6 +49,17 @@
                          level="ERROR"
                          implementationClass="org.cangnova.cangjie.cjpm.toml.inspection.ProjectVersionInspection"
         />
+        <localInspection language="TOML"
+                         shortName="CJPMBinDependenciesPathCheck"
+                         bundle="messages.CJPMConfigInspectionBundle"
+                         key="inspection.cjpm.config.check.bin.deps.path.display.name"
+                         groupPath="Cangjie"
+                         groupBundle="messages.InspectionsBundle"
+                         groupKey="group.names.probable.bugs"
+                         enabledByDefault="true"
+                         level="WARNING"
+                         implementationClass="org.cangnova.cangjie.cjpm.toml.inspection.CjpmBinDependenciesPathInspection"
+        />
 
     </extensions>
 

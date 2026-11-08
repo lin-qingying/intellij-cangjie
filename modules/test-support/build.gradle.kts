@@ -29,6 +29,7 @@ dependencies {
     testImplementation(project(":modules:foundation"))
     testImplementation(project(":modules:ide:base"))
     testImplementation(project(":modules:domain:project-model"))
+    testImplementation(project(":modules:domain:package-manager"))
     testImplementation(project(":modules:domain:toolchain"))
     testImplementation(libs.cangjieAnalysisApiForIde)
     // `.cjo` 反编译链（BuiltinsVirtualFileProvider / CjDecompiledFile）随 analysis-api-cfir 分发，
@@ -63,6 +64,7 @@ dependencies {
     testRuntimeOnly(libs.cangjieCodeInsightCompletionForIde)
     testRuntimeOnly(libs.cangjieCodeInsightFormattingForIde)
     testRuntimeOnly(libs.cangjieCodeInsightFoldingForIde)
+    testRuntimeOnly(libs.cangjieCodeInsightHintsForIde)
     testRuntimeOnly(libs.cangjieCodeInsightHighlightingForIde)
     testRuntimeOnly(libs.cangjieCodeInsightRefactoringForIde)
 }

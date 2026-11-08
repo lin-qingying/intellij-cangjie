@@ -30,6 +30,7 @@ import com.intellij.lang.LanguageStructureViewBuilder
 import com.intellij.lang.documentation.ide.IdeDocumentationTargetProvider
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.ex.EditorEx
@@ -54,6 +55,7 @@ import com.intellij.psi.search.SearchRequestCollector
 import com.intellij.psi.search.SearchSession
 import com.intellij.psi.search.searches.ReferencesSearch
 import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.psi.util.PsiModificationTracker
 import com.intellij.testFramework.IndexingTestUtil
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.EditorTestUtil
@@ -71,14 +73,27 @@ import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirResolvabl
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionCache
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionInvalidationService
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionConfigurator
+import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.preMacroRawBuildCount
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.buildPreMacroRawBuildResultForModule
 import org.cangnova.cangjie.analysis.low.level.api.cfir.macro.LLCfirMacroSemanticSnapshot
 import org.cangnova.cangjie.analysis.low.level.api.cfir.util.getContainingFile
 import org.cangnova.cangjie.analysis.api.symbols.markers.CaNamedSymbol
+import org.cangnova.cangjie.analysis.macro.expansion.MacroSemanticExpansionEnvironment
+import org.cangnova.cangjie.macro.expansion.MacroExpansionArtifactPreparation
+import org.cangnova.cangjie.macro.expansion.MacroExpansionBarrier
+import org.cangnova.cangjie.macro.expansion.MacroExpansionOutcome
+import org.cangnova.cangjie.macro.expansion.MacroExpansionRevision
+import org.cangnova.cangjie.macro.expansion.MacroSemanticExpansionEngine
+import org.cangnova.cangjie.macro.expansion.ModuleRoots
+import org.cangnova.cangjie.macro.expansion.SdkHandle
+import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroConstructionDiagnostic
 import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroConstructionResult
 import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroConstructionService
 import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroDemandClassification
+import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroResolutionContext
+import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroSymbolIndex
 import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroSurfaceExpr
+import org.cangnova.cangjie.cfir.resolve.providers.macro.PreMacroRawBuildResult
 import org.cangnova.cangjie.cfir.resolve.providers.macro.bindMacroImports
 import org.cangnova.cangjie.cfir.resolve.providers.macro.buildMacroSymbolIndex
 import org.cangnova.cangjie.cfir.common.moduleData
@@ -147,6 +162,7 @@ import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroDefinitionEntry
 import org.junit.Assume.assumeTrue
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JButton
@@ -210,7 +226,7 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         }
         val caSourceModule = sourceModule.toCaSourceModule()
         val sourceFile = sourceFile(sourceModule)
-        unregisterProductionMacroSessionConfigurator()
+        unregisterProductionMacroSessionEnvironment()
         val llSession = runProjectStructureReadAction {
             LLCfirSessionCache.getInstance(project).getSession(caSourceModule) as LLCfirResolvableModuleSession
         }
@@ -434,7 +450,7 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         }
         val caSourceModule = sourceModule.toCaSourceModule()
         val sourceFile = sourceFile(sourceModule)
-        unregisterProductionMacroSessionConfigurator()
+        unregisterProductionMacroSessionEnvironment()
         val llSession = runProjectStructureReadAction {
             LLCfirSessionCache.getInstance(project).getSession(caSourceModule) as LLCfirResolvableModuleSession
         }
@@ -568,7 +584,360 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         )
     }
 
-    fun testRegisteredSessionConfiguratorPublishesAndRebuildsSnapshotAfterInvalidation() {
+    /**
+     * 新编排链路（environment → 服务 → 构造 → 屏障发布）的确定性验证。
+     *
+     * 引擎只替换 artifact 定位（直接提供宏定义），执行器使用 [DeterministicMacroExecutor]，
+     * 因此不依赖真实 SDK / LSPMacroServer；验证 analysis:macro-expansion 的编排、发布与宿主回调契约。
+     */
+    fun testAnalysisOrchestrationPublishesAndRebuildsSnapshotWithDeterministicEngine() {
+        val module = createModuleInTmpDir("macro-orchestration-app") {
+            listOf(
+                FileWithText(
+                    "Host.cj",
+                    """
+                    package sample
+                    import macros.*
+
+                    public func ideTarget(): Int64 { return 42 }
+                    @Generated public func marker(): Int64 { return 0 }
+                    public func useGenerated(): Int64 { return generated() }
+                    """.trimIndent(),
+                ),
+            )
+        }
+        val caSourceModule = module.toCaSourceModule()
+        val sourceFile = sourceFile(module)
+        unregisterProductionMacroSessionEnvironment()
+
+        val definitions = listOf(
+            MacroDefinitionEntry(
+                packageFqName = FqName("macros"),
+                name = Name.identifier("Generated"),
+                source = MacroDefinitionEntry.Source.MACRO_ARTIFACT,
+            ),
+        )
+        val executor = DeterministicMacroExecutor(
+            generatedText = "public func generated(): Int64 { return ideTarget() }",
+            generatedTextByMacroName = mapOf(
+                "Generated" to "public func generated(): Int64 { return ideTarget() }",
+            ),
+        )
+        val engine = object : MacroSemanticExpansionEngine {
+            override fun prepareArtifacts(
+                configuration: CompilerConfiguration,
+                classifications: List<MacroDemandClassification>,
+            ): MacroExpansionArtifactPreparation = MacroExpansionArtifactPreparation(definitions = definitions)
+
+            override fun buildSymbolIndex(
+                pre: PreMacroRawBuildResult,
+                artifacts: MacroExpansionArtifactPreparation,
+            ) = buildMacroSymbolIndex(pre, macroArtifactDefinitions = artifacts.definitions)
+
+            override fun bindImports(pre: PreMacroRawBuildResult, index: MacroSymbolIndex) =
+                bindMacroImports(pre, index)
+
+            override fun expand(
+                pre: PreMacroRawBuildResult,
+                context: MacroResolutionContext,
+                classification: MacroDemandClassification,
+                configuration: CompilerConfiguration,
+                diagnostics: List<MacroConstructionDiagnostic>,
+                mode: MacroConstructionService.Mode,
+            ): MacroConstructionResult = FrontendMacroConstructionService(configuration).expand(
+                pre = pre,
+                context = context,
+                classification = classification,
+                mode = mode,
+                preConstructionDiagnostics = diagnostics,
+            )
+        }
+        var constructionStarted = 0
+        var published = 0
+        val environment = object : MacroSemanticExpansionEnvironment {
+            override fun sdk(module: CaSourceModule): SdkHandle? = null
+
+            override fun roots(module: CaSourceModule) = ModuleRoots(
+                sourceRoots = module.psiRoots.mapNotNull { it.virtualFile?.path },
+                classpathRoots = emptyList(),
+            )
+
+            override fun revision(module: CaSourceModule) = MacroExpansionRevision(
+                moduleKey = module.moduleDescription,
+                psiModificationCount = PsiModificationTracker.getInstance(project).modificationCount,
+                projectRootModificationCount = 0,
+                compilerSettingsModificationCount = 0,
+                sdkKey = null,
+            )
+
+            override fun readAccess(): MacroConstructionReadAccess = IntelliJTestMacroConstructionReadAccess
+
+            override fun barrier(): MacroExpansionBarrier = object : MacroExpansionBarrier {
+                override fun <T> publish(block: () -> T): T? {
+                    var result: T? = null
+                    ApplicationManager.getApplication().invokeAndWait {
+                        result = WriteAction.compute<T?, RuntimeException> { block() }
+                    }
+                    return result
+                }
+            }
+
+            override fun compilerConfiguration(
+                module: CaSourceModule,
+                roots: ModuleRoots,
+                sdk: SdkHandle?,
+            ): CompilerConfiguration = CompilerConfiguration().apply {
+                languageVersionSettings = caSourceModule.languageVersionSettings
+                targetPlatform = caSourceModule.targetPlatform
+                moduleName = caSourceModule.name
+                useLightTree = false
+                macroConstructionMode = MacroConstructionService.Mode.DEGRADED
+                macroCompilationCacheContext = MacroCompilationCacheContext(
+                    targetPlatform = caSourceModule.targetPlatform,
+                    runtimeLoaderEnvironmentFingerprint = "deterministic-orchestration-test",
+                )
+                roots.sourceRoots.forEach { addCangJieSourceRoot(it) }
+                macroExecutorFactory = MacroExecutorFactory { executor }
+                installDefaultMacroFragmentParserFactory(project)
+                macroConstructionReadAccess = IntelliJTestMacroConstructionReadAccess
+            }
+
+            override fun installFragmentParser(module: CaSourceModule, configuration: CompilerConfiguration) {
+                configuration.installDefaultMacroFragmentParserFactory(project)
+            }
+
+            override fun engine(): MacroSemanticExpansionEngine = engine
+
+            override fun onConstructionStarted(session: LLCfirResolvableModuleSession) {
+                constructionStarted++
+            }
+
+            override fun onPublished(session: LLCfirResolvableModuleSession, files: Set<VirtualFile>) {
+                published++
+                org.cangnova.cangjie.macro.analysis.MacroSemanticHighlightingRefreshService
+                    .getInstance(project)
+                    .finishConstruction(session)
+            }
+
+            override fun onAbandoned(
+                session: LLCfirResolvableModuleSession,
+                outcome: MacroExpansionOutcome,
+            ) {
+                org.cangnova.cangjie.macro.analysis.MacroSemanticHighlightingRefreshService
+                    .getInstance(project)
+                    .finishConstruction(session)
+            }
+        }
+        MacroSemanticExpansionEnvironment.registerExtension(project, environment)
+
+        val session = runProjectStructureReadAction {
+            LLCfirSessionCache.getInstance(project).getSession(caSourceModule) as LLCfirResolvableModuleSession
+        }
+        val snapshot = awaitMacroSemanticSnapshot(session, timeoutSeconds = 60)
+        assertTrue(
+            Name.identifier("generated") in snapshot.macroGeneratedCallableNames(FqName("sample")),
+            "确定性引擎展开后应发布带宏来源标记的 generated callable；" +
+                "callables=${snapshot.callableNames(FqName("sample"))}, " +
+                "diagnostics=${snapshot.registry.diagnostics}",
+        )
+        assertEquals(1, constructionStarted)
+        assertEquals(1, published)
+        assertEquals(1L, session.preMacroRawBuildCount())
+        val resolvedGeneratedName = analyzeOffEdt {
+            analyze(sourceFile) {
+                PsiTreeUtil.findChildrenOfType(sourceFile, CjSimpleNameExpression::class.java)
+                    .single { it.referencedName == "generated" }
+                    .let { reference -> (reference.resolveToSymbol() as? CaNamedSymbol)?.name?.asString() }
+            }
+        }
+        assertEquals("generated", resolvedGeneratedName)
+
+        // 编辑后失效 session：新 revision 必须使旧快照失效并重建，且每 revision 只发布一次。
+        val revisionBeforeEdit = PsiModificationTracker.getInstance(project).modificationCount
+        WriteCommandAction.runWriteCommandAction(project) {
+            val document = assertNotNull(FileDocumentManager.getInstance().getDocument(sourceFile.virtualFile))
+            document.insertString(document.textLength, "\n// macro orchestration revision change\n")
+            PsiDocumentManager.getInstance(project).commitDocument(document)
+        }
+        assertTrue(
+            PsiModificationTracker.getInstance(project).modificationCount != revisionBeforeEdit,
+            "编辑必须改变 PSI 修改计数，否则 revision 不会失效",
+        )
+        ApplicationManager.getApplication().runWriteAction {
+            LLCfirSessionInvalidationService.getInstance(project).invalidateAll(
+                includeLibraryModules = false,
+                diagnosticInformation = "macro orchestration revision test",
+            )
+        }
+        assertFalse(session.isValid, "编辑并失效后不能继续持有旧宏快照。")
+
+        val rebuiltSession = runProjectStructureReadAction {
+            LLCfirSessionCache.getInstance(project).getSession(caSourceModule) as LLCfirResolvableModuleSession
+        }
+        val rebuiltSnapshot = awaitMacroSemanticSnapshot(rebuiltSession, timeoutSeconds = 60)
+        assertNotSame(snapshot, rebuiltSnapshot, "新 revision 必须发布新快照，而不是复用旧实例。")
+        assertEquals(2, constructionStarted)
+        assertEquals(2, published)
+        assertTrue(
+            Name.identifier("generated") in rebuiltSnapshot.macroGeneratedCallableNames(FqName("sample")),
+            "重建的快照必须仍然包含宏生成声明。",
+        )
+    }
+
+    /**
+     * 取消契约：构造进行中失效 session，必须通过 `onAbandoned` 收尾且不得发布快照。
+     *
+     * 用阻塞引擎把构造停在 `expand` 内，再失效 session；session 的 requestDisposable 被释放时会
+     * cancel 在途任务并中断构造线程，框架据此走 `onAbandoned`（CANCELLED / INPUT_CHANGED）。
+     */
+    fun testSessionInvalidationCancelsInFlightConstruction() {
+        val module = createModuleInTmpDir("macro-cancel-app") {
+            listOf(
+                FileWithText(
+                    "Host.cj",
+                    """
+                    package sample
+                    import macros.*
+
+                    public func ideTarget(): Int64 { return 42 }
+                    @Generated public func marker(): Int64 { return 0 }
+                    """.trimIndent(),
+                ),
+            )
+        }
+        val caSourceModule = module.toCaSourceModule()
+        unregisterProductionMacroSessionEnvironment()
+
+        val definitions = listOf(
+            MacroDefinitionEntry(
+                packageFqName = FqName("macros"),
+                name = Name.identifier("Generated"),
+                source = MacroDefinitionEntry.Source.MACRO_ARTIFACT,
+            ),
+        )
+        val constructionEntered = CountDownLatch(1)
+        val abandoned = CountDownLatch(1)
+        var abandonedOutcome: MacroExpansionOutcome? = null
+        var published = 0
+        val engine = object : MacroSemanticExpansionEngine {
+            override fun prepareArtifacts(
+                configuration: CompilerConfiguration,
+                classifications: List<MacroDemandClassification>,
+            ): MacroExpansionArtifactPreparation = MacroExpansionArtifactPreparation(definitions = definitions)
+
+            override fun buildSymbolIndex(
+                pre: PreMacroRawBuildResult,
+                artifacts: MacroExpansionArtifactPreparation,
+            ) = buildMacroSymbolIndex(pre, macroArtifactDefinitions = artifacts.definitions)
+
+            override fun bindImports(pre: PreMacroRawBuildResult, index: MacroSymbolIndex) =
+                bindMacroImports(pre, index)
+
+            override fun expand(
+                pre: PreMacroRawBuildResult,
+                context: MacroResolutionContext,
+                classification: MacroDemandClassification,
+                configuration: CompilerConfiguration,
+                diagnostics: List<MacroConstructionDiagnostic>,
+                mode: MacroConstructionService.Mode,
+            ): MacroConstructionResult {
+                constructionEntered.countDown()
+                // 永不释放：只有 session 失效时的 interrupt 能让构造退出。
+                CountDownLatch(1).await()
+                error("构造应在 session 失效时被中断")
+            }
+        }
+        val environment = object : MacroSemanticExpansionEnvironment {
+            override fun sdk(module: CaSourceModule): SdkHandle? = null
+
+            override fun roots(module: CaSourceModule) = ModuleRoots(
+                sourceRoots = module.psiRoots.mapNotNull { it.virtualFile?.path },
+                classpathRoots = emptyList(),
+            )
+
+            override fun revision(module: CaSourceModule) = MacroExpansionRevision(
+                moduleKey = module.moduleDescription,
+                psiModificationCount = PsiModificationTracker.getInstance(project).modificationCount,
+                projectRootModificationCount = 0,
+                compilerSettingsModificationCount = 0,
+                sdkKey = null,
+            )
+
+            override fun readAccess(): MacroConstructionReadAccess = IntelliJTestMacroConstructionReadAccess
+
+            override fun barrier(): MacroExpansionBarrier = object : MacroExpansionBarrier {
+                override fun <T> publish(block: () -> T): T? {
+                    var result: T? = null
+                    ApplicationManager.getApplication().invokeAndWait {
+                        result = WriteAction.compute<T?, RuntimeException> { block() }
+                    }
+                    return result
+                }
+            }
+
+            override fun compilerConfiguration(
+                module: CaSourceModule,
+                roots: ModuleRoots,
+                sdk: SdkHandle?,
+            ): CompilerConfiguration = CompilerConfiguration().apply {
+                languageVersionSettings = caSourceModule.languageVersionSettings
+                targetPlatform = caSourceModule.targetPlatform
+                moduleName = caSourceModule.name
+                roots.sourceRoots.forEach { addCangJieSourceRoot(it) }
+                macroConstructionReadAccess = IntelliJTestMacroConstructionReadAccess
+            }
+
+            override fun installFragmentParser(module: CaSourceModule, configuration: CompilerConfiguration) = Unit
+
+            override fun engine(): MacroSemanticExpansionEngine = engine
+
+            override fun onConstructionStarted(session: LLCfirResolvableModuleSession) = Unit
+
+            override fun onPublished(session: LLCfirResolvableModuleSession, files: Set<VirtualFile>) {
+                published++
+            }
+
+            override fun onAbandoned(session: LLCfirResolvableModuleSession, outcome: MacroExpansionOutcome) {
+                abandonedOutcome = outcome
+                abandoned.countDown()
+            }
+        }
+        MacroSemanticExpansionEnvironment.registerExtension(project, environment)
+
+        val session = runProjectStructureReadAction {
+            LLCfirSessionCache.getInstance(project).getSession(caSourceModule) as LLCfirResolvableModuleSession
+        }
+        assertTrue(
+            constructionEntered.await(60, TimeUnit.SECONDS),
+            "构造必须进入 expand，才能验证在途取消",
+        )
+
+        ApplicationManager.getApplication().runWriteAction {
+            LLCfirSessionInvalidationService.getInstance(project).invalidateAll(
+                includeLibraryModules = false,
+                diagnosticInformation = "macro orchestration cancellation test",
+            )
+        }
+        assertFalse(session.isValid, "失效后 session 不能保持有效。")
+        assertTrue(
+            abandoned.await(60, TimeUnit.SECONDS),
+            "在途构造被取消时必须调用 onAbandoned，否则宿主会永久等待",
+        )
+        assertTrue(
+            abandonedOutcome == MacroExpansionOutcome.CANCELLED ||
+                abandonedOutcome == MacroExpansionOutcome.INPUT_CHANGED,
+            "取消路径只能报告 CANCELLED / INPUT_CHANGED，不得报告 PUBLISHED 或 FAILED：outcome=$abandonedOutcome",
+        )
+        assertEquals(0, published)
+    }
+
+    /**
+     * 无宏模块的 parity 契约：不发布快照、不制造第二棵 CFIR；失效重建后仍然不发布。
+     *
+     * 发布宏语义快照的完整生命周期（真实宏 artifact → 发布 → 失效重建）由
+     * `testRealMacroArtifactCompilationFeedsPublishedSemanticSnapshot` 覆盖。
+     */
+    fun testRegisteredSessionConfiguratorSkipsSnapshotForMacroFreeModule() {
         val module = createModuleInTmpDir("macro-semantic-lifecycle") {
             listOf(
                 FileWithText(
@@ -587,7 +956,12 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         val firstSession = runProjectStructureReadAction {
             cache.getSession(sourceModule) as LLCfirResolvableModuleSession
         }
-        val firstSnapshot = awaitMacroSemanticSnapshot(firstSession)
+        awaitNoMacroSemanticSnapshot(firstSession)
+        assertEquals(0L, firstSession.preMacroRawBuildCount(), "无宏模块必须在 raw 构建前短路")
+        assertNull(
+            firstSession.macroSemanticSnapshot,
+            "无宏模块不得发布宏语义快照：identity 快照会为同一处声明制造第二棵 CFIR。",
+        )
 
         ApplicationManager.getApplication().runWriteAction {
             LLCfirSessionInvalidationService.getInstance(project).invalidateAll(
@@ -601,8 +975,12 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             cache.getSession(sourceModule) as LLCfirResolvableModuleSession
         }
         assertNotSame(firstSession, rebuiltSession, "失效后的源码模块必须创建新的 LL session。")
-        val rebuiltSnapshot = awaitMacroSemanticSnapshot(rebuiltSession)
-        assertNotSame(firstSnapshot, rebuiltSnapshot, "新 session 必须发布由当前输入构造的新快照。")
+        awaitNoMacroSemanticSnapshot(rebuiltSession)
+        assertEquals(0L, rebuiltSession.preMacroRawBuildCount(), "重建的无宏 session 也不得发生 raw 构建")
+        assertNull(
+            rebuiltSession.macroSemanticSnapshot,
+            "重建后的无宏模块也不得发布快照。",
+        )
     }
 
     fun testRealMacroArtifactCompilationFeedsPublishedSemanticSnapshot() {
@@ -704,8 +1082,13 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             assertSame(sourceModule, session.caModule)
             assertTrue(
                 LLCfirSessionConfigurator.extensionPointName.getExtensionList(project)
-                    .any { it.javaClass.name == "org.cangnova.cangjie.macro.analysis.LLCfirMacroSessionConfigurator" },
-                "产品插件应在 project extension point 中注册宏 session 配置器。",
+                    .any { it.javaClass.name == "org.cangnova.cangjie.analysis.macro.expansion.MacroSemanticSessionConfigurator" },
+                "Analysis 框架应在 project extension point 中注册宏语义 session 触发器。",
+            )
+            assertNotNull(
+                org.cangnova.cangjie.analysis.macro.expansion.MacroSemanticExpansionEnvironment
+                    .getInstance(project),
+                "产品插件应注册宏语义展开环境（宿主只提供取值、屏障与回调）。",
             )
             val snapshot = awaitMacroSemanticSnapshot(session, timeoutSeconds = 60)
             assertTrue(
@@ -1915,15 +2298,18 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
 
     /**
      * 这个用例直接注入确定性 executor 验证 stable splice；自动配置器的产品生命周期由相邻用例单独覆盖。
+     *
+     * 触发点属于 analysis 框架；宿主侧只注册环境，因此这里反注册环境即可关闭自动构造。
      */
-    private fun unregisterProductionMacroSessionConfigurator() {
+    private fun unregisterProductionMacroSessionEnvironment() {
+        val environment = org.cangnova.cangjie.analysis.macro.expansion.MacroSemanticExpansionEnvironment
+            .getInstance(project)
+            ?: error("产品插件应注册宏语义展开环境。")
         val extensionPoint = project.extensionArea.getExtensionPoint(
-            LLCfirSessionConfigurator.extensionPointName,
+            org.cangnova.cangjie.analysis.macro.expansion.MacroSemanticExpansionEnvironment.extensionPointName,
         )
-        val configurator = extensionPoint.extensionList.single {
-            it.javaClass.name == "org.cangnova.cangjie.macro.analysis.LLCfirMacroSessionConfigurator"
-        }
-        extensionPoint.unregisterExtension(configurator)
+        val registered = extensionPoint.extensionList.single { it === environment }
+        extensionPoint.unregisterExtension(registered)
     }
 
     private fun <T> analyzeOffEdt(action: () -> T): T =
@@ -2009,6 +2395,20 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             session.macroSemanticSnapshot,
             "已注册的 LL session 配置器应在后台发布完整宏语义快照；sessionValid=${session.isValid}",
         )
+    }
+
+    /**
+     * 等待该模块所有在途宏构造结束，然后断言没有发布快照。
+     *
+     * 用服务级 `awaitIdle` 而不是固定 sleep：无宏模块会走 PSI 预扫描短路，
+     * 任务结束时间取决于文件数量与索引状态。
+     */
+    private fun awaitNoMacroSemanticSnapshot(session: LLCfirResolvableModuleSession) {
+        val module = session.caModule as? CaSourceModule
+            ?: error("宏语义快照只在源码模块上构造")
+        org.cangnova.cangjie.analysis.macro.expansion.MacroSemanticExpansionService
+            .getInstance(project)
+            .awaitIdle(module)
     }
 
     private fun awaitSessionInvalidation(

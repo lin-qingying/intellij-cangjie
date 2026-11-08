@@ -30,6 +30,7 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.vfs.VirtualFile
 import org.cangnova.cangjie.cjpm.config.toml.TOML_MAPPER
 import java.io.InputStream
+import java.nio.file.Files
 import java.nio.file.Path
 
 /**
@@ -60,7 +61,7 @@ object CjpmLockParser {
      */
     fun parse(content: String): CjpmLockFile? {
         return try {
-            val rawData = TOML_MAPPER.readValue<Map<String, Any>>(content)
+            val rawData = TOML_MAPPER.readValue<Map<String, Any>>(normalizeLockContent(content))
             parseLockData(rawData)
         } catch (e: Exception) {
             LOG.error("Failed to parse lock file content", e)
@@ -69,12 +70,24 @@ object CjpmLockParser {
     }
 
     /**
+     * 兼容 cjpm 1.1.x 写出的挤行格式
+     *
+     * 实测 `cjpm update` 会把版本行与表头写进同一行（如 `version = 0[requires]`），
+     * 标准 TOML 解析器将 `0[requires]` 视为非法值直接抛异常，导致整个 lock
+     * 解析失败、中心仓依赖全部丢失。统一走 [normalizeTomlStructure] 恢复合法结构。
+     */
+    private fun normalizeLockContent(content: String): String =
+        org.cangnova.cangjie.cjpm.config.toml.normalizeTomlStructure(content)
+
+    /**
      * 从路径解析 lock 文件
+     *
+     * 必须走 String 通道，否则挤行格式（`version = 0[requires]`）不会被归一化，
+     * 而生产链路 `CjpmLockFileCache` 走的正是本重载。
      */
     fun parse(path: Path): CjpmLockFile? {
         return try {
-            val rawData = TOML_MAPPER.readValue<Map<String, Any>>(path.toFile())
-            parseLockData(rawData)
+            parse(Files.readString(path, Charsets.UTF_8))
         } catch (e: Exception) {
             LOG.error("Failed to parse lock file: $path", e)
             null
@@ -82,12 +95,11 @@ object CjpmLockParser {
     }
 
     /**
-     * 从输入流解析 lock 文件
+     * 从输入流解析 lock 文件（同样需要归一化）
      */
     fun parse(input: InputStream): CjpmLockFile? {
         return try {
-            val rawData = TOML_MAPPER.readValue<Map<String, Any>>(input)
-            parseLockData(rawData)
+            parse(input.bufferedReader(Charsets.UTF_8).readText())
         } catch (e: Exception) {
             LOG.error("Failed to parse lock file from input stream", e)
             null

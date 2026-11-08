@@ -97,7 +97,7 @@ private val EXAMPLE_CJPM_TOML = """
   link-option = "" # 链接器透传选项，可透传安全编译命令，非必需
   output-type = "executable" # 编译输出产物类型，必需
   src-dir = "" # 指定源码存放路径，非必需
-  targetPlatform-dir = "" # 指定产物存放路径，非必需
+  target-dir = "" # 指定产物存放路径，非必需
   package-configuration = {} # 单包配置选项，非必需
 
 [workspace] # 工作空间管理字段，与 package 字段不能同时存在
@@ -108,7 +108,7 @@ private val EXAMPLE_CJPM_TOML = """
   compile-option = "" # 应用于所有工作空间成员模块的额外编译命令选项，非必需
   override-compile-option = "" # 应用于所有工作空间成员模块的额外全局编译命令选项，非必需
   link-option = "" # 应用于所有工作空间成员模块的链接器透传选项，非必需
-  targetPlatform-dir = "" # 指定产物存放路径，非必需
+  target-dir = "" # 指定产物存放路径，非必需
 
 [dependencies] # 源码依赖配置项
   coo = { git = "xxx",branch = "dev" , version = "1.0.0"} # 导入 `git` 依赖，`version`字段可缺省
@@ -131,18 +131,18 @@ private val EXAMPLE_CJPM_TOML = """
   customized-option = {}
   run = {}
 
-[targetPlatform.x86_64-unknown-linux-gnu] # 后端和平台隔离配置项
+[target.x86_64-unknown-linux-gnu] # 后端和平台隔离配置项
   compile-option = "value1" # 额外编译命令选项，适用于特定 targetPlatform 的编译流程和指定该 targetPlatform 作为交叉编译目标平台的编译流程，非必需
   override-compile-option = "value2" # 额外全局编译命令选项，适用于特定 targetPlatform 的编译流程和指定该 targetPlatform 作为交叉编译目标平台的编译流程，非必需
   link-option = "value3" # 链接器透传选项，适用于特定 targetPlatform 的编译流程和指定该 targetPlatform 作为交叉编译目标平台的编译流程，非必需
 
-[targetPlatform.x86_64-w64-mingw32.dependencies] # 适用于对应 targetPlatform 的源码依赖配置项，非必需
+[target.x86_64-w64-mingw32.dependencies] # 适用于对应 targetPlatform 的源码依赖配置项，非必需
 
-[targetPlatform.x86_64-w64-mingw32.test-dependencies] # 适用于对应 targetPlatform 的测试阶段依赖配置项，非必需
+[target.x86_64-w64-mingw32.test-dependencies] # 适用于对应 targetPlatform 的测试阶段依赖配置项，非必需
 
-[targetPlatform.x86_64-unknown-linux-gnu.bin-dependencies] # 仓颉二进制库依赖，适用于特定 targetPlatform 的编译流程和指定该 targetPlatform 作为交叉编译目标平台的编译流程，非必需
+[target.x86_64-unknown-linux-gnu.bin-dependencies] # 仓颉二进制库依赖，适用于特定 targetPlatform 的编译流程和指定该 targetPlatform 作为交叉编译目标平台的编译流程，非必需
   path-option = ["./test/pro0", "./test/pro1"]
-[targetPlatform.x86_64-unknown-linux-gnu.bin-dependencies.package-option]
+[target.x86_64-unknown-linux-gnu.bin-dependencies.package-option]
   "pro0.xoo" = "./test/pro0/pro0.xoo.cjo"
   "pro0.yoo" = "./test/pro0/pro0.yoo.cjo"
   "pro1.zoo" = "./test/pro1/pro1.zoo.cjo"

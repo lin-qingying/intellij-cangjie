@@ -18,9 +18,11 @@ package org.cangnova.cangjie.macro.compiler
 
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.CapturingProcessHandler
+import com.intellij.openapi.util.SystemInfo
 import org.cangnova.cangjie.frontend.pipeline.MacroCompilerCommand
 import org.cangnova.cangjie.frontend.pipeline.MacroCompilerCommandResult
 import org.cangnova.cangjie.frontend.pipeline.MacroCompilerCommandRunner
+import java.io.File
 import java.nio.charset.StandardCharsets
 
 /**
@@ -36,7 +38,7 @@ internal object IntelliJMacroCompilerCommandRunner : MacroCompilerCommandRunner 
         val commandLine = GeneralCommandLine().apply {
             exePath = command.arguments.first()
             addParameters(command.arguments.drop(1))
-            workDirectory = command.workingDirectory
+            workDirectory = longPathAware(command.workingDirectory)
             charset = StandardCharsets.UTF_8
             environment.putAll(command.environment)
         }
@@ -46,5 +48,16 @@ internal object IntelliJMacroCompilerCommandRunner : MacroCompilerCommandRunner 
             stdout = output.stdout,
             stderr = output.stderr,
         )
+    }
+
+    /** Windows 长路径：超过 240 字符的工作目录加 `\\?\` 前缀，避开 MAX_PATH。 */
+    private fun longPathAware(path: File): File {
+        if (!SystemInfo.isWindows) return path
+        val absolute = path.absoluteFile.normalize()
+        return if (absolute.toString().length >= 240) {
+            File("\\\\?\\" + absolute)
+        } else {
+            absolute
+        }
     }
 }

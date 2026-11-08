@@ -96,6 +96,7 @@ cangjieCodeInsightCompletionForIde = { module = "org.cangnova.cangjie:cangjie-fr
 cangjieCodeInsightForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-for-ide", version.ref = "cangjie" }
 cangjieCodeInsightFormattingForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-formatting-for-ide", version.ref = "cangjie" }
 cangjieCodeInsightFoldingForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-folding-for-ide", version.ref = "cangjie" }
+cangjieCodeInsightHintsForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-hints-for-ide", version.ref = "cangjie" }
 cangjieCodeInsightHighlightingForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-highlighting-for-ide", version.ref = "cangjie" }
 cangjieCodeInsightRefactoringForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-refactoring-for-ide", version.ref = "cangjie" }
 cangjieCfirForIde = { module = "org.cangnova.cangjie:cangjie-frontend-cfir-for-ide", version.ref = "cangjie" }

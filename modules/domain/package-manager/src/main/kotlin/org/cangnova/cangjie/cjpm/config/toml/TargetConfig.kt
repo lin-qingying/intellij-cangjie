@@ -24,6 +24,7 @@
 
 package org.cangnova.cangjie.cjpm.project.model.toml
 
+import com.fasterxml.jackson.annotation.JsonAlias
 import com.fasterxml.jackson.annotation.JsonProperty
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -65,7 +66,8 @@ data class TargetConfig(
     val binDependencies: BinDependenciesConfig? = null,
 
     /** 交叉编译时的宏包控制项 */
-    @field:JsonProperty("compile-macros-for-targetPlatform")
+    @field:JsonProperty("compile-macros-for-target")
+    @field:JsonAlias("compile-macros-for-targetPlatform")
     @Serializable(with = CompileMacrosSerializer::class)
     val compileMacrosForTarget: CompileMacros? = null,
 

@@ -8,6 +8,8 @@
     <xi:include href="/META-INF/analysis-api/cangjie-analysis-stubs.xml"/>
     <xi:include href="/META-INF/analysis-api/cangjie-cj-references.xml"/>
     <xi:include href="/META-INF/analysis-api/cangjie-low-level-api-cfir.xml"/>
+    <!-- 宏语义展开：宿主环境 EP、编排服务与唯一触发点（宿主只注册 environment）。 -->
+    <xi:include href="/META-INF/analysis-api/cangjie-macro-expansion.xml"/>
     <xi:include href="/META-INF/analysis-api/cangjie-symbol-light-declarations.xml"/>
 
     <extensions defaultExtensionNs="org.cangnova.cangjie">

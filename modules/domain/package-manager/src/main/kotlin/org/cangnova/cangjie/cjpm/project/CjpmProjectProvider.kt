@@ -156,7 +156,7 @@ class CjpmProjectProvider : CjProjectProvider {
                           name = "$projectName"
                           description = "nothing here"
                           version = "1.0.0"
-                          targetPlatform-dir = "targetPlatform"
+                          target-dir = "target"
                           src-dir = "src"
                           output-type = "$projectType"
                           compile-option = ""

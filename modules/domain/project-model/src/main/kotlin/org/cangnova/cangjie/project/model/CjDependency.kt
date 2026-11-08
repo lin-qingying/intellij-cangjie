@@ -295,10 +295,10 @@ sealed class CjDependency : CjDependencyDeclarant {
      *
      * 示例：
      * ```toml
-     * [targetPlatform.x86_64-unknown-linux-gnu.bin-dependencies]
+     * [target.x86_64-unknown-linux-gnu.bin-dependencies]
      *   path-option = ["./test/pro0"]
      *
-     * [targetPlatform.x86_64-unknown-linux-gnu.bin-dependencies.package-option]
+     * [target.x86_64-unknown-linux-gnu.bin-dependencies.package-option]
      *   "pro0.xoo" = "./test/pro0/pro0.xoo.cjo"
      * ```
      */

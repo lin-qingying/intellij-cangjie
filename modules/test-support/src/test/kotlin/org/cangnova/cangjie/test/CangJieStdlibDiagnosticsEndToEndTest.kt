@@ -154,6 +154,46 @@ class CangJieStdlibDiagnosticsEndToEndTest : CangJieLightPlatformCodeInsightFixt
         )
     }
 
+    /**
+     * 表达式位置 primitive 限定符的端到端回归。
+     *
+     * 用户报障样例（mariadb-driver）：`extend ByteBuffer` 成员里写
+     * `UInt8.fromLittleEndian(...)`，IDE 中 `UInt8` 与 `fromLittleEndian` 全部爆红，
+     * 且扩到所有基本类型。CLI 管线（`CfirAnalysisLLTTestGenerated$Extend`）同形代码
+     * 一直是绿的，缺陷只出现在 LL 会话装配路径上——builtins / 二进制库 session 缺
+     * 分析基础组件集（`TypeComponents`、typeResolver、superTypeGraph 等），
+     * checkers 经声明所属 session 触达时炸
+     * `No 'TypeComponents' in array owner: LLCfirBuiltinsSession`（runIde 实证）。
+     *
+     * 本用例守住用户可见症状：primitive 作 static extend qualifier（`UInt8.f()`）
+     * 与实例 extend 成员（`x.g()`）都必须解析，不报 UNRESOLVED_REFERENCE /
+     * NOT_MEMBER_OF。
+     */
+    fun testPrimitiveStaticExtendQualifierResolves() {
+        val diagnostics = errorsFor(
+            """
+            extend UInt8 {
+                static func fromLE(a: Int64): UInt8 {
+                    return 0u8
+                }
+                public func toLE(): Array<Byte> {
+                    return [this]
+                }
+            }
+            main() {
+                let a = UInt8.fromLE(1)
+                let b = a.toLE()
+                return 0
+            }
+            """.trimIndent(),
+        )
+
+        assertTrue(
+            diagnostics.none { it.contains("UNRESOLVED_REFERENCE") || it.contains("NOT_MEMBER_OF") },
+            "primitive static/instance extend 限定符不应报未解析，实际为：\n${diagnostics.joinToString("\n") { "  - $it" }}",
+        )
+    }
+
     /** 返回 `Unit` 的标准库顶层调用，覆盖零参与带参两种形态。 */
     private val unitReturningCalls = listOf(
         "println()" to "func t(): Unit {\n    println()\n}",

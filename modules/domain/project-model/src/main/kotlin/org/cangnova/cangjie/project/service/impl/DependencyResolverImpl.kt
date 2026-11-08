@@ -274,16 +274,16 @@ class CjDependencyServiceImpl(val project: Project) : CjDependencyService {
 
     /**
      * 检查目标平台是否匹配
+     *
+     * 支持两种声明：纯 target 三元组（与当前 SDK 三元组完全一致）与
+     * `cfg(...)` 条件表达式（windows/unix/target_os/target_arch/all/any/not），
+     * 语法判定由 [CjTargetCondition] 完成。
      */
     private fun matchesTarget(target: String?): Boolean {
         if (target == null) return true
 
-        // TODO: 实现完整的条件编译检查
-        // 支持：cfg(unix), cfg(windows), cfg(target_os = "linux") 等
-
-        // 简化实现：假设所有目标都匹配
-        LOG.debug("Target check not fully implemented, assuming match for: $target")
-        return true
+        val currentTriple = project.cjSdk?.version?.targetPlatform
+        return CjTargetCondition.matches(target, currentTriple)
     }
 
     /**

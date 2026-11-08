@@ -24,6 +24,7 @@
 
 package org.cangnova.cangjie.cjpm.project.model.toml
 
+import com.fasterxml.jackson.annotation.JsonAlias
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.core.JsonParser
 import com.fasterxml.jackson.core.JsonToken
@@ -268,7 +269,9 @@ data class WorkspaceConfig(
     @field:JsonProperty("link-option") val linkOption: String? = null,
 
     /** 指定产物存放路径 */
-    @field:JsonProperty("targetPlatform-dir") val targetDir: String? = null
+    @field:JsonProperty("target-dir")
+    @field:JsonAlias("targetPlatform-dir")
+    val targetDir: String? = null
 )
 
 /**

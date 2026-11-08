@@ -27,7 +27,11 @@ package org.cangnova.cangjie.cjpm.project
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
+import org.cangnova.cangjie.cjpm.config.toml.CjpmEffectiveConfigBuilder
 import org.cangnova.cangjie.cjpm.config.toml.CjpmTomlParser
+import org.cangnova.cangjie.cjpm.path.CjpmLibraryFileRules
+import org.cangnova.cangjie.cjpm.path.CjpmPathResolver
+import org.cangnova.cangjie.cjpm.project.model.toml.CjpmTomlConfig
 import org.cangnova.cangjie.cjpm.project.model.toml.DependencyConfig
 import org.cangnova.cangjie.cjpm.project.model.toml.OutputType
 import org.cangnova.cangjie.cjpm.project.model.toml.PackageConfig
@@ -52,6 +56,88 @@ class CjpmModuleImpl(
      * UserData 存储委托
      */
     private val userDataHolder = UserDataHolderBase()
+
+    /**
+     * 上层 workspace 根的 cjpm.toml（若本模块属于某个 workspace）。
+     *
+     * cjpm 语义：workspace 根的 `[dependencies]` 对所有成员生效，成员通常不再重复声明；
+     * 因此 IDE 侧必须向上解析并与模块自身配置合并，否则 workspace 工程的依赖会整体缺失。
+     */
+    private val workspaceRootManifest: WorkspaceManifest? by lazy { resolveWorkspaceManifest() }
+
+    /**
+     * workspace 根配置（无 workspace 时为 null）。
+     */
+    private val workspaceRootConfig: CjpmTomlConfig?
+        get() = workspaceRootManifest?.config
+
+    /**
+     * 由 workspace 根声明、对本模块可见的依赖名（编译 + 测试）。
+     */
+    override val workspaceDependencyNames: Set<String>
+        get() = workspaceRootManifest?.let { manifest ->
+            // 与依赖合并使用同一套"有效配置"（含 [target.<triple>] 段），
+            // 否则 target 段下的 workspace 依赖会出现在依赖列表却不在本集合里。
+            val targetTriple = project.intellijProject.cjSdk?.version?.targetPlatform
+            val effective = CjpmEffectiveConfigBuilder.forTarget(manifest.config, targetTriple)
+            effective.dependencies.keys + effective.testDependencies.keys
+        }.orEmpty()
+
+    /**
+     * 向上查找包含本模块的 workspace 根 cjpm.toml。
+     *
+     * 判定依据：候选配置文件含 `[workspace]`，且 `members` 中某一项（相对或绝对路径）
+     * 规范化后等于本模块根目录。
+     */
+    private fun resolveWorkspaceManifest(): WorkspaceManifest? {
+        val modulePath = runCatching { rootDir.toNioPath().toAbsolutePath().normalize() }.getOrNull()
+            ?: return null
+        var dir: VirtualFile? = rootDir.parent
+        var depth = 0
+        while (dir != null && depth < 8) {
+            val candidate = dir.findChild("cjpm.toml")
+            if (candidate != null) {
+                val config = CjpmTomlParser.parse(candidate)
+                val members = config?.workspace?.members.orEmpty()
+                if (!members.isEmpty()) {
+                    val workspaceDir = runCatching { dir.toNioPath() }.getOrNull()
+                    if (workspaceDir != null && members.any { member ->
+                            val resolved = runCatching { java.nio.file.Paths.get(member) }.getOrNull()
+                                ?: return@any false
+                            val absolute = if (resolved.isAbsolute) resolved else workspaceDir.resolve(resolved)
+                            runCatching { absolute.toAbsolutePath().normalize() == modulePath }.getOrDefault(false)
+                        }
+                    ) {
+                        LOG.info("Resolved workspace root manifest for module '$name': ${candidate.path}")
+                        return WorkspaceManifest(dir, requireNotNull(config) { "workspace manifest vanished: ${candidate.path}" })
+                    }
+                }
+            }
+            dir = dir.parent
+            depth++
+        }
+        return null
+    }
+
+    /**
+     * 合并后的依赖声明：配置 + 声明它的清单目录（解析相对路径用）。
+     */
+    private data class DeclaredDependency(
+        val config: DependencyConfig,
+        val declaringDir: java.nio.file.Path,
+    )
+
+    /**
+     * workspace 根清单：配置 + 其所在目录（相对路径锚点）。
+     */
+    private data class WorkspaceManifest(
+        val dir: VirtualFile,
+        val config: CjpmTomlConfig,
+    )
+
+    companion object {
+        private val LOG = com.intellij.openapi.diagnostic.logger<CjpmModuleImpl>()
+    }
 
     // 实现 UserDataHolder 接口
     override fun <T> getUserData(key: Key<T>): T? = userDataHolder.getUserData(key)
@@ -116,7 +202,7 @@ class CjpmModuleImpl(
     /**
      * 构建编译时依赖（源码依赖和二进制依赖）
      *
-     * 从 cjpm.toml 的 [dependencies] 和当前目标平台的 [targetPlatform.<platform>.dependencies] 及 [targetPlatform.<platform>.bin-dependencies] 中解析编译时依赖
+     * 从 cjpm.toml 的 [dependencies] 和当前目标平台的 [target.<triple>.dependencies] 及 [target.<triple>.bin-dependencies] 中解析编译时依赖
      */
     private fun buildCompileDependencies(): List<CjDependency> {
         val manifestFile = configFile ?: return emptyList()
@@ -124,48 +210,93 @@ class CjpmModuleImpl(
 
         val result = mutableListOf<CjDependency>()
 
-        // 1. 解析全局编译时依赖
-        config.dependencies.forEach { (name, depConfig) ->
-            result.add(createDependencyFromConfig(name, depConfig, CjDependencyScope.COMPILE))
+        // 当前目标平台的有效配置（全局 + 平台段合成，L0 配置合成层）
+        val sdk = project.intellijProject.cjSdk
+        val targetTriple = sdk?.version?.targetPlatform
+        val effective = CjpmEffectiveConfigBuilder.forTarget(config, targetTriple)
+
+        // 1. 源码依赖：workspace 基线 + 模块自身声明
+        //
+        // cjpm 语义（cjpm_manual §workspace）：workspace 根的 [dependencies] 对所有成员生效。
+        // 成员重复声明同名依赖时 cjpm 会判为同名冲突（实测），此处仍按"模块优先"合并，
+        // 保证 IDE 侧能看到一份依赖，同时记录 warn 提示配置问题。
+        val moduleDir = rootDir.toNioPath()
+        val mergedDependencies = LinkedHashMap<String, DeclaredDependency>()
+        workspaceRootManifest?.let { manifest ->
+            val workspaceDir = manifest.dir.toNioPath()
+            CjpmEffectiveConfigBuilder.forTarget(manifest.config, targetTriple).dependencies
+                .forEach { (workspaceName, workspaceDependency) ->
+                    mergedDependencies[workspaceName] = DeclaredDependency(workspaceDependency, workspaceDir)
+                }
+        }
+        effective.dependencies.forEach { (name, depConfig) ->
+            if (mergedDependencies.containsKey(name)) {
+                LOG.warn(
+                    "Dependency '$name' is declared in both the workspace root and this module's cjpm.toml; " +
+                        "cjpm treats duplicated declarations as a same-name dependency conflict."
+                )
+            }
+            mergedDependencies[name] = DeclaredDependency(depConfig, moduleDir)
+        }
+        mergedDependencies.forEach { (name, declared) ->
+            result.add(
+                createDependencyFromConfig(
+                    name,
+                    declared.config,
+                    CjDependencyScope.COMPILE,
+                    declaringDir = declared.declaringDir,
+                )
+            )
         }
 
-        // 2. 获取当前目标平台，解析平台特定的依赖
-        val sdk = project.intellijProject.cjSdk
-        val targetPlatform = sdk?.version?.targetPlatform
-
-        if (targetPlatform != null) {
-            val targetConfig = config.target[targetPlatform]
-            if (targetConfig != null) {
-                // 解析平台特定的源码依赖
-                targetConfig.dependencies?.forEach { (name, depConfig) ->
-                    result.add(createDependencyFromConfig(name, depConfig, CjDependencyScope.COMPILE))
+        // 2. 平台段二进制依赖（workspace 基线 + 模块声明）
+        val binDependencyConfigs = buildList {
+            workspaceRootManifest?.let { manifest ->
+                val workspaceDir = manifest.dir.toNioPath()
+                CjpmEffectiveConfigBuilder.forTarget(manifest.config, targetTriple).binDependencies?.let {
+                    add(it to workspaceDir)
                 }
+            }
+            effective.binDependencies?.let { add(it to moduleDir) }
+        }
+        for ((binDepsConfig, binBaseDir) in binDependencyConfigs) {
+            // workspace 根的 bin-dependencies 相对路径锚定 workspace 目录
+            val moduleRoot = binBaseDir
+            // 处理 package-option（明确指定的二进制依赖）
+            binDepsConfig.packageOption?.forEach { (packageName, cjoPath) ->
+                val cjoResolution = CjpmPathResolver.resolve(cjoPath, moduleRoot)
+                val resolvedCjoPath = cjoResolution.path
+                if (resolvedCjoPath == null) {
+                    LOG.warn(
+                        "package-option $packageName: " +
+                            cjoResolution.issues.joinToString("; ") { it.localizedMessage() }
+                    )
+                    return@forEach
+                }
+                result.add(
+                    CjDependency.Binary(
+                        name = packageName,
+                        cjoPath = resolvedCjoPath,
+                        libPath = null,  // 自动查找
+                        target = effective.targetTriple ?: "",
+                        scope = CjDependencyScope.COMPILE,
+                        sourceModule = this@CjpmModuleImpl
+                    )
+                )
+            }
 
-                // 解析平台特定的二进制依赖
-                targetConfig.binDependencies?.let { binDepsConfig ->
-                    // 处理 package-option（明确指定的二进制依赖）
-                    binDepsConfig.packageOption?.forEach { (packageName, cjoPath) ->
-                        val resolvedCjoPath = rootDir.toNioPath().resolve(cjoPath)
-                        result.add(
-                            CjDependency.Binary(
-                                name = packageName,
-                                cjoPath = resolvedCjoPath,
-                                libPath = null,  // 自动查找
-                                target = targetPlatform,
-                                scope = CjDependencyScope.COMPILE,
-                                sourceModule = this@CjpmModuleImpl
-                            )
-                        )
-                    }
-
-                    // 处理 path-option（自动扫描的二进制依赖）
-                    binDepsConfig.pathOption?.forEach { pathStr ->
-                        val scanDir = rootDir.toNioPath().resolve(pathStr)
-                        if (scanDir.exists() && scanDir.isDirectory()) {
-                            val scannedDeps = scanDirectoryForBinaryDependencies(scanDir, targetPlatform)
-                            result.addAll(scannedDeps)
-                        }
-                    }
+            // 处理 path-option（自动扫描的二进制依赖）
+            binDepsConfig.pathOption?.forEach { pathStr ->
+                val dirResolution = CjpmPathResolver.resolve(pathStr, moduleRoot)
+                val scanDir = dirResolution.path
+                when {
+                    scanDir == null -> LOG.warn(
+                        "bin-dependencies path-option: " +
+                            dirResolution.issues.joinToString("; ") { it.localizedMessage() }
+                    )
+                    !scanDir.exists() || !scanDir.isDirectory() ->
+                        LOG.warn("path-option directory does not exist: $pathStr")
+                    else -> result.addAll(scanDirectoryForBinaryDependencies(scanDir, effective.targetTriple ?: ""))
                 }
             }
         }
@@ -188,7 +319,7 @@ class CjpmModuleImpl(
     /**
      * 构建测试依赖
      *
-     * 从 cjpm.toml 的 [test-dependencies] 和当前目标平台的 [targetPlatform.<platform>.test-dependencies] 中解析测试依赖
+     * 从 cjpm.toml 的 [test-dependencies] 和当前目标平台的 [target.<triple>.test-dependencies] 中解析测试依赖
      */
     private fun buildTestDependencies(): List<CjDependency> {
         val manifestFile = configFile ?: return emptyList()
@@ -196,20 +327,32 @@ class CjpmModuleImpl(
 
         val result = mutableListOf<CjDependency>()
 
-        // 1. 解析全局测试依赖
-        config.testDependencies.forEach { (name, depConfig) ->
-            result.add(createDependencyFromConfig(name, depConfig, CjDependencyScope.TEST))
-        }
-
-        // 2. 获取当前目标平台，解析平台特定的测试依赖
+        // 全局 + 平台段测试依赖（workspace 基线 + 模块声明，同名时模块优先并记 warn）
         val sdk = project.intellijProject.cjSdk
-        val targetPlatform = sdk?.version?.targetPlatform
+        val targetTriple = sdk?.version?.targetPlatform
+        val effective = CjpmEffectiveConfigBuilder.forTarget(config, targetTriple)
 
-        if (targetPlatform != null) {
-            val targetConfig = config.target[targetPlatform]
-            targetConfig?.testDependencies?.forEach { (name, depConfig) ->
-                result.add(createDependencyFromConfig(name, depConfig, CjDependencyScope.TEST))
-            }
+        val moduleDir = rootDir.toNioPath()
+        val mergedTestDependencies = LinkedHashMap<String, DeclaredDependency>()
+        workspaceRootManifest?.let { manifest ->
+            val workspaceDir = manifest.dir.toNioPath()
+            CjpmEffectiveConfigBuilder.forTarget(manifest.config, targetTriple).testDependencies
+                .forEach { (workspaceName, workspaceDependency) ->
+                    mergedTestDependencies[workspaceName] = DeclaredDependency(workspaceDependency, workspaceDir)
+                }
+        }
+        effective.testDependencies.forEach { (name, depConfig) ->
+            mergedTestDependencies[name] = DeclaredDependency(depConfig, moduleDir)
+        }
+        mergedTestDependencies.forEach { (name, declared) ->
+            result.add(
+                createDependencyFromConfig(
+                    name,
+                    declared.config,
+                    CjDependencyScope.TEST,
+                    declaringDir = declared.declaringDir,
+                )
+            )
         }
 
         return result
@@ -234,20 +377,22 @@ class CjpmModuleImpl(
                         val cjoFileName = cjoPath.fileName.toString()
                         val packageName = cjoFileName.substringBeforeLast(".cjo")
 
-                        // 检查是否存在对应的库文件
-                        val libPath = findLibraryFile(cjoPath)
-                        if (libPath != null) {
-                            result.add(
-                                CjDependency.Binary(
-                                    name = packageName,
-                                    cjoPath = cjoPath,
-                                    libPath = libPath,
-                                    target = targetPlatform,
-                                    scope = CjDependencyScope.COMPILE,
-                                    sourceModule = this@CjpmModuleImpl
-                                )
-                            )
+                        // 库文件尽力查找：找不到时仍纳入依赖（libPath=null 语义为自动查找），
+                        // 避免因命名变体漏配而让整个依赖从 IDE 中消失
+                        val libPath = CjpmLibraryFileRules.find(cjoPath)
+                        if (libPath == null) {
+                            LOG.info("No matching library file for $cjoPath; adding dependency with libPath=null")
                         }
+                        result.add(
+                            CjDependency.Binary(
+                                name = packageName,
+                                cjoPath = cjoPath,
+                                libPath = libPath,
+                                target = targetPlatform,
+                                scope = CjDependencyScope.COMPILE,
+                                sourceModule = this@CjpmModuleImpl
+                            )
+                        )
                     }
             }
         } catch (e: Exception) {
@@ -260,30 +405,10 @@ class CjpmModuleImpl(
     /**
      * 查找与 .cjo 文件对应的库文件
      *
-     * 根据文档，库文件名称规则为：lib<完整包名>.so 或 lib<完整包名>.a
+     * 规则委托给 [CjpmLibraryFileRules]：按平台查找 lib<完整包名>.so/.a/.lib/.dll
      */
     private fun findLibraryFile(cjoPath: java.nio.file.Path): java.nio.file.Path? {
-        val cjoFileName = cjoPath.fileName.toString()
-        if (!cjoFileName.endsWith(".cjo")) {
-            return null
-        }
-
-        val packageName = cjoFileName.substringBeforeLast(".cjo")
-        val cjoDir = cjoPath.parent ?: return null
-
-        // 优先查找 .so 文件
-        val soPath = cjoDir.resolve("lib$packageName.so")
-        if (java.nio.file.Files.exists(soPath)) {
-            return soPath
-        }
-
-        // 然后查找 .a 文件
-        val aPath = cjoDir.resolve("lib$packageName.a")
-        if (java.nio.file.Files.exists(aPath)) {
-            return aPath
-        }
-
-        return null
+        return CjpmLibraryFileRules.find(cjoPath)
     }
 
     /**
@@ -292,7 +417,12 @@ class CjpmModuleImpl(
     private fun createDependencyFromConfig(
         name: String,
         config: DependencyConfig,
-        scope: CjDependencyScope
+        scope: CjDependencyScope,
+        /**
+         * 声明该依赖的清单所在目录。相对路径必须相对**声明清单**解析：
+         * workspace 根的 `path = "../libs/x"` 锚点是 workspace 根，而不是成员模块目录。
+         */
+        declaringDir: java.nio.file.Path = rootDir.toNioPath(),
     ): CjDependency {
         val version = CjVersion(config.version)
         val versionReq = VersionRequirement.Exact(version)
@@ -300,14 +430,19 @@ class CjpmModuleImpl(
         return when {
             // 路径依赖 - 立即解析相对路径为绝对路径
             config.path != null -> {
-                val rawPath = java.nio.file.Paths.get(config.path)
-
-                // 将相对路径解析为绝对路径（相对于模块根目录）
-                val resolvedPath = if (rawPath.isAbsolute) {
-                    rawPath
-                } else {
-                    rootDir.toNioPath().resolve(rawPath).normalize()
-                }
+                val anchor = declaringDir
+                val pathResolution = CjpmPathResolver.resolve(config.path, anchor)
+                val resolvedPath = pathResolution.path
+                    ?: run {
+                        // 展开失败时保留原始字面量行为，交由后续依赖解析报错
+                        LOG.warn(
+                            "path dependency: " +
+                                pathResolution.issues.joinToString("; ") { it.localizedMessage() } +
+                                "; keeping raw value"
+                        )
+                        val rawPath = java.nio.file.Paths.get(config.path)
+                        if (rawPath.isAbsolute) rawPath else anchor.resolve(rawPath).normalize()
+                    }
 
                 CjDependency.Path(
                     name = name,

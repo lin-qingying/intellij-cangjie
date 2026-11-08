@@ -25,6 +25,7 @@
 package org.cangnova.cangjie.toolchain.env
 
 import com.intellij.openapi.util.SystemInfo
+import java.nio.file.Files
 import java.nio.file.Path
 
 /**
@@ -61,18 +62,15 @@ sealed class CangJieEnv(val cangjieHome: Path) {
      */
     class WindowsCangJieEnv(cangjieHome: Path) : CangJieEnv(cangjieHome) {
         override fun getEnvVars(): Map<String, String> {
-            ENV["PATH"] = listOf(
-                "${cangjieHome}\\runtime\\lib\\windows_x86_64_llvm",
+            ENV["PATH"] = (existingRuntimeVariants(cangjieHome, "windows") + listOf(
                 "${cangjieHome}\\bin",
                 "${cangjieHome}\\tools\\bin",
                 "${cangjieHome}\\tools\\lib",
                 "$userHome\\.cjpm\\bin",
                 System.getenv("PATH"),
-            ).joinToString(";") { it }
+            )).joinToString(";") { it }
             return ENV
         }
-
-
     }
 
     class UnixCangJieEnv(cangjieHome: Path) : CangJieEnv(cangjieHome) {
@@ -84,17 +82,13 @@ sealed class CangJieEnv(val cangjieHome: Path) {
                 System.getenv("PATH")
             ).joinToString(":") { it }
 
-            ENV["LD_LIBRARY_PATH"] = listOfNotNull(
-                "${cangjieHome}/runtime/lib/linux_${archName}_llvm",
+            ENV["LD_LIBRARY_PATH"] = (existingRuntimeVariants(cangjieHome, "linux") + listOf(
                 "${cangjieHome}/tools/lib",
                 System.getenv("LD_LIBRARY_PATH")
-
-            ).joinToString(":") { it }
+            )).joinToString(":") { it }
 
             return ENV
         }
-
-
     }
 
     class MacCangJieEnv(cangjieHome: Path) : CangJieEnv(cangjieHome) {
@@ -106,20 +100,34 @@ sealed class CangJieEnv(val cangjieHome: Path) {
                 System.getenv("PATH")
             ).joinToString(":") { it }
 
-            ENV["DYLD_LIBRARY_PATH"] = listOfNotNull(
-                "${cangjieHome}/runtime/lib/darwin_${archName}_llvm",
+            ENV["DYLD_LIBRARY_PATH"] = (existingRuntimeVariants(cangjieHome, "darwin") + listOf(
                 "${cangjieHome}/tools/lib",
                 System.getenv("DYLD_LIBRARY_PATH")
-
-            ).joinToString(":") { it }
+            )).joinToString(":") { it }
 
             return ENV
         }
-
-
     }
+}
 
-
+/**
+ * 收集 runtime 下实际存在的库目录变体（llvm / cjnative 均支持）。
+ *
+ * 不同 SDK 发行版的 runtime 目录命名不同：
+ * - 部分版本为 `<os>_<arch>_llvm`
+ * - 1.1.x 起出现 `<os>_<arch>_cjnative`
+ *
+ * 两种变体只要目录存在就全部加入查找路径，避免 SDK 实际是 cjnative
+ * 而代码硬编码 llvm 导致子进程沿继承 PATH 找到错误版本的 runtime DLL
+ * （典型症状：`0xC0000139 ENTRYPOINT_NOT_FOUND`）。
+ */
+private fun existingRuntimeVariants(cangjieHome: Path, os: String): List<String> {
+    val arch = getArchName()
+    return listOf("llvm", "cjnative")
+        .map { variant ->
+            cangjieHome.resolve("runtime").resolve("lib").resolve("${os}_${arch}_$variant").toString()
+        }
+        .filter { Files.isDirectory(Path.of(it)) }
 }
 
 /**

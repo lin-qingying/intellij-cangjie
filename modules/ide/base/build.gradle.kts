@@ -30,6 +30,7 @@ dependencies {
     compileOnly(libs.cangjieCodeInsightCompletionForIde)
     compileOnly(libs.cangjieCodeInsightFormattingForIde)
     compileOnly(libs.cangjieCodeInsightFoldingForIde)
+    compileOnly(libs.cangjieCodeInsightHintsForIde)
     compileOnly(libs.cangjieCodeInsightHighlightingForIde)
     compileOnly(libs.cangjieCodeInsightRefactoringForIde)
 
@@ -53,6 +54,7 @@ dependencies {
     testImplementation(libs.cangjieCodeInsightCompletionForIde)
     testImplementation(libs.cangjieCodeInsightFormattingForIde)
     testImplementation(libs.cangjieCodeInsightFoldingForIde)
+    testImplementation(libs.cangjieCodeInsightHintsForIde)
     testImplementation(libs.cangjieCodeInsightHighlightingForIde)
     testImplementation(libs.cangjieCodeInsightRefactoringForIde)
     testImplementation(libs.cangjieCfirForIde)
