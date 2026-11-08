@@ -97,6 +97,25 @@
                     isEnabledByDefault="true"/>
         </codeInsight.declarativeInlayProvider>
 
+        <!--
+          lambda 提示。只声明实际会产出的子项：`hints.lambda.receivers.parameters`
+          （隐式接收者 `this: T`）暂不产出——`CaFunctionType` 不暴露接收者类型，
+          取不到要渲染的文本（见 design.md D48）。
+        -->
+        <codeInsight.declarativeInlayProvider
+            language="CangJie"
+            providerId="cangjie.lambdas.hints"
+            implementationClass="org.cangnova.cangjie.ide.hints.CangJieLambdaInlayHintsProvider"
+            bundle="messages.CangJieBundle"
+            nameKey="inlay.cangjie.lambdas.hints"
+            group="TYPES_GROUP"
+            isEnabledByDefault="true">
+            <option optionId="hints.lambda.return"
+                    bundle="messages.CangJieBundle"
+                    nameKey="inlay.cangjie.lambdas.hints.hints.lambda.return"
+                    isEnabledByDefault="true"/>
+        </codeInsight.declarativeInlayProvider>
+
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CangJieTypedHandler"/>
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CDocTypedHandler"/>
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CangJieRawStringTypedHandler"/>
