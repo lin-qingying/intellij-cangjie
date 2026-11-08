@@ -543,8 +543,12 @@ internal class CjProjectsServiceImpl(
                             )
                         }
 
-                        // 标准库 toolchain 恢复后，必须同步刷新 `.cjo` decompiled PSI/document。
+                        // 标准库 toolchain 恢复后，必须刷新 `.cjo` decompiled PSI/document。
                         // 否则 editor 可能继续持有第一次失败时写入的占位文本 document。
+                        //
+                        // 刷新本身是异步的（后台枚举 SDK 目录 + EDT 应用），这里只登记请求：
+                        // 枚举必须在后台，否则 `FSRecordsImpl.update` 的“EDT 禁止慢操作”断言会命中；
+                        // 调用点处于写动作内部也不影响——后台段只申请读锁，等本写动作结束即可。
                         BuiltinsDecompiledDocumentRefresher.refresh(intellijProject)
 
 

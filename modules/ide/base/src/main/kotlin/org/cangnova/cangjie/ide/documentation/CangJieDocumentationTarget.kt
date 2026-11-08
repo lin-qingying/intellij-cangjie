@@ -34,6 +34,8 @@ import com.intellij.codeInsight.documentation.DocumentationManagerUtil
 import com.intellij.codeInsight.navigation.targetPresentation
 import com.intellij.lang.documentation.DocumentationSettings
 import com.intellij.model.Pointer
+import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.util.text.HtmlChunk
 import com.intellij.platform.backend.documentation.DocumentationResult
 import com.intellij.platform.backend.documentation.DocumentationTarget
@@ -68,6 +70,7 @@ import org.cangnova.cangjie.psi.*
 import org.cangnova.cangjie.references.mainReference
 import org.jetbrains.annotations.Nls
 import org.cangnova.cangjie.analysis.api.symbols.symbol
+import java.util.concurrent.CancellationException
 
 /**
  * 对齐 CangJie K2 `DocumentationTarget` 的仓颉实现。
@@ -92,21 +95,52 @@ internal class CangJieDocumentationTarget(
         }
     }
 
-    override fun computePresentation(): TargetPresentation {
-        return targetPresentation(element)
-    }
+    override fun computePresentation(): TargetPresentation =
+        catchDocumentationFailure("presentation for ${element::class.simpleName}") {
+            targetPresentation(element)
+        } ?: TargetPresentation.builder(element.text).presentation()
 
     override fun computeDocumentationHint(): String? =
-        computeLocalDocumentation(element, originalElement, true)
+        catchDocumentationFailure("hint for ${element::class.simpleName}") {
+            computeLocalDocumentation(element, originalElement, true)
+        }
 
     override val navigatable: Navigatable?
         get() = element as? Navigatable
 
     override fun computeDocumentation(): DocumentationResult? {
-        val html = computeLocalDocumentation(element, originalElement, false) ?: return null
+        val html = catchDocumentationFailure("documentation for ${element::class.simpleName}") {
+            computeLocalDocumentation(element, originalElement, false)
+        } ?: return null
         return DocumentationResult.documentation(html)
     }
 }
+
+private val LOG: Logger = Logger.getInstance(CangJieDocumentationTarget::class.java)
+
+/**
+ * Quick Doc 是用户可见的只读界面，分析层的内部错误不能直接抛给 IntelliJ：
+ * 平台会把未捕获异常记录为插件内部错误（SEVERE），并可能向用户展示错误提示。
+ *
+ * 这里统一把内部失败降级为“没有文档 / 没有容器信息”，只记录 WARN 日志；
+ * 取消类异常必须原样抛出，否则会破坏平台的可取消性约定。
+ */
+private inline fun <T> catchDocumentationFailure(description: String, block: () -> T): T? =
+    try {
+        block()
+    } catch (e: ProcessCanceledException) {
+        throw e
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        if (e is Exception || e is AssertionError) {
+            LOG.warn("CangJie quick doc failed: $description", e)
+            null
+        } else {
+            throw e
+        }
+    }
+
 private fun computeLocalDocumentation(
     element: PsiElement,
     originalElement: PsiElement?,
@@ -367,7 +401,22 @@ private fun renderCDoc(
 
 context(_: CaSession)
 private fun getContainerInfo(element: CjElement, symbol: CaSymbol): HtmlChunk {
-    val classLikeSymbol = symbol.containingDeclaration as? CaClassLikeSymbol
+    // 容器解析失败（宏展开不可用、分析会话与 PSI 不一致等）时只省略容器行，
+    // 不能让整份 Quick Doc 把内部异常抛给平台。
+    val containingDeclaration = try {
+        symbol.containingDeclaration
+    } catch (e: ProcessCanceledException) {
+        throw e
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        if (e is Exception || e is AssertionError) {
+            LOG.warn("CangJie quick doc: failed to resolve container of ${element::class.simpleName}", e)
+            return HtmlChunk.empty()
+        }
+        throw e
+    }
+    val classLikeSymbol = containingDeclaration as? CaClassLikeSymbol
     // Extend members have package-level CallableIds but `EXTEND` location; K2 has no matching container branch.
     val isTopLevel = symbol.location == CaSymbolLocation.TOP_LEVEL
     val fqName = classLikeSymbol?.classId?.asFqNameString()

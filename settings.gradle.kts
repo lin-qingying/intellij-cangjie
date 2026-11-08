@@ -68,6 +68,8 @@ includeBuild(cangjieUpstreamRoot) {
             .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-code-insight-formatting-for-ide-module"))
         substitute(module("org.cangnova.cangjie:cangjie-frontend-code-insight-folding-for-ide"))
             .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-code-insight-folding-for-ide-module"))
+        substitute(module("org.cangnova.cangjie:cangjie-frontend-code-insight-hints-for-ide"))
+            .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-code-insight-hints-for-ide-module"))
         substitute(module("org.cangnova.cangjie:cangjie-frontend-code-insight-highlighting-for-ide"))
             .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-code-insight-highlighting-for-ide-module"))
         substitute(module("org.cangnova.cangjie:cangjie-frontend-code-insight-refactoring-for-ide"))

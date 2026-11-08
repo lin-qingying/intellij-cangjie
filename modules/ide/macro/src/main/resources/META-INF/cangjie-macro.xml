@@ -199,9 +199,12 @@
         <macroDeclarationLocator
                 implementation="org.cangnova.cangjie.macro.compiler.FullProjectMacroDeclarationLocator"/>
 
-        <!-- LL-CFIR 源码 session 的宏构造与最终语义快照发布 -->
-        <llCfirSessionConfigurator
-                implementation="org.cangnova.cangjie.macro.analysis.LLCfirMacroSessionConfigurator"/>
+        <!--
+          LL-CFIR 宏语义快照的宿主环境：只提供 SDK / roots / revision / 读写屏障 / 编译器配置，
+          构造与发布编排由 analysis:macro-expansion 的 MacroSemanticSessionConfigurator 触发。
+        -->
+        <macroExpansionEnvironment
+                implementation="org.cangnova.cangjie.macro.analysis.IntelliJMacroSemanticExpansionEnvironment"/>
     </extensions>
 
     <!-- 显示宏展开结果的动作（原先挂在 base 的 cangjie-actions.xml，指向未打包进 base 类路径的类） -->

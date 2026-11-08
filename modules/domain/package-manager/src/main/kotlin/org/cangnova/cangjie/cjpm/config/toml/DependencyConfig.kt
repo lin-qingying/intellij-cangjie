@@ -24,11 +24,16 @@
 
 package org.cangnova.cangjie.cjpm.project.model.toml
 
+import com.fasterxml.jackson.annotation.JsonCreator
 import com.fasterxml.jackson.annotation.JsonProperty
 import kotlinx.serialization.Serializable
 
 /**
  * 依赖配置类，支持本地路径依赖和远程 git 依赖
+ *
+ * 兼容 cjpm 的两种声明写法：
+ * - 字符串简写：`stdx = "1.2.0"`（等价于只声明版本号）
+ * - 表：`stdx = { version = "1.2.0" }` / `{ path = "./libs/x" }` / `{ git = "..." }`
  */
 @Serializable
 data class DependencyConfig(
@@ -53,4 +58,16 @@ data class DependencyConfig(
     /** 指定编译产物类型，可以与源码依赖自身的编译产物类型不一致 */
     @field:JsonProperty("output-type")
     val outputType: OutputType? = null
-)
+) {
+    companion object {
+        /**
+         * 字符串简写入口：`name = "1.2.0"` 视为仅声明版本号的中心仓依赖。
+         *
+         * 缺少该入口时 Jackson 会因"字符串无法构造对象"抛异常，
+         * 进而导致整份 cjpm.toml 解析失败、所有依赖丢失。
+         */
+        @JvmStatic
+        @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+        fun fromVersionString(version: String): DependencyConfig = DependencyConfig(version = version)
+    }
+}

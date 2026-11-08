@@ -80,7 +80,7 @@ class LspMacroServerProcess(
     private val logger = Logger.getInstance(LspMacroServerProcess::class.java)
 
     @Volatile
-    private var processHandler: LspMacroProcessHandler? = null
+    private var processHandler: com.intellij.execution.process.OSProcessHandler? = null
 
     /**
      * Windows 专用：父写子读管道（IDE → LSPMacroServer）
@@ -237,23 +237,25 @@ class LspMacroServerProcess(
                     "fromMacro(read=${pipe2.readHandleValue}, write=${pipe2.writeHandleValue})"
         )
 
-        val commandLine = GeneralCommandLine().apply {
-            exePath = executable.absolutePath
-            addParameters(
-                // argv[1]：C++ 读端（子进程从这里读 IDE 发来的数据）
-                pipe1.readHandleValue.toString(),
-                // argv[2]：C++ 写端（子进程向这里写，IDE 从 pipe2 读端读）
-                pipe2.writeHandleValue.toString(),
-                if (enableParallel) "1" else "0",
-                // argv[4]：传可执行文件所在目录（tools/bin），
-                // C++ 端 GetRuntimeLibPath() 基于此路径推算运行时库位置，
-                // 避免路径中出现多余的 ".." 导致 LoadLibrary 失败
-                executable.parent
-            )
-            withEnvironment(sdk.getEnvironment())
-        }
+        // 官方 cjc 风格：argv[4] 传 cjc.exe 完整路径，std 句柄继承父进程，不创建 std 管道。
+        val command = listOf(
+            executable.absolutePath,
+            pipe1.readHandleValue.toString(),
+            pipe2.writeHandleValue.toString(),
+            if (enableParallel) "1" else "0",
+            sdk.getExecutable("cjc", "bin").toString(),
+        )
+        val process = ProcessBuilder(command)
+            .redirectInput(ProcessBuilder.Redirect.INHERIT)
+            .redirectOutput(ProcessBuilder.Redirect.INHERIT)
+            .redirectError(ProcessBuilder.Redirect.INHERIT)
+            .start()
 
-        processHandler = LspMacroProcessHandler(commandLine, onProcessOutput).also { it.startNotify() }
+        processHandler = LspMacroInheritedStdProcessHandler(
+            process = process,
+            commandLineString = command.joinToString(" "),
+            onProcessOutput = onProcessOutput,
+        ).also { it.startNotify() }
 
         // 子进程已启动，关闭父进程持有的子进程那端句柄
         // 不关闭会导致管道引用计数不归零，子进程退出后 ReadFile/WriteFile 永不返回 EOF
@@ -277,10 +279,11 @@ class LspMacroServerProcess(
                 "0",                                    // argv[1]：stdin，服务端读端
                 "1",                                    // argv[2]：stdout，服务端写端
                 if (enableParallel) "1" else "0",      // argv[3]：是否并行
-                executable.parent,                      // argv[4]：可执行文件所在目录
+                sdk.getExecutable("cjc", "bin").parent.toString(), // argv[4]：cjc 所在目录（<sdk>/bin）
                 ppid                                    // argv[5]：父进程 PID，供服务端监控存活
             )
-            withEnvironment(sdk.getEnvironment())
+            withEnvironment(System.getenv() + sdk.getEnvironment())
+            withWorkDirectory(executable.parentFile)
         }
         processHandler = LspMacroProcessHandler(commandLine, onProcessOutput).also { it.startNotify() }
         logger.info("LSPMacroServer 已启动（Unix）")

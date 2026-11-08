@@ -27,6 +27,10 @@ package org.cangnova.cangjie.macro.compiler
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.CapturingProcessHandler
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.util.SystemInfo
+import com.sun.jna.Library
+import com.sun.jna.Native
+import com.sun.jna.WString
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
@@ -267,10 +271,17 @@ class CompilerMacroCompilationProvider(private val project: Project) {
                     )
                     Files.createDirectories(stagingDirectory)
                     try {
+                        val normalizedStage = stagingDirectory.toAbsolutePath().normalize()
+                        val workingDirectory = if (SystemInfo.isWindows && normalizedStage.toString().length >= 240) {
+                            // Windows 长路径：加 \\?\ 前缀，避免 CreateProcess error=267。
+                            Path.of("\\\\?\\" + normalizedStage)
+                        } else {
+                            normalizedStage
+                        }
                         val commandLine = GeneralCommandLine().apply {
                             exePath = sdk.getExecutable("cjc").systemIndependentPath
                             addParameters(MacroCompilerArguments.compilePackage(packageDir, options.debugSymbols))
-                            workDirectory = stagingDirectory.toFile()
+                            workDirectory = shortWindowsPath(workingDirectory.toFile())
                             charset = Charset.forName("UTF-8")
                             environment.putAll(sdk.getEnvironment())
                         }
@@ -555,5 +566,25 @@ class CompilerMacroCompilationProvider(private val project: Project) {
         return dir.listFiles()?.filter { file ->
             file.name.startsWith("lib-macro_") && file.name.endsWith(".$ext")
         } ?: emptyList()
+    }
+}
+
+private interface ShortPathKernel32 : Library {
+    fun GetShortPathNameW(lpLongPath: WString, lpShortPath: CharArray, cchBuffer: Int): Int
+}
+
+private val shortPathKernel32: ShortPathKernel32 by lazy {
+    Native.load("kernel32", ShortPathKernel32::class.java)
+}
+
+/** Windows 长路径：优先转 8.3 短路径作为子进程工作目录，失败则原样返回。 */
+private fun shortWindowsPath(file: java.io.File): java.io.File {
+    if (!SystemInfo.isWindows) return file
+    return try {
+        val buffer = CharArray(1024)
+        val length = shortPathKernel32.GetShortPathNameW(WString(file.absolutePath), buffer, buffer.size)
+        if (length in 1 until buffer.size) java.io.File(String(buffer, 0, length)) else file
+    } catch (_: Throwable) {
+        file
     }
 }

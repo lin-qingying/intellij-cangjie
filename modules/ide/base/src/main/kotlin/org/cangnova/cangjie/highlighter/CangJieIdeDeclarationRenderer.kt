@@ -431,6 +431,9 @@ internal class CangJieIdeDeclarationRenderer(
                     CaClassKind.INTERFACE -> asInterfaceName
                     CaClassKind.STRUCT -> asStructName
                     CaClassKind.ENUM -> asEnumName
+                    // primitive 合成符号没有源码声明形态；文档渲染按类名样式呈现，
+                    // 与反编译文本中 primitive 类型的展示一致。
+                    CaClassKind.PRIMITIVE -> asClassName
                 }
 
                 is CaTypeAliasSymbol -> asTypeAlias

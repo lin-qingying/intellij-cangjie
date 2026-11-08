@@ -30,6 +30,59 @@
             language="CangJie"
             implementationClass="org.cangnova.cangjie.ide.editor.folding.CangJieFoldingBuilder"/>
 
+        <!--
+          声明式 inlay hint provider（平台 253 起）。
+          **必须**用 `codeInsight.declarativeInlayProvider`：`codeInsight.inlayProvider` 属于旧接口
+          `com.intellij.codeInsight.hints.InlayHintsProvider`，注册到那里会在创建 pass 时
+          抛 ClassCastException（实现类不是旧接口的实现）。
+          providerId 与 nameKey 必须与 `messages/CangJieBundle.properties` 里已预置的
+          `inlay.cangjie.*` 文案键、以及 `inlayProviders/<providerId>/` 预览目录保持一致：
+          `inlay.cangjie.references.types.hints` 与 `inlayProviders/cangjie.references.types.hints/`。
+          逐项开关由 `<option>` 子元素声明（**直接**挂在 provider 下，没有 `<options>` 包裹层；
+          结构以平台自带 provider 为准，见 database 插件的 `sql.column.names.inlay.hints`）。
+          `optionId` 必须与 `CangJieBundle` 的 `inlay.cangjie.references.types.hints.<optionId>`
+          以及 `inlayProviders/<providerId>/<optionId>.cj` 预览文件三处一致；
+          实现侧在 `CangJieSharedInlayHintsProvider.optionIdOf` 做同一套映射。
+          只声明**实际会产出**的子项：`hints.type.function.parameter` 在仓颉永远不产出
+          （形参必须有类型）；`hints.type.main.function.return` 与普通返回类型无差别；
+          `hints.type.pattern.variable` 需要的「解构绑定自身类型」在 dangling 会话里取不到
+          （绑定不是引用，`resolveSymbol` 返回空），待 Analysis API 补入口后再开。
+        -->
+        <codeInsight.declarativeInlayProvider
+            language="CangJie"
+            providerId="cangjie.references.types.hints"
+            implementationClass="org.cangnova.cangjie.ide.hints.CangJieTypeInlayHintsProvider"
+            bundle="messages.CangJieBundle"
+            nameKey="inlay.cangjie.references.types.hints"
+            group="TYPES_GROUP"
+            isEnabledByDefault="true">
+            <option optionId="hints.type.local.variable"
+                    bundle="messages.CangJieBundle"
+                    nameKey="inlay.cangjie.references.types.hints.hints.type.local.variable"
+                    isEnabledByDefault="true"/>
+            <option optionId="hints.type.variable"
+                    bundle="messages.CangJieBundle"
+                    nameKey="inlay.cangjie.references.types.hints.hints.type.variable"
+                    isEnabledByDefault="true"/>
+            <option optionId="hints.type.property"
+                    bundle="messages.CangJieBundle"
+                    nameKey="inlay.cangjie.references.types.hints.hints.type.property"
+                    isEnabledByDefault="true"/>
+            <option optionId="hints.type.function.return"
+                    bundle="messages.CangJieBundle"
+                    nameKey="inlay.cangjie.references.types.hints.hints.type.function.return"
+                    isEnabledByDefault="true"/>
+        </codeInsight.declarativeInlayProvider>
+
+        <codeInsight.declarativeInlayProvider
+            language="CangJie"
+            providerId="cangjie.parameters.hints"
+            implementationClass="org.cangnova.cangjie.ide.hints.CangJieParameterNameInlayHintsProvider"
+            bundle="messages.CangJieBundle"
+            nameKey="inlay.cangjie.parameters.hints"
+            group="PARAMETERS_GROUP"
+            isEnabledByDefault="true"/>
+
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CangJieTypedHandler"/>
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CDocTypedHandler"/>
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CangJieRawStringTypedHandler"/>

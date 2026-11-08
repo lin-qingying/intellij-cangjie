@@ -12,6 +12,7 @@ import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.LibraryOrderEntry
+import com.intellij.openapi.roots.ModuleOrderEntry
 import com.intellij.openapi.roots.OrderRootType
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.roots.ProjectRootManager
@@ -26,6 +27,7 @@ import com.intellij.platform.workspace.jps.entities.InheritedSdkDependency
 import com.intellij.platform.workspace.jps.entities.LibraryDependency
 import com.intellij.platform.workspace.jps.entities.LibraryId
 import com.intellij.platform.workspace.jps.entities.LibraryRootTypeId
+import com.intellij.platform.workspace.jps.entities.LibraryTableId
 import com.intellij.platform.workspace.jps.entities.ModuleDependency
 import com.intellij.platform.workspace.jps.entities.ModuleDependencyItem
 import com.intellij.platform.workspace.jps.entities.ModuleId
@@ -163,21 +165,32 @@ class CaIdeProjectStructureState(
             return null
         }
 
-        val binaryRoots = libraryEntity.roots
+        val compiledRootEntities = libraryEntity.roots
             .filter { root -> root.type == LibraryRootTypeId.COMPILED }
+        val binaryRoots = compiledRootEntities
             .mapNotNull { root -> root.url.virtualFile }
             .mapNotNull(::toPsiFileSystemItem)
+        val hasSourceRoots = libraryEntity.roots.any { root -> root.type == LibraryRootTypeId.SOURCES }
 
         // 库实体在 workspace model 里存在、但 COMPILED 根解析不出 VirtualFile，是一个可恢复的中间态：
         // VFS 对尚未加载完成、路径刚被替换或正处于 refresh 竞态的路径都会返回 null，而 workspace model
         // 同步与 VFS 加载本来就是两条独立的链。此处按“没有这个库”降级（调用方本就以 null 收口），
         // 而不是抛异常打断整个文件的 highlighting；下一次快照重建会重新尝试解析。
         // 判定放在缓存之前，避免把退化结果写进缓存后不再重试。
-        if (binaryRoots.isEmpty()) {
+        if (binaryRoots.isEmpty() && compiledRootEntities.isNotEmpty()) {
             LOG.warn(
                 "库 `${libraryEntity.name}` 没有可用的二进制根，本轮不作为分析依赖；" +
-                    "COMPILED 根共 ${libraryEntity.roots.count { it.type == LibraryRootTypeId.COMPILED }} 个。",
+                    "COMPILED 根共 ${compiledRootEntities.size} 个。",
             )
+            return null
+        }
+
+        // 纯源码库（中心仓/Path 源码依赖）：没有任何 COMPILED 根声明时，按分析 API 契约
+        // 仍然构造库模块 —— `CaLibraryModule.binaryRoots` 默认空且允许为空，
+        // 而 `CaLibrarySourceModule` 要求配对库模块。该库模块不贡献二进制包，
+        // 由源码孪生在依赖图中承担解析职责（见 addLibraryDependency）。
+        if (binaryRoots.isEmpty() && !hasSourceRoots) {
+            LOG.warn("库 `${libraryEntity.name}` 既无二进制根也无源码根，本轮跳过。")
             return null
         }
 
@@ -500,7 +513,7 @@ class CaIdeProjectStructureState(
                 pathKey = virtualFile.path,
             )
         }.also { module ->
-            refreshOutsideContentDependencies(module, virtualFile, currentSnapshotStamp())
+            refreshOutsideContentDependencies(module)
         }
     }
 
@@ -536,10 +549,20 @@ class CaIdeProjectStructureState(
                      * 也只认 CaLibraryModule —— 源码孪生一旦进入依赖集合会落到
                      * `errorWithAttachment` 分支。需要源码视图时由 `resolveCandidate`
                      * 按文件选中它作为 use-site 模块，而不是把它当依赖。
+                     *
+                     * 判别必须按"是否归属 IntelliJ module"：`getSourceRootForFile` 对库附带的
+                     * 源码根同样返回非空，但库源码根没有宿主 module，交给 `sourceModuleFor`
+                     * 会在 `resolveSourceRootMetadata` 的"source root 必须归属 module"不变量上
+                     * 抛 IllegalStateException，进而连带打挂 SDK stdlib 的桩构建。
                      */
-                    if (projectFileIndex.getSourceRootForFile(root) != null) {
-                        dependencies += sourceModuleFor(root)
+                    if (projectFileIndex.getSourceRootForFile(root) == null) {
+                        return@forEach
                     }
+                    if (projectFileIndex.getModuleForFile(root) == null) {
+                        LOG.debug("跳过库源码根（不属于任何 module）: ${root.path}")
+                        return@forEach
+                    }
+                    dependencies += sourceModuleFor(root)
                 }
 
                 classRoots.forEach { root ->
@@ -566,28 +589,86 @@ class CaIdeProjectStructureState(
         val moduleEntity = owner.entityId.resolve(project.workspaceModel.currentSnapshot)
             ?: error("无法按 workspace module id `${owner.entityId.name}` 恢复 ModuleEntity。")
 
+        // 该模块已作为"源码模块"声明的依赖名：对应库只用于展示/导航，不参与解析。
+        val sourceModuleNames = moduleEntity.dependencies
+            .filterIsInstance<ModuleDependency>()
+            .map { dependency -> dependency.module.name }
+            .toSet()
+
         return buildSet {
             for (dependency in moduleEntity.dependencies) {
-                dependency.collectRegularDependencies(owner.kind, this)
+                dependency.collectRegularDependencies(owner.kind, sourceModuleNames, this)
             }
             remove(owner)
             remove(getBuiltinsModule(owner.targetPlatform))
-        }.toList()
+        }.toList().let { dependencies ->
+            if (dependencies.isNotEmpty()) {
+                return@let dependencies
+            }
+            // 回退：JPS ↔ workspace model 同步有窗口期（iml/orderEntry 已写入、ModuleEntity
+            // 的 dependencies 尚未更新）。此时按 IntelliJ order entry 恢复依赖，
+            // 否则源码模块依赖会在这段时间内整体消失，表现为 `import <依赖包>` 无法解析。
+            LOG.debug(
+                "Module '${owner.entityId.name}' has no workspace dependencies; " +
+                    "falling back to IntelliJ order entries"
+            )
+            regularDependenciesForSourceModuleViaOrderEntries(owner)
+        }
+    }
+
+    /**
+     * 按 IntelliJ order entry 恢复源码模块的直接依赖（workspace model 同步滞后时的回退路径）。
+     */
+    private fun regularDependenciesForSourceModuleViaOrderEntries(owner: CaIdeSourceModuleBase): List<CaModule> {
+        val dependencies = linkedSetOf<CaModule>()
+        val module = runCatching { owner.openapiModule }.getOrNull() ?: return emptyList()
+
+        for (orderEntry in ModuleRootManager.getInstance(module).orderEntries) {
+            when (orderEntry) {
+                is ModuleOrderEntry -> {
+                    val target = orderEntry.module ?: continue
+                    getSourceModule(ModuleId(target.name), CaSourceModuleKind.PRODUCTION)?.let(dependencies::add)
+                }
+
+                is LibraryOrderEntry -> {
+                    val library = orderEntry.library ?: continue
+                    val libraryName = library.name ?: continue
+                    addLibraryDependency(
+                        LibraryId(libraryName, LibraryTableId.ProjectLibraryTableId),
+                        dependencies,
+                    )
+                }
+
+                else -> Unit
+            }
+        }
+
+        dependencies -= owner
+        dependencies -= getBuiltinsModule(owner.targetPlatform)
+        return dependencies.toList()
     }
 
     private fun ModuleDependencyItem.collectRegularDependencies(
         ownerKind: CaSourceModuleKind,
+        sourceModuleNames: Set<String>,
         sink: MutableSet<CaModule>,
     ) {
         when (this) {
             is ModuleDependency -> collectModuleDependencies(ownerKind, sink)
             is LibraryDependency -> {
+                // 该库若有配套的源码模块（如中心仓源码依赖 → 依赖模块），解析由模块承担；
+                // 库只用于 External Libraries 展示与导航，绝不能再作为二进制依赖加入，
+                // 否则同一 package 会被模块和库同时提供（重复声明/歧义）。
+                if (library.name.substringBefore(':') in sourceModuleNames) {
+                    LOG.debug("库 '${library.name}' 已有配套源码模块，跳过二进制依赖")
+                    return
+                }
                 when (scope) {
-                    DependencyScope.COMPILE, DependencyScope.PROVIDED -> addLibraryBinaryDependency(library, sink)
+                    DependencyScope.COMPILE, DependencyScope.PROVIDED -> addLibraryDependency(library, sink)
 
                     DependencyScope.TEST -> {
                         if (ownerKind == CaSourceModuleKind.TEST) {
-                            addLibraryBinaryDependency(library, sink)
+                            addLibraryDependency(library, sink)
                         }
                     }
 
@@ -600,16 +681,108 @@ class CaIdeProjectStructureState(
     }
 
     /**
-     * 把库二进制模块挂进分析依赖图，跳过内容已由 builtins 通道完整提供的库。
+     * 把库依赖挂进分析依赖图。
      *
-     * 详见 [isBinaryContentCoveredByBuiltins]。
+     * 库有两种内容形态，二者都由 `LibraryEntity` 承载：
+     * - 有二进制内容（COMPILED 根）→ 库模块作为二进制依赖（内容已由 builtins 提供的除外）
+     * - 纯源码（仅 SOURCES 根，中心仓/Path 源码依赖）→ **源码孪生**作为依赖，
+     *   库模块只承担配对载体（`CaLibrarySourceModule.binaryLibraryModule` 要求非空）
+     *
+     * 纯源码库若不把源码孪生挂进依赖图，`import <包名>` 在分析阶段无从解析。
      */
-    private fun addLibraryBinaryDependency(library: LibraryId, sink: MutableSet<CaModule>) {
+    private fun addLibraryDependency(library: LibraryId, sink: MutableSet<CaModule>) {
         val libraryModule = getLibraryBinaryModuleOrNull(library) ?: return
+
+        // 纯源码库（无 `.cjo` 产物）：由库的源码孪生参与解析。
+        // cfir 的 session 缓存已支持为 `CaLibrarySourceModule` 创建 resolvable session，
+        // 因此依赖不需要变成"项目模块"——库形态即可解析（与 Rust/Go 插件的建模一致）。
+        val hasCompiledArtifacts = libraryModule.binaryRoots.isNotEmpty() && containsCompiledArtifacts(libraryModule, library)
+        if (!hasCompiledArtifacts) {
+            val sourceModule = librarySourceModuleForLibrary(library)
+            if (sourceModule != null && sourceModule.sourceRoots.isNotEmpty()) {
+                sink += sourceModule
+                LOG.debug("库 '${libraryModule.libraryName}' 以源码孪生参与解析（${sourceModule.sourceRoots.size} 个源码根）")
+            } else {
+                LOG.warn("库 '${libraryModule.libraryName}' 既无 .cjo 产物也无源码根，跳过解析依赖")
+            }
+            return
+        }
         if (isBinaryContentCoveredByBuiltins(libraryModule)) {
             return
         }
         sink += libraryModule
+    }
+
+    /**
+     * 库的二进制根内是否真的存在 `.cjo` 产物。
+     */
+    /**
+     * 库二进制根内是否真的存在 `.cjo` 产物。
+     *
+     * 结果按"库 id + 根集合指纹"缓存：`buildSnapshot` 随每次 PSI 修改重建，
+     * 而扫描是带深度上限的磁盘遍历，重复扫描会把打字变成 I/O。
+     * 根集合变化（例如产物出现、库升级）会让指纹失配，自动重算。
+     */
+    /** 库产物扫描结果缓存：库 id -> (根集合指纹, 是否含 .cjo)。 */
+    private val compiledArtifactCache = java.util.concurrent.ConcurrentHashMap<LibraryId, CompiledArtifactEntry>()
+
+    private data class CompiledArtifactEntry(
+        val rootsFingerprint: List<String>,
+        val hasArtifacts: Boolean,
+    )
+
+    private fun containsCompiledArtifacts(module: CaIdeLibraryModule, libraryId: LibraryId): Boolean {
+        val rootsFingerprint = module.binaryRoots.map { root -> root.getVirtualFile()?.url ?: root.toString() }
+        compiledArtifactCache[libraryId]?.let { cached ->
+            if (cached.rootsFingerprint == rootsFingerprint) {
+                return cached.hasArtifacts
+            }
+        }
+        val hasArtifacts = scanCompiledArtifacts(module)
+        compiledArtifactCache[libraryId] = CompiledArtifactEntry(rootsFingerprint, hasArtifacts)
+        return hasArtifacts
+    }
+
+    private fun scanCompiledArtifacts(module: CaIdeLibraryModule): Boolean {
+        val cjoExtension = CangJieBuiltInFileType.defaultExtension
+        // 构建产物目录不参与判定：真实 .cjo 由 `cjpm build` 写入 target/build，
+        // 而这两种情况都应由源码模块承担解析，库只做展示。排除后既能避免
+        // 把 third_party 里的零散产物误判为二进制，也避免按键级全树遍历。
+        val excludedDirs = setOf("target", "build", "third_party")
+
+        fun scan(dir: VirtualFile, depth: Int): Boolean {
+            if (depth > 3) return false
+            for (child in dir.children) {
+                if (child.isDirectory) {
+                    if (child.name in excludedDirs) continue
+                    if (scan(child, depth + 1)) return true
+                } else if (child.extension.equals(cjoExtension, ignoreCase = true)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        return module.binaryRoots.any { root ->
+            val file = root.getVirtualFile() ?: return@any false
+            if (!file.isDirectory) {
+                file.extension.equals(cjoExtension, ignoreCase = true)
+            } else {
+                scan(file, 0)
+            }
+        }
+    }
+
+    /**
+     * 按库 id 构造（或复用缓存的）库源码孪生模块。
+     *
+     * 与 [librarySourceModuleFor] 的区别：不要求存在库源码文件，纯源码库也可直接构造。
+     */
+    private fun librarySourceModuleForLibrary(libraryId: LibraryId): CaIdeLibrarySourceModule? {
+        val binaryModule = getLibraryBinaryModuleOrNull(libraryId) ?: return null
+        return cache.cachedLibrarySourceModule(LibrarySourceKey(libraryId)) {
+            CaIdeLibrarySourceModule(binaryLibraryModule = binaryModule)
+        }
     }
 
     /**
@@ -633,7 +806,25 @@ class CaIdeProjectStructureState(
     private fun isBinaryContentCoveredByBuiltins(module: CaIdeLibraryModule): Boolean {
         val cjoExtension = CangJieBuiltInFileType.defaultExtension
         val binaryRoots = module.binaryRoots.mapNotNull(PsiFileSystemItem::getVirtualFile)
-        // 库的 COMPILED 根既可能是逐个 `.cjo` 文件，也可能是包含它们的目录，两种粒度都要展开。
+        if (binaryRoots.isEmpty()) {
+            return false
+        }
+
+        // 快速短路：本方法随 buildSnapshot 在每次 PSI 修改后对每个库执行一次，
+        // 目录根的展开是**无界递归**。先按根级别判断与 builtins 根的关系：
+        // - 没有任何根落在 builtins 根内 → 不可能被覆盖，直接 false；
+        // - 所有根都落在 builtins 根内 → 必然被覆盖，直接 true。
+        // 两种情况都不需要枚举 `.cjo`，把按键级成本从"全树遍历"降到"根数 × 前缀判断"。
+        val builtinsProvider = BuiltinsVirtualFileProvider.getInstance()
+        val rootsInBuiltins = binaryRoots.count { root -> builtinsProvider.isInBuiltinRoot(root, project) }
+        if (rootsInBuiltins == 0) {
+            return false
+        }
+        if (rootsInBuiltins == binaryRoots.size) {
+            return true
+        }
+
+        // 混合根：仍需逐个 `.cjo` 判断（例如库同时挂了 SDK 根与自定义根）。
         val cjoRoots = binaryRoots.flatMap { root ->
             if (!root.isDirectory) {
                 listOf(root)
@@ -709,22 +900,30 @@ class CaIdeProjectStructureState(
         }
     }
 
-    private fun refreshOutsideContentDependencies(
-        module: CaIdeNotUnderContentRootModule,
-        anchorFile: VirtualFile,
-        snapshotStamp: SnapshotStamp,
-    ) {
+    /**
+     * 刷新不在内容根内的临时模块的依赖。
+     *
+     * 对位 Kotlin：`KaNotUnderContentRootModuleImpl` 的直接依赖恒为空
+     * （`KaModule.kt:426` 只说"平台实现可以有依赖"，JetBrains 的 IDE 实现选择不给）。
+     * 因此这里不再给它挂 fallback：那个包装既没有可用的内容范围，也无法表达
+     * "文件属于哪个模块"，只会产出一个空依赖。
+     *
+     * 后果是外部文件只看得见 builtins。这是有意的：完全不属于任何 module 的文件
+     * 不应被当成工程代码来解析。
+     */
+    private fun refreshOutsideContentDependencies(module: CaIdeNotUnderContentRootModule) {
         module.directRegularDependencies.clear()
-        val fallbackModule = fallbackDependencyModuleFor(module, anchorFile, snapshotStamp)
-        if (fallbackModule.directRegularDependencies.isNotEmpty()) {
-            module.directRegularDependencies += fallbackModule
-        }
     }
 
     /**
      * 对位 Kotlin `KaLibraryModuleImpl.directRegularDependencies`：
      * 常规库模块需要显式把 fallback dependencies module 作为直接 regular 依赖挂入，
      * 这样库 use-site session 才能沿着统一模块图解析默认可见依赖。
+     *
+     * 已知限制（有意保留）：库与库之间**不建依赖边**。cjpm 的 classpath 是平铺的
+     * （所有传递依赖都挂在宿主模块上），而 cfir 的依赖边是"session → session"的树。
+     * 若给源码库之间加边（A↔B），会形成 session 依赖环。真正支持"库源码 import 其传递依赖"
+     * 需要在 cfir 装配层注入额外 symbol provider，而不是加模块依赖边。
      */
     private fun refreshLibraryModuleDependencies(
         module: CaIdeLibraryModule,
@@ -735,36 +934,34 @@ class CaIdeProjectStructureState(
             anchorFiles = module.binaryRoots.mapNotNull(PsiFileSystemItem::getVirtualFile),
             snapshotStamp = snapshotStamp,
         )
-        val fallbackModule = fallbackDependencyModuleFor(
-            owner = module,
-            anchorFile = module.binaryRoots.firstNotNullOf(PsiFileSystemItem::getVirtualFile),
-            snapshotStamp = snapshotStamp,
-        )
+        // 每个库都挂一个 fallback，包括纯源码库（没有二进制根）：
+        // 库的 use-site 就是靠它看见项目里的其它库。
+        val fallbackModule = fallbackDependencyModuleFor(module)
         if (fallbackModule !in module.directRegularDependencies) {
             module.directRegularDependencies += fallbackModule
         }
     }
 
+    /**
+     * 取得（或创建）库的 fallback 依赖模块。
+     *
+     * 注意这里**不**再给 fallback 反推依赖：Kotlin 的 fallback 依赖边恒为空，
+     * 可见性完全由内容范围表达。反推会让 `fallback` 依赖回被兜底的库，形成二环。
+     */
     private fun fallbackDependencyModuleFor(
-        owner: CaModule,
-        anchorFile: VirtualFile,
-        snapshotStamp: SnapshotStamp,
+        owner: CaIdeLibraryModule,
     ): CaIdeLibraryFallbackDependenciesModule {
         val ownerKey = owner.stableModuleName ?: owner.moduleDescription
-        val dependencyOwnerName = when (owner) {
-            is CaIdeLibraryModule -> owner.libraryName
-            is CaIdeLibrarySourceModule -> owner.libraryName
-            else -> owner.moduleDescription
-        }
         return cache.cachedFallbackDependencyModule(ownerKey) {
             CaIdeLibraryFallbackDependenciesModule(
                 project = project,
-                dependencyOwnerName = dependencyOwnerName,
+                dependentLibrary = owner,
                 ownerStableName = ownerKey,
                 targetPlatform = owner.targetPlatform,
             )
         }.also { fallbackModule ->
-            refreshRegularDependencies(fallbackModule, listOf(anchorFile), snapshotStamp)
+            // 防御：缓存实例可能来自旧实现，清掉历史上反推进去的依赖边。
+            fallbackModule.directRegularDependencies.clear()
         }
     }
 

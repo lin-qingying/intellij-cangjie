@@ -29,16 +29,20 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFileManager
 import org.cangnova.cangjie.cjpm.config.lock.CjpmLockFile
-import org.cangnova.cangjie.cjpm.config.lock.CjpmLockParser
+import org.cangnova.cangjie.cjpm.config.lock.CjpmLockFileCache
 import org.cangnova.cangjie.cjpm.config.lock.LockedDependency
+import org.cangnova.cangjie.cjpm.config.toml.CjpmEffectiveConfigBuilder
 import org.cangnova.cangjie.cjpm.config.toml.CjpmTomlParser
 import org.cangnova.cangjie.cjpm.project.CjpmBuildSystemId
+import org.cangnova.cangjie.cjpm.path.CjpmLibraryFileRules
+import org.cangnova.cangjie.cjpm.path.CjpmPathResolver
 import org.cangnova.cangjie.cjpm.project.model.toml.CjpmTomlConfig
 import org.cangnova.cangjie.cjpm.project.model.toml.DependencyConfig
 import org.cangnova.cangjie.extension.CjDependencyResolver
 import org.cangnova.cangjie.project.extension.ProjectBuildSystemId
 import org.cangnova.cangjie.project.model.*
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
+import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import kotlin.io.path.exists
@@ -175,9 +179,15 @@ class CjpmDependencyResolver : CjDependencyResolver {
                     }
 
                     else -> {
-                        // 其他类型（Git）需要 lock 文件
+                        // 其他类型（Git）需要 lock 文件；顺带报告 toml/lock 漂移
                         val errorMsg = if (lockFile != null) {
-                            "Dependency not found in cjpm.lock. Please run 'cjpm update'."
+                            val drift = describeLockDrift(project, lockFile)
+                            if (drift.isBlank()) {
+                                "Dependency not found in cjpm.lock. Please run 'cjpm update'."
+                            } else {
+                                "Dependency not found in cjpm.lock. Declared in cjpm.toml but not locked: [$drift]. " +
+                                    "Please run 'cjpm update'."
+                            }
                         } else {
                             "No cjpm.lock found. Please run 'cjpm update' to generate lock file."
                         }
@@ -205,29 +215,47 @@ class CjpmDependencyResolver : CjDependencyResolver {
 
     /**
      * 查找项目的 cjpm.lock 文件
+     *
+     * 读取结果按 (lastModified, size) 缓存（[CjpmLockFileCache]），
+     * 避免依赖图中每个依赖都重新读盘解析。
      */
     private fun findLockFile(project: Project): CjpmLockFile? {
         try {
             val cjProject = project.cjProject
-            val projectRoot = cjProject.rootDir.toNioPath()
-            val lockPath = projectRoot.resolve("cjpm.lock")
+            val lockPath = cjProject.rootDir.toNioPath().resolve("cjpm.lock")
 
-            if (!lockPath.exists()) {
+            if (!java.nio.file.Files.isRegularFile(lockPath)) {
                 LOG.debug("cjpm.lock not found at: $lockPath")
                 return null
             }
 
-            val vfsManager = VirtualFileManager.getInstance()
-            val lockVFile = vfsManager.findFileByNioPath(lockPath)
-            if (lockVFile == null) {
-                LOG.warn("Cannot access cjpm.lock at: $lockPath")
-                return null
-            }
-
-            return CjpmLockParser.parse(lockVFile)
+            return CjpmLockFileCache.getLockFile(lockPath)
         } catch (e: Exception) {
             LOG.error("Failed to load cjpm.lock", e)
             return null
+        }
+    }
+
+    /**
+     * 比较 cjpm.toml 声明与 cjpm.lock 锁定内容的漂移
+     *
+     * @return 已声明但未锁定的依赖名（最多 8 个，逗号分隔）；无漂移返回空串
+     */
+    private fun describeLockDrift(project: Project, lockFile: CjpmLockFile): String {
+        return try {
+            val cjProject = project.cjProject
+            val manifest = cjProject.rootDir.findChild("cjpm.toml") ?: return ""
+            val config = CjpmTomlParser.parse(manifest) ?: return ""
+            val effective = CjpmEffectiveConfigBuilder.forTarget(config, project.cjSdk?.version?.targetPlatform)
+
+            val declared = buildSet {
+                addAll(effective.dependencies.keys)
+                addAll(effective.testDependencies.keys)
+            }
+            (declared - lockFile.requires.keys).sorted().take(8).joinToString(", ")
+        } catch (e: Exception) {
+            LOG.warn("Failed to compare cjpm.toml with cjpm.lock", e)
+            ""
         }
     }
 
@@ -345,8 +373,11 @@ class CjpmDependencyResolver : CjDependencyResolver {
     ): CjPackage {
         LOG.info("Resolving locked registry dependency: ${locked.name} @ ${locked.version}")
 
-        // 中心仓缓存路径: ~/.cjpm/repository/<name>-<version>
-        val packageDir = CJPM_CACHE_DIR.resolve("repository").resolve("${locked.name}-${locked.version}")
+        // 中心仓缓存路径: cjpm 1.1.x 为 ~/.cjpm/repository/source/default/<name>-<version>，
+        // 旧布局 ~/.cjpm/repository/<name>-<version> 兜底
+        val packageDir = findRegistryPackageDir(locked.name, locked.version, locked.registry)
+            ?: CJPM_CACHE_DIR.resolve("repository").resolve("source").resolve("default")
+                .resolve("${locked.name}-${locked.version}")
 
         return resolveRegistryPackage(dependency, packageDir, locked.name, CjVersion(locked.version))
     }
@@ -619,10 +650,69 @@ class CjpmDependencyResolver : CjDependencyResolver {
             }
         }
 
-        // 中心仓缓存路径: ~/.cjpm/repository/<name>-<version>
-        val packageDir = CJPM_CACHE_DIR.resolve("repository").resolve("${dependency.name}-${version}")
+        // 中心仓缓存路径: cjpm 1.1.x 为 ~/.cjpm/repository/source/default/<name>-<version>，
+        // 旧布局 ~/.cjpm/repository/<name>-<version> 兜底
+        val packageDir = findRegistryPackageDir(dependency.name, dependency.versionReq.toString(), dependency.registry)
+            ?: CJPM_CACHE_DIR.resolve("repository").resolve("source").resolve("default")
+                .resolve("${dependency.name}-${dependency.versionReq}")
 
         return resolveRegistryPackage(dependency, packageDir, dependency.name, version)
+    }
+
+    /**
+     * 定位中心仓包的缓存目录。
+     *
+     * cjpm 1.1.x 将源码包下载到 `repository/source/<registry>/<name>-<version>`
+     * （默认 registry 为 `default`）；旧版本直接放在 `repository/<name>-<version>`。
+     *
+     * 两种情况需要通配兜底：
+     * - 自定义/私有 registry 且 manifest 未声明 `registry`；
+     * - 别名依赖（`mystdx = { version = "1.1.0" }`），目录名是真实包名而非依赖键名。
+     *   此时按版本号在任意 registry 下通配，仅在**唯一命中**时采用，避免歧义。
+     */
+    private fun findRegistryPackageDir(
+        name: String,
+        versionText: String,
+        registry: String? = null,
+    ): Path? {
+        val repository = CJPM_CACHE_DIR.resolve("repository")
+        val sourceRoot = repository.resolve("source")
+        val packageDirName = "$name-$versionText"
+
+        val exactCandidates = buildList {
+            if (!registry.isNullOrBlank()) add(sourceRoot.resolve(registry).resolve(packageDirName))
+            add(sourceRoot.resolve("default").resolve(packageDirName))
+            add(repository.resolve(packageDirName))
+        }
+        exactCandidates.firstOrNull { Files.isDirectory(it) }?.let { return it }
+
+        if (!Files.isDirectory(sourceRoot)) return null
+
+        // 同名（含别名已解析为包名的情况）：任意 registry 下按包目录名通配
+        val sameNameDirs = buildList {
+            Files.newDirectoryStream(sourceRoot).use { registries ->
+                for (registryDir in registries) {
+                    if (!Files.isDirectory(registryDir)) continue
+                    Files.newDirectoryStream(registryDir, packageDirName).use { matches ->
+                        matches.forEach { add(it) }
+                    }
+                }
+            }
+        }
+        sameNameDirs.firstOrNull { Files.isDirectory(it) }?.let { return it }
+
+        // 别名依赖：目录名是真实包名，只能按版本号通配；仅唯一命中时采用
+        val byVersionDirs = buildList {
+            Files.newDirectoryStream(sourceRoot).use { registries ->
+                for (registryDir in registries) {
+                    if (!Files.isDirectory(registryDir)) continue
+                    Files.newDirectoryStream(registryDir, "*-$versionText").use { matches ->
+                        matches.forEach { add(it) }
+                    }
+                }
+            }
+        }
+        return byVersionDirs.singleOrNull { Files.isDirectory(it) }
     }
 
     /**
@@ -782,15 +872,23 @@ class CjpmDependencyResolver : CjDependencyResolver {
     ): List<CjDependency.Binary> {
         val result = mutableListOf<CjDependency.Binary>()
 
-        // 获取指定平台的 TargetConfig
-        val targetConfig = config.target[targetPlatform] ?: return emptyList()
-        val binDepsConfig = targetConfig.binDependencies ?: return emptyList()
+        // 指定平台的二进制依赖（L0 有效配置合成：全局 -> target 段）
+        val binDepsConfig = CjpmEffectiveConfigBuilder.forTarget(config, targetPlatform).binDependencies
+            ?: return emptyList()
 
         LOG.info("Parsing binary dependencies for targetPlatform: $targetPlatform")
 
         // 处理 package-option（优先级更高）
         binDepsConfig.packageOption?.forEach { (packageName, cjoPath) ->
-            val resolvedCjoPath = projectRoot.resolve(cjoPath)
+            val cjoResolution = CjpmPathResolver.resolve(cjoPath, projectRoot)
+            val resolvedCjoPath = cjoResolution.path
+            if (resolvedCjoPath == null) {
+                LOG.warn(
+                    "package-option $packageName: " +
+                        cjoResolution.issues.joinToString("; ") { it.localizedMessage() }
+                )
+                return@forEach
+            }
             result.add(
                 CjDependency.Binary(
                     name = packageName,
@@ -806,13 +904,20 @@ class CjpmDependencyResolver : CjDependencyResolver {
 
         // 处理 path-option（自动扫描）
         binDepsConfig.pathOption?.forEach { pathStr ->
-            val scanDir = projectRoot.resolve(pathStr)
-            if (scanDir.exists() && scanDir.isDirectory()) {
-                val scannedDeps = scanDirectoryForBinaryDependencies(scanDir, targetPlatform, sourceModule)
-                result.addAll(scannedDeps)
-                LOG.debug("Scanned ${scannedDeps.size} binary dependencies from path-option: $pathStr")
-            } else {
-                LOG.warn("path-option directory does not exist: $pathStr")
+            val dirResolution = CjpmPathResolver.resolve(pathStr, projectRoot)
+            val scanDir = dirResolution.path
+            when {
+                scanDir == null -> LOG.warn(
+                    "bin-dependencies path-option: " +
+                        dirResolution.issues.joinToString("; ") { it.localizedMessage() }
+                )
+                !scanDir.exists() || !scanDir.isDirectory() ->
+                    LOG.warn("path-option directory does not exist: $pathStr")
+                else -> {
+                    val scannedDeps = scanDirectoryForBinaryDependencies(scanDir, targetPlatform, sourceModule)
+                    result.addAll(scannedDeps)
+                    LOG.debug("Scanned ${scannedDeps.size} binary dependencies from path-option: $pathStr")
+                }
             }
         }
 
@@ -845,23 +950,22 @@ class CjpmDependencyResolver : CjDependencyResolver {
                         val cjoFileName = cjoPath.fileName.toString()
                         val packageName = cjoFileName.substringBeforeLast(".cjo")
 
-                        // 检查是否存在对应的库文件
-                        val libPath = findLibraryFile(cjoPath)
-                        if (libPath != null) {
-                            result.add(
-                                CjDependency.Binary(
-                                    name = packageName,
-                                    cjoPath = cjoPath,
-                                    libPath = libPath,
-                                    target = targetPlatform,
-                                    scope = CjDependencyScope.COMPILE,
-                                    sourceModule = sourceModule
-                                )
-                            )
-                            LOG.debug("Found binary dependency: $packageName (cjo=$cjoPath, lib=$libPath)")
-                        } else {
-                            LOG.warn("Found .cjo file but no matching library file: $cjoPath")
+                        // 库文件尽力查找：找不到时仍纳入依赖（libPath=null 语义为自动查找）
+                        val libPath = CjpmLibraryFileRules.find(cjoPath)
+                        if (libPath == null) {
+                            LOG.info("No matching library file for $cjoPath; adding dependency with libPath=null")
                         }
+                        result.add(
+                            CjDependency.Binary(
+                                name = packageName,
+                                cjoPath = cjoPath,
+                                libPath = libPath,
+                                target = targetPlatform,
+                                scope = CjDependencyScope.COMPILE,
+                                sourceModule = sourceModule
+                            )
+                        )
+                        LOG.debug("Found binary dependency: $packageName (cjo=$cjoPath, lib=$libPath)")
                     }
             }
         } catch (e: Exception) {
@@ -1065,30 +1169,7 @@ class CjpmDependencyResolver : CjDependencyResolver {
      * @return 库文件路径，如果找不到返回 null
      */
     private fun findLibraryFile(cjoPath: Path): Path? {
-        val cjoFileName = cjoPath.fileName.toString()
-        if (!cjoFileName.endsWith(".cjo")) {
-            return null
-        }
-
-        // 提取包名：pro0.xoo.cjo -> pro0.xoo
-        val packageName = cjoFileName.substringBeforeLast(".cjo")
-
-        // 同目录查找 .so 或 .a 文件
-        val cjoDir = cjoPath.parent ?: return null
-
-        // 优先查找 .so 文件
-        val soPath = cjoDir.resolve("lib$packageName.so")
-        if (soPath.exists()) {
-            return soPath
-        }
-
-        // 然后查找 .a 文件
-        val aPath = cjoDir.resolve("lib$packageName.a")
-        if (aPath.exists()) {
-            return aPath
-        }
-
-        return null
+        return CjpmLibraryFileRules.find(cjoPath)
     }
 
 

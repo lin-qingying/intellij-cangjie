@@ -82,7 +82,7 @@ object CjpmTomlMerger {
         )
     }
 
-    private fun mergeDependencies(
+    internal fun mergeDependencies(
         base: Map<String, DependencyConfig>,
         other: Map<String, DependencyConfig>
     ): Map<String, DependencyConfig> {
@@ -129,7 +129,7 @@ object CjpmTomlMerger {
         return result
     }
 
-    private fun mergeTargetConfig(base: TargetConfig?, other: TargetConfig): TargetConfig {
+    internal fun mergeTargetConfig(base: TargetConfig?, other: TargetConfig): TargetConfig {
         if (base == null) return other
 
         return TargetConfig(
@@ -145,7 +145,7 @@ object CjpmTomlMerger {
         )
     }
 
-    private fun mergeBinDependencies(base: BinDependenciesConfig?, other: BinDependenciesConfig?): BinDependenciesConfig? {
+    internal fun mergeBinDependencies(base: BinDependenciesConfig?, other: BinDependenciesConfig?): BinDependenciesConfig? {
         if (base == null) return other
         if (other == null) return base
 

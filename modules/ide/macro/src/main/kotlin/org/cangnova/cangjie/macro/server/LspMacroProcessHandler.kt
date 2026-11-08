@@ -26,6 +26,7 @@ package org.cangnova.cangjie.macro.server
 
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.KillableProcessHandler
+import com.intellij.execution.process.OSProcessHandler
 import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.process.ProcessOutputType
@@ -85,4 +86,42 @@ class LspMacroProcessHandler(
         super.onOSProcessTerminated(exitCode)
         // TODO: 如需自动重启，在此处添加逻辑
     }
+}
+
+/**
+ * Windows 官方 std 继承模式的进程处理器。
+ *
+ * `GeneralCommandLine`/`KillableProcessHandler` 会给子进程创建 std 管道；
+ * `LSPMacroServer` 在部分 Windows 版本上需要继承父进程 std 句柄（官方 cjc 行为），
+ * 因此这里用 `ProcessBuilder + Redirect.INHERIT` 启动后交给 `OSProcessHandler` 管理。
+ */
+class LspMacroInheritedStdProcessHandler(
+    process: Process,
+    commandLineString: String,
+    private val onProcessOutput: (String) -> Unit = {},
+) : OSProcessHandler(process, commandLineString) {
+
+    private val logger = Logger.getInstance(LspMacroInheritedStdProcessHandler::class.java)
+
+    init {
+        addProcessListener(object : ProcessListener {
+            override fun startNotified(event: ProcessEvent) {
+                val pid = runCatching { process.pid() }.getOrElse { -1 }
+                logger.info("LSPMacroServer 已启动 (PID=$pid)")
+            }
+
+            override fun processTerminated(event: ProcessEvent) {
+                logger.info("LSPMacroServer 已退出 (exitCode=${event.exitCode})")
+            }
+
+            override fun onTextAvailable(event: ProcessEvent, outputType: Key<*>) {
+                if (ProcessOutputType.isStderr(outputType)) {
+                    logger.warn("[LSP STDERR] ${event.text.trim()}")
+                    onProcessOutput(event.text)
+                }
+            }
+        })
+    }
+
+    override fun readerOptions(): BaseOutputReader.Options = BaseOutputReader.Options.forMostlySilentProcess()
 }

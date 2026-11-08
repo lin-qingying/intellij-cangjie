@@ -580,8 +580,11 @@ class CjWorkspaceModelSyncStdlibTest : AbstractCangJieMultiModuleTest() {
             }
         }
 
-        runWriteAction {
-            project.publishGlobalSourceModuleStateModificationEvent()
+        // 本测试类 runTestInDispatchThread=false，写动作必须切到 EDT
+        com.intellij.openapi.application.ApplicationManager.getApplication().invokeAndWait {
+            runWriteAction {
+                project.publishGlobalSourceModuleStateModificationEvent()
+            }
         }
     }
 

@@ -34,6 +34,7 @@ import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectModelExternalSource
 import com.intellij.openapi.util.Key
+import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.platform.backend.workspace.WorkspaceModel
 import com.intellij.platform.backend.workspace.workspaceModel
 import com.intellij.platform.workspace.jps.JpsImportedEntitySource
@@ -158,8 +159,9 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         val storageSnapshot = workspaceModel.currentSnapshot
         val storage = MutableEntityStorage.from(storageSnapshot)
 
-        // 全局模块状态事件需覆盖 stdlib 库实体的身份与根变化，不能只比较 roots。
-        val previousStdlibState = stdlibLibraryStateOf(storage)
+        // 全局模块状态事件需覆盖**所有本插件项目库**的身份与根变化（stdlib + 依赖库），
+        // 不能只比较 roots：依赖库从"仅源码"演进为"二进制 + 源码"时，LibraryId 不变。
+        val previousLibraryState = libraryStateOf(storage)
 
         // 检测项目类型是否发生变化（单模块 ↔ 工作空间）
         val needsFullRebuild = detectProjectTypeChange(storage, project)
@@ -172,7 +174,6 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         }
 
         syncProjectStdlibLibrary(storage, project)
-        val newStdlibState = stdlibLibraryStateOf(storage)
 
         // 增量更新：只删除/更新/添加变化的模块
         if (project.isWorkspace) {
@@ -278,12 +279,17 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
             } ?: LOG.warn("No module found in single-module project ${project.name}")
         }
 
+        // 依赖库在模块循环中创建/重建，必须在 update 之前取样，否则依赖库的
+        // roots 变化不会被纳入比较（事件不发 → 分析层 binaryRoots 永久陈旧）。
+        val newLibraryState = libraryStateOf(storage)
+
         workspaceModel.update("Sync CangJie Projects") {
             it.applyChangesFrom(storage)
         }
 
         // 事件必须在 workspace model 更新落盘后发布。库变化的全局事件也覆盖同一轮源码模块变化。
-        if (newStdlibState != previousStdlibState) {
+        if (newLibraryState != previousLibraryState) {
+            LOG.info("CangJie project library state changed (${previousLibraryState.size} -> ${newLibraryState.size})")
             publishProjectLibrariesChanged()
         } else if (sourceModuleStructureChanged) {
             publishSourceModuleStructureChanged()
@@ -416,20 +422,22 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
     }
 
     /**
-     * 读取 storage 中当前 stdlib project library 的名称与根集合。
+     * 读取 storage 中当前由本插件管理的项目库名称与根集合。
      *
-     * 库身份变化也需要模块状态事件，即使新旧实体引用相同的一组 roots。
+     * 范围包含 **stdlib 与所有依赖库**（此前只统计 stdlib，导致依赖库 roots 变化
+     * ——例如源码依赖在 `cjpm build` 后新增 `.cjo` 产物——不会发布库变化事件，
+     * 分析层缓存的 `CaLibraryModule.binaryRoots` 会永久陈旧）。
      */
-    private fun stdlibLibraryStateOf(storage: MutableEntityStorage): Set<StdlibLibraryState> = storage
+    private fun libraryStateOf(storage: MutableEntityStorage): Set<LibraryState> = storage
         .entities(LibraryEntity::class.java)
         .filter { library ->
-            library.tableId == LibraryTableId.ProjectLibraryTableId && isStdlibLibraryName(library.name)
+            library.tableId == LibraryTableId.ProjectLibraryTableId && isCangJieEntitySource(library.entitySource)
         }
         .mapTo(mutableSetOf()) { library ->
-            StdlibLibraryState(library.name, library.roots.toSet())
+            LibraryState(library.name, library.roots.toSet())
         }
 
-    private data class StdlibLibraryState(
+    private data class LibraryState(
         val name: String,
         val roots: Set<LibraryRoot>,
     )
@@ -1121,8 +1129,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                         builder,
                         pathDep,
                         resolvedPackage,
-                        entitySource,
-                        fullModuleName
+                        entitySource
                     )
                     if (libraryDependency != null) {
                         libraryDeps.add(libraryDependency)
@@ -1134,14 +1141,16 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
             }
         }
 
-        // 2. 处理外部库依赖（Library, Git, Stdlib）
-        // 计算完整的模块名称（用于 ModuleLibraryTableId）
+        // 2. 处理外部依赖（中心仓源码依赖会产出模块依赖，其余为库依赖）
         val fullModuleName = "$moduleNamePrefix${cjModule.name}"
-        val externalLibs = buildLibraryDependencies(builder, cjModule, dependencyGraph, entitySource, fullModuleName)
+        val (externalModuleDeps, externalLibs) =
+            buildLibraryDependencies(builder, cjModule, dependencyGraph, entitySource, fullModuleName)
+        moduleDeps.addAll(externalModuleDeps)
         libraryDeps.addAll(externalLibs)
 
         return Pair(moduleDeps, libraryDeps)
     }
+
 
     /**
      * 构建外部库依赖列表
@@ -1164,18 +1173,22 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         dependencyGraph: ResolvedGraph?,
         entitySource: EntitySource,
         moduleName: String
-    ): List<LibraryDependency> {
+    ): Pair<List<ModuleDependency>, List<LibraryDependency>> {
         return if (dependencyGraph != null) {
             buildLibraryDependenciesFromGraph(builder, cjModule, dependencyGraph, entitySource, moduleName)
         } else {
-            buildLibraryDependenciesLegacy(builder, cjModule, entitySource, moduleName)
+            Pair(emptyList(), buildLibraryDependenciesLegacy(builder, cjModule, entitySource, moduleName))
         }
     }
 
     /**
-     * 使用依赖图构建库依赖
+     * 使用依赖图构建依赖载体。
      *
-     * 从依赖图中获取模块的所有传递依赖，并为每个依赖创建 LibraryDependency
+     * 载体按 cjpm 语义与平台能力分配：
+     * - 中心仓源码依赖（`CjPackage.Library` 且落在本地缓存）→ **模块依赖**：
+     *   为其创建独立 `ModuleEntity`，主模块以 `ModuleDependency` 引用。
+     *   源码依赖只有作为模块才能进入分析依赖图、被 `import <包名>` 解析。
+     * - 其他（Binary/Git/Path/Stdlib）→ 库实体（沿用既有逻辑）
      */
     private fun buildLibraryDependenciesFromGraph(
         builder: MutableEntityStorage,
@@ -1183,8 +1196,9 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         dependencyGraph: ResolvedGraph,
         entitySource: EntitySource,
         moduleName: String
-    ): List<LibraryDependency> {
-        val dependencies = mutableListOf<LibraryDependency>()
+    ): Pair<List<ModuleDependency>, List<LibraryDependency>> {
+        val moduleDependencies = mutableListOf<ModuleDependency>()
+        val libraryDependencies = mutableListOf<LibraryDependency>()
 
         // 构建模块的 PackageId
         val modulePackageId = PackageId(
@@ -1212,25 +1226,29 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 val directDep = dependencyGraph.getDirectDependencies(modulePackageId)
                     .find { it.resolvedTo == depPackageId }
 
+                // 源码依赖统一用"库 + 源码根"承载：库出现在 External Libraries，
+                // 分析层通过库的源码孪生参与解析（cfir 支持 CaLibrarySourceModule 作为依赖）。
+                // 不把依赖建模成项目模块——否则会污染 modules.xml / 模块列表。
                 val libraryDependency = createLibraryDependency(
                     builder,
                     directDep?.declaration ?: createDefaultDependency(depPackage, cjModule),
                     depPackage,
-                    entitySource,
-                    moduleName
+                    entitySource
                 )
 
                 if (libraryDependency != null) {
-                    dependencies.add(libraryDependency)
-                    LOG.debug("Added library dependency: ${cjModule.name} -> ${depPackageId.name}")
+                    libraryDependencies.add(libraryDependency)
+                    LOG.info("Added library dependency: ${cjModule.name} -> ${depPackageId.name}")
                 }
             } catch (e: Exception) {
-                LOG.error("Error creating library for dependency ${depPackageId.name}", e)
+                LOG.error("Error creating dependency carrier for ${depPackageId.name}", e)
             }
         }
 
-        return dependencies
+        return Pair(moduleDependencies, libraryDependencies)
     }
+
+
 
     /**
      * 创建默认依赖声明（用于传递依赖）
@@ -1331,8 +1349,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                         builder,
                         dependency,
                         resolved,
-                        entitySource,
-                        moduleName
+                        entitySource
                     )
 
                     if (libraryDependency != null) {
@@ -1372,7 +1389,6 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         dependency: CjDependency,
         resolved: CjPackage,
         entitySource: EntitySource,
-        moduleName: String
     ): LibraryDependency? {
         if (resolved is CjPackage.Stdlib) {
             return createStdlibLibraryDependency(builder, dependency, resolved)
@@ -1383,22 +1399,14 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         // 生成库的唯一名称
         val libraryName = resolved.id.toString()
 
-        // 根据依赖类型选择 LibraryTableId
-        // - 非 Stdlib 依赖使用 ModuleLibraryTableId（模块级库）
-        val libraryTableId: LibraryTableId = LibraryTableId.ModuleLibraryTableId(ModuleId(moduleName))
+        // 库定义统一放项目库表：
+        // 平台（253）的 LegacyBridgeJpsEntitySourceFactory 只提供 createEntitySourceForProjectLibrary，
+        // 没有"模块库实体源"，因此模块级库表无法被 JPS 序列化（会报
+        // "library entity was not among N library entities passed to serializer"）。
+        // 依赖的可见性由各模块自己的 LibraryDependency 决定，项目库定义本身不放大可见范围。
+        val libraryTableId: LibraryTableId = LibraryTableId.ProjectLibraryTableId
 
-        // 检查库是否已存在
-        val existingLibrary = builder.entities(LibraryEntity::class.java)
-            .firstOrNull { it.name == libraryName && it.tableId == libraryTableId }
-
-        if (existingLibrary != null) {
-            // 库已存在，直接创建依赖引用
-            return LibraryDependency(
-                library = LibraryId(libraryName, libraryTableId),
-                exported = false,
-                scope = mapDependencyScope(dependency.scope)
-            )
-        }
+        // 库是否已存在、是否需要重建，在 roots 计算完成后判定（见下方）。
 
         // 收集库的根目录（classes, sources, documentation）
         val classesRoots = mutableListOf<LibraryRoot>()
@@ -1408,9 +1416,15 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         // 根据解析结果类型提取路径
         when (resolved) {
             is CjPackage.Library -> {
-                // TODO: Registry 库支持（待中心仓库实现后添加）
-                LOG.warn("Registry library not yet supported: ${resolved.id}")
-                return null
+                // 中心仓依赖：cjpm update 后源码/产物落在 ~/.cjpm/repository/...，
+                // downloadPath 即包目录，按 Git/Path 相同的包根规则提取 classes/sources
+                val pkgDir = resolved.downloadPath?.toFile()
+                if (pkgDir != null && pkgDir.exists() && pkgDir.isDirectory) {
+                    addPackageRoots(pkgDir, classesRoots, sourcesRoots, urlManager)
+                } else {
+                    LOG.warn("Registry dependency package directory does not exist: ${resolved.downloadPath}")
+                    return null
+                }
             }
 
             is CjPackage.Git -> {
@@ -1455,7 +1469,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 // 二进制依赖：将 cjo 和 lib 文件添加为 classes roots
                 val cjoFile = resolved.cjoPath.toFile()
                 if (cjoFile.exists()) {
-                    val cjoUrl = urlManager.getOrCreateFromUrl("file://${cjoFile.absolutePath}")
+                    val cjoUrl = urlManager.getOrCreateFromUrl(VfsUtil.pathToUrl(cjoFile.absolutePath))
                     classesRoots.add(LibraryRoot(cjoUrl, LibraryRootTypeId.COMPILED))
                     LOG.debug("Added binary CJO file: ${cjoFile.absolutePath}")
                 }
@@ -1464,7 +1478,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 resolved.libPath?.let { libPath ->
                     val libFile = libPath.toFile()
                     if (libFile.exists()) {
-                        val libUrl = urlManager.getOrCreateFromUrl("file://${libFile.absolutePath}")
+                        val libUrl = urlManager.getOrCreateFromUrl(VfsUtil.pathToUrl(libFile.absolutePath))
                         classesRoots.add(LibraryRoot(libUrl, LibraryRootTypeId.COMPILED))
                         LOG.debug("Added binary library file: ${libFile.absolutePath}")
                     }
@@ -1472,31 +1486,65 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
             }
         }
 
-        // 如果没有找到任何根目录，无法创建库实体
-        if (classesRoots.isEmpty()) {
-            LOG.warn("No classes roots found for library: $libraryName")
+        // 库可以只有源码（纯源码依赖：中心仓/Path 源码包，编译产物尚未生成）。
+        // 这类库由分析层的"库源码孪生"承担解析职责，因此 classes roots 为空不算失败；
+        // 只有 classes 与 sources 全空时才是无法建模的库。
+        if (classesRoots.isEmpty() && sourcesRoots.isEmpty()) {
+            LOG.warn("No classes or sources roots found for library: $libraryName")
             return null
         }
 
-        // 创建 LibraryEntity
-        builder.addEntity(
-            LibraryEntity(
-                name = libraryName,
-                tableId = libraryTableId,
-                roots = classesRoots + sourcesRoots + javadocRoots,
-                entitySource = entitySource
+        // 创建或更新 LibraryEntity
+        //
+        // 实体源必须是"项目库"源（与 stdlib 库一致）：JPS 只持久化可识别的项目库实体，
+        // 若沿用模块的内容根源，库既写不进 `.idea/libraries/*.xml`，也不会在
+        // External Libraries 中暴露（表现：CJPM 窗口有依赖、外部库没有）。
+        //
+        // 源码依赖的产物是"可能"存在的：未构建时只有 SOURCES 根，`cjpm build` 产出
+        // `.cjo` 后应自动升级为 COMPILED + SOURCES。因此同名库已存在时必须比较 roots，
+        // 变化则重建，否则库会永远停留在第一次同步时的形态。
+        val expectedRoots = classesRoots + sourcesRoots + javadocRoots
+        val existingLibrary = builder.entities(LibraryEntity::class.java)
+            .firstOrNull { it.name == libraryName && it.tableId == libraryTableId }
+        val needsCreate = if (existingLibrary == null) {
+            true
+        } else {
+            val existingKeys = existingLibrary.roots.map { root -> root.url to root.type }.toSet()
+            val expectedKeys = expectedRoots.map { root -> root.url to root.type }.toSet()
+            if (existingKeys == expectedKeys) {
+                false
+            } else {
+                LOG.info(
+                    "Rebuilding library '$libraryName': roots changed " +
+                        "(${existingKeys.size} -> ${expectedKeys.size})"
+                )
+                builder.removeEntity(existingLibrary)
+                true
+            }
+        }
+
+        if (needsCreate) {
+            builder.addEntity(
+                LibraryEntity(
+                    name = libraryName,
+                    tableId = libraryTableId,
+                    roots = expectedRoots,
+                    entitySource = createCangJieProjectLibraryEntitySource()
+                )
             )
-        )
+            LOG.info(
+                "Created library entity: $libraryName (${libraryTableId}) with " +
+                    "${classesRoots.size} classes, ${sourcesRoots.size} sources, ${javadocRoots.size} docs"
+            )
+        }
 
-        LOG.info("Created library entity: $libraryName (tableId=Module:$moduleName) with ${classesRoots.size} classes, ${sourcesRoots.size} sources, ${javadocRoots.size} docs")
-
-        // 返回库依赖
         return LibraryDependency(
             library = LibraryId(libraryName, libraryTableId),
             exported = false,
             scope = mapDependencyScope(dependency.scope)
         )
     }
+
 
     /**
      * stdlib 依赖只允许引用已存在的项目级共享库。
@@ -1561,21 +1609,28 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         if (compiledFiles.isNotEmpty()) {
             // 有编译产物：添加编译产物作为 classes roots
             for (compiledFile in compiledFiles) {
-                val url = urlManager.getOrCreateFromUrl("file://${compiledFile.absolutePath}")
+                val url = urlManager.getOrCreateFromUrl(VfsUtil.pathToUrl(compiledFile.absolutePath))
                 classesRoots.add(LibraryRoot(url, LibraryRootTypeId.COMPILED))
                 LOG.debug("Added package compiled root: ${compiledFile.absolutePath}")
             }
         } else {
-            // 没有编译产物（纯源码包）：将整个包目录作为 classes root
-            val pkgUrl = urlManager.getOrCreateFromUrl("file://${pkgDir.absolutePath}")
+            // 纯源码包（尚无 .cjo 等产物）：把**包根**登记为 CLASSES 根。
+            //
+            // 两个约束同时满足：
+            // 1) IDEA 的 External Libraries 只展示带 classpath（CLASSES）条目的库，
+            //    只有 SOURCES 根的库不出现（Go/Rust 插件同样把源码树作为库的 classes 根）。
+            // 2) 该根**不能**与依赖模块的 source root（`<pkg>/src`）重叠：同一目录同时是
+            //    "模块源根"和"库根"时，ProjectFileIndex 会把它判为库源码，导致文件归属
+            //    到库而非模块、import 解析不到模块的包。
+            val pkgUrl = urlManager.getOrCreateFromUrl(VfsUtil.pathToUrl(pkgDir.absolutePath))
             classesRoots.add(LibraryRoot(pkgUrl, LibraryRootTypeId.COMPILED))
-            LOG.debug("Added package directory as classes root (pure source package): ${pkgDir.absolutePath}")
+            LOG.debug("Added package root as classes root (source-only package): ${pkgDir.absolutePath}")
         }
 
         // 查找包中的源码目录
         val sourceDirs = findSourceDirectories(pkgDir)
         for (sourceDir in sourceDirs) {
-            val url = urlManager.getOrCreateFromUrl("file://${sourceDir.absolutePath}")
+            val url = urlManager.getOrCreateFromUrl(VfsUtil.pathToUrl(sourceDir.absolutePath))
             sourcesRoots.add(LibraryRoot(url, LibraryRootTypeId.SOURCES))
             LOG.debug("Added package sources root: ${sourceDir.absolutePath}")
         }
@@ -1621,7 +1676,10 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
 
         packageDir.listFiles()?.forEach { file ->
             if (file.isDirectory && file.name in sourceDirectoryNames) {
-                result.add(file.parentFile)
+                // 源码根是该目录本身（例如 `<pkg>/src`），不能退化成包根：
+                // 仓颉包的路径语义是 `<source root>/<包路径>`，包根会导致包定位整体错位
+                // （例如 `<pkg>/src/stdx/*.cj` 声明 `package stdx`，源码根必须是 `<pkg>/src`）。
+                result.add(file)
             }
         }
 

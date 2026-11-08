@@ -231,7 +231,7 @@ object CjpmTomlDiffer {
         if (base.targetDir != other.targetDir) {
             differences.add(
                 Difference(
-                    "workspace.targetPlatform-dir",
+                    "workspace.target-dir",
                     base.targetDir,
                     other.targetDir,
                     DiffType.MODIFIED

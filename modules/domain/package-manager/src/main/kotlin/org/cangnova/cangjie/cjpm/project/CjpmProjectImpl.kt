@@ -270,7 +270,7 @@ class CjpmProjectImpl(
 
                 is CjResult.Err -> {
                     val errorMessage = "cjpm update failed for project $name: ${result.err}"
-//                    LOG.error(errorMessage)
+                    LOG.warn(errorMessage)
                     throw CjpmUpdateException(errorMessage, result.err.toString(), result.err)
                 }
             }
@@ -279,7 +279,7 @@ class CjpmProjectImpl(
             throw e
         } catch (e: Exception) {
             val errorMessage = "Failed to execute cjpm update for project $name"
-//            LOG.error(errorMessage, e)
+            LOG.warn(errorMessage, e)
             throw CjpmUpdateException(errorMessage, e.message, e)
         }
     }

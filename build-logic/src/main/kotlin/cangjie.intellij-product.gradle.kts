@@ -111,8 +111,9 @@ intellijPlatformDependencies.apply {
     plugin("com.redhat.devtools.lsp4ij:$lsp4ijPluginVersion")
     // 开发调试工具插件（PsiViewer 查看 PSI 树、IndexViewer 查看索引），只在 runIde 沙箱中加载，
     // 打包插件分发（buildPlugin）时不携带，避免把调试工具发布给终端用户。
-    if (devPlugins.all { it.isPresent }) {
-        plugins(*devPlugins.map { it.get() }.toTypedArray())
+    val activeDevPlugins = devPlugins.filter { it.isPresent }.map { it.get() }
+    if (activeDevPlugins.isNotEmpty()) {
+        plugins(*activeDevPlugins.toTypedArray())
     }
     bundledPlugins(
         "org.toml.lang",
