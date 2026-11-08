@@ -28,5 +28,6 @@ class CangJieTypeInlayHintsProvider : CangJieSharedInlayHintsProvider() {
     override val options: CangJieInlayHintOptions = CangJieInlayHintOptions(
         showParameterNames = false,
         showRangeValues = false,
+        showLambdaReturns = false,
     )
 }

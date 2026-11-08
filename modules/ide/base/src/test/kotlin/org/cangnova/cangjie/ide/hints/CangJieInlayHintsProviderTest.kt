@@ -198,6 +198,47 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
     }
 
     /**
+     * lambda provider 对隐式返回值产出 `: Int64`，且位置在末表达式之后。
+     */
+    fun testLambdaProviderReportsImplicitReturnType() {
+        val source = """
+            func demo() {
+                let f = { i: Int64 =>
+                    i + 1
+                }
+            }
+        """.trimIndent()
+        configureCangJieByText(source)
+
+        val hints = collectWith(CangJieLambdaInlayHintsProvider()).entries
+
+        assertEquals(
+            source.indexOf("i + 1") + "i + 1".length,
+            hints.singleHintOrFail(": Int64").offset,
+        )
+        assertTrue(
+            hints.all { it.optionId == "hints.lambda.return" },
+            "lambda 提示必须挂在 hints.lambda.return 上，实际 ${hints.map { it.optionId }}",
+        )
+        assertTrue(
+            hints.none { it.text == " ≤ " || it.text == " < " },
+            "lambda provider 不得产出区间提示，实际 ${hints.map { it.text }}",
+        )
+    }
+
+    /**
+     * lambda provider 声明的逐项开关必须与实现映射、bundle key 三处一致。
+     */
+    fun testLambdaProviderDeclaresReturnOption() {
+        val bean = ExtensionPointName
+            .create<InlayHintsProviderExtensionBean>("com.intellij.codeInsight.declarativeInlayProvider")
+            .extensionList
+            .single { it.requiredProviderId() == "cangjie.lambdas.hints" }
+
+        assertEquals(setOf("hints.lambda.return"), bean.options.mapNotNull { it.optionId }.toSet())
+    }
+
+    /**
      * 三个 provider 必须注册在**声明式** EP 上，且 bean 能实例化出对应实现。
      *
      * 这是一条防回归断言：注册到旧 EP（`codeInsight.inlayProvider`）时，EP 解析与实例化都"成功"，
@@ -210,7 +251,12 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
             .filter { bean -> bean.requiredProviderId().startsWith("cangjie.") }
 
         assertEquals(
-            setOf("cangjie.references.types.hints", "cangjie.parameters.hints", "cangjie.values.hints"),
+            setOf(
+                "cangjie.references.types.hints",
+                "cangjie.parameters.hints",
+                "cangjie.values.hints",
+                "cangjie.lambdas.hints",
+            ),
             beans.map { it.requiredProviderId() }.toSet(),
         )
         assertTrue(
@@ -224,6 +270,10 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
         assertTrue(
             beans.single { it.requiredProviderId() == "cangjie.values.hints" }.instance
                 is CangJieValueInlayHintsProvider,
+        )
+        assertTrue(
+            beans.single { it.requiredProviderId() == "cangjie.lambdas.hints" }.instance
+                is CangJieLambdaInlayHintsProvider,
         )
     }
 

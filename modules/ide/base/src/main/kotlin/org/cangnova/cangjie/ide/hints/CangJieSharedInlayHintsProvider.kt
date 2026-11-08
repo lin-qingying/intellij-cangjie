@@ -113,6 +113,7 @@ abstract class CangJieSharedInlayHintsProvider : InlayHintsProvider {
         CangJieInlayHintTarget.FUNCTION_RETURN_TYPE -> "hints.type.function.return"
         CangJieInlayHintTarget.PARAMETER_NAME -> null
         CangJieInlayHintTarget.RANGE_VALUE -> "cangjie.values.ranges"
+        CangJieInlayHintTarget.LAMBDA_RETURN_TYPE -> "hints.lambda.return"
     }
 
     /**
