@@ -1,3 +1,3 @@
-func someFun() :Unit{
-    let range = 0/*<# ≤ #>*/../*<# ≤ #>*/10
+func someFun(): Unit {
+    let range = 0/*<# ≤ #>*/../*<# < #>*/10
 }

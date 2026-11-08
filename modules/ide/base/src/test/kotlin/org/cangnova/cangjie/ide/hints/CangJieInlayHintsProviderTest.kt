@@ -159,7 +159,46 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
     }
 
     /**
-     * 两个 provider 必须注册在**声明式** EP 上，且 bean 能实例化出对应实现。
+     * 值 provider 只为范围端点产出关系符，并挂在 `cangjie.values.ranges` 开关上。
+     */
+    fun testValueProviderReportsRangeMarkersOnly() {
+        val source = """
+            func demo(): Int64 {
+                var total = 0
+                for (i in 0..10) {
+                    total += i
+                }
+                return total
+            }
+        """.trimIndent()
+        configureCangJieByText(source)
+
+        val hints = collectWith(CangJieValueInlayHintsProvider()).entries
+        val texts = hints.map { it.text }
+
+        assertTrue(" ≤ " in texts, "缺少起点关系符，实际 $texts")
+        assertTrue(" < " in texts, "半开区间终点应为 `<`，实际 $texts")
+        assertTrue(
+            hints.all { it.optionId == "cangjie.values.ranges" },
+            "区间提示必须挂在 cangjie.values.ranges 上，实际 ${hints.map { it.optionId }}",
+        )
+        assertTrue(texts.none { it.startsWith(": ") }, "值 provider 不得产出类型提示，实际 $texts")
+    }
+
+    /**
+     * 值 provider 声明的逐项开关必须与实现映射、bundle key 三处一致。
+     */
+    fun testValueProviderDeclaresRangeOption() {
+        val bean = ExtensionPointName
+            .create<InlayHintsProviderExtensionBean>("com.intellij.codeInsight.declarativeInlayProvider")
+            .extensionList
+            .single { it.requiredProviderId() == "cangjie.values.hints" }
+
+        assertEquals(setOf("cangjie.values.ranges"), bean.options.mapNotNull { it.optionId }.toSet())
+    }
+
+    /**
+     * 三个 provider 必须注册在**声明式** EP 上，且 bean 能实例化出对应实现。
      *
      * 这是一条防回归断言：注册到旧 EP（`codeInsight.inlayProvider`）时，EP 解析与实例化都"成功"，
      * 直到 daemon 创建 inlay hint pass 才抛 `ClassCastException`——编译期和单测都拦不住。
@@ -171,7 +210,7 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
             .filter { bean -> bean.requiredProviderId().startsWith("cangjie.") }
 
         assertEquals(
-            setOf("cangjie.references.types.hints", "cangjie.parameters.hints"),
+            setOf("cangjie.references.types.hints", "cangjie.parameters.hints", "cangjie.values.hints"),
             beans.map { it.requiredProviderId() }.toSet(),
         )
         assertTrue(
@@ -181,6 +220,10 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
         assertTrue(
             beans.single { it.requiredProviderId() == "cangjie.parameters.hints" }.instance
                 is CangJieParameterNameInlayHintsProvider,
+        )
+        assertTrue(
+            beans.single { it.requiredProviderId() == "cangjie.values.hints" }.instance
+                is CangJieValueInlayHintsProvider,
         )
     }
 

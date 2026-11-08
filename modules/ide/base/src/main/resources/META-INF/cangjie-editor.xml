@@ -83,6 +83,20 @@
             group="PARAMETERS_GROUP"
             isEnabledByDefault="true"/>
 
+        <codeInsight.declarativeInlayProvider
+            language="CangJie"
+            providerId="cangjie.values.hints"
+            implementationClass="org.cangnova.cangjie.ide.hints.CangJieValueInlayHintsProvider"
+            bundle="messages.CangJieBundle"
+            nameKey="inlay.cangjie.values.hints"
+            group="VALUES_GROUP"
+            isEnabledByDefault="true">
+            <option optionId="cangjie.values.ranges"
+                    bundle="messages.CangJieBundle"
+                    nameKey="inlay.cangjie.values.hints.cangjie.values.ranges"
+                    isEnabledByDefault="true"/>
+        </codeInsight.declarativeInlayProvider>
+
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CangJieTypedHandler"/>
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CDocTypedHandler"/>
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CangJieRawStringTypedHandler"/>
