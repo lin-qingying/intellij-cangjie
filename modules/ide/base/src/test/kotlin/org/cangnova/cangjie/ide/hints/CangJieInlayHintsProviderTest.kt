@@ -239,6 +239,49 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
     }
 
     /**
+     * 链式调用 provider 只标多行链上的调用环节，且没有逐项开关（optionId 为 null）。
+     */
+    fun testCallChainProviderReportsLinkTypes() {
+        val source = """
+            class Box {
+                func first(): Box {
+                    return this
+                }
+
+                func second(): Box {
+                    return this
+                }
+            }
+
+            func demo(box: Box) {
+                box
+                    .first()
+                    .second()
+            }
+        """.trimIndent()
+        configureCangJieByText(source)
+
+        val hints = collectWith(CangJieCallChainInlayHintsProvider()).entries
+
+        assertEquals(2, hints.size)
+        assertEquals(
+            listOf(
+                source.indexOf(".first()") + ".first()".length,
+                source.indexOf(".second()") + ".second()".length,
+            ),
+            hints.map { it.offset },
+        )
+        assertTrue(
+            hints.all { it.text == ": Box" },
+            "链式调用提示应为 `: Box`，实际 ${hints.map { it.text }}",
+        )
+        assertTrue(
+            hints.all { it.optionId == null },
+            "链式调用提示没有逐项开关，实际 ${hints.map { it.optionId }}",
+        )
+    }
+
+    /**
      * 三个 provider 必须注册在**声明式** EP 上，且 bean 能实例化出对应实现。
      *
      * 这是一条防回归断言：注册到旧 EP（`codeInsight.inlayProvider`）时，EP 解析与实例化都"成功"，
@@ -256,6 +299,7 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
                 "cangjie.parameters.hints",
                 "cangjie.values.hints",
                 "cangjie.lambdas.hints",
+                "cangjie.call.chains.hints",
             ),
             beans.map { it.requiredProviderId() }.toSet(),
         )
@@ -274,6 +318,10 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
         assertTrue(
             beans.single { it.requiredProviderId() == "cangjie.lambdas.hints" }.instance
                 is CangJieLambdaInlayHintsProvider,
+        )
+        assertTrue(
+            beans.single { it.requiredProviderId() == "cangjie.call.chains.hints" }.instance
+                is CangJieCallChainInlayHintsProvider,
         )
     }
 

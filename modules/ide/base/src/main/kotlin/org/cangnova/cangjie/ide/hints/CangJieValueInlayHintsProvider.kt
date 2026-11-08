@@ -32,5 +32,6 @@ class CangJieValueInlayHintsProvider : CangJieSharedInlayHintsProvider() {
         showFunctionReturnTypes = false,
         showParameterNames = false,
         showLambdaReturns = false,
+        showCallChainTypes = false,
     )
 }
