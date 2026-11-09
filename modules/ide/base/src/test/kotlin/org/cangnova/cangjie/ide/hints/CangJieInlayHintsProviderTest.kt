@@ -30,6 +30,7 @@ import com.intellij.codeInsight.hints.declarative.SharedBypassCollector
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.extensions.ExtensionPointName
+import org.cangnova.cangjie.messages.CangJieBundle
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.test.CangJieLightPlatformCodeInsightFixtureTestCase
 import kotlin.test.assertEquals
@@ -159,7 +160,172 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
     }
 
     /**
-     * 两个 provider 必须注册在**声明式** EP 上，且 bean 能实例化出对应实现。
+     * 值 provider 只为范围端点产出关系符，并挂在 `cangjie.values.ranges` 开关上。
+     */
+    fun testValueProviderReportsRangeMarkersOnly() {
+        val source = """
+            func demo(): Int64 {
+                var total = 0
+                for (i in 0..10) {
+                    total += i
+                }
+                return total
+            }
+        """.trimIndent()
+        configureCangJieByText(source)
+
+        val hints = collectWith(CangJieValueInlayHintsProvider()).entries
+        val texts = hints.map { it.text }
+
+        assertTrue(" ≤ " in texts, "缺少起点关系符，实际 $texts")
+        assertTrue(" < " in texts, "半开区间终点应为 `<`，实际 $texts")
+        assertTrue(
+            hints.all { it.optionId == "cangjie.values.ranges" },
+            "区间提示必须挂在 cangjie.values.ranges 上，实际 ${hints.map { it.optionId }}",
+        )
+        assertTrue(texts.none { it.startsWith(": ") }, "值 provider 不得产出类型提示，实际 $texts")
+    }
+
+    /**
+     * 值 provider 声明的逐项开关必须与实现映射、bundle key 三处一致。
+     */
+    fun testValueProviderDeclaresRangeOption() {
+        val bean = ExtensionPointName
+            .create<InlayHintsProviderExtensionBean>("com.intellij.codeInsight.declarativeInlayProvider")
+            .extensionList
+            .single { it.requiredProviderId() == "cangjie.values.hints" }
+
+        assertEquals(setOf("cangjie.values.ranges"), bean.options.mapNotNull { it.optionId }.toSet())
+    }
+
+    /**
+     * lambda provider 对隐式返回值产出 `: Int64`，且位置在末表达式之后。
+     */
+    fun testLambdaProviderReportsImplicitReturnType() {
+        val source = """
+            func demo() {
+                let f = { i: Int64 =>
+                    i + 1
+                }
+            }
+        """.trimIndent()
+        configureCangJieByText(source)
+
+        val hints = collectWith(CangJieLambdaInlayHintsProvider()).entries
+
+        assertEquals(
+            source.indexOf("i + 1") + "i + 1".length,
+            hints.singleHintOrFail(": Int64").offset,
+        )
+        assertTrue(
+            hints.all { it.optionId == "hints.lambda.return" },
+            "lambda 提示必须挂在 hints.lambda.return 上，实际 ${hints.map { it.optionId }}",
+        )
+        assertTrue(
+            hints.none { it.text == " ≤ " || it.text == " < " },
+            "lambda provider 不得产出区间提示，实际 ${hints.map { it.text }}",
+        )
+    }
+
+    /**
+     * lambda provider 声明的逐项开关必须与实现映射、bundle key 三处一致。
+     */
+    fun testLambdaProviderDeclaresReturnOption() {
+        val bean = ExtensionPointName
+            .create<InlayHintsProviderExtensionBean>("com.intellij.codeInsight.declarativeInlayProvider")
+            .extensionList
+            .single { it.requiredProviderId() == "cangjie.lambdas.hints" }
+
+        assertEquals(setOf("hints.lambda.return"), bean.options.mapNotNull { it.optionId }.toSet())
+    }
+
+    /**
+     * 链式调用 provider 只标多行链上的调用环节，且没有逐项开关（optionId 为 null）。
+     */
+    fun testCallChainProviderReportsLinkTypes() {
+        val source = """
+            class Box {
+                func first(): Box {
+                    return this
+                }
+
+                func second(): Box {
+                    return this
+                }
+            }
+
+            func demo(box: Box) {
+                box
+                    .first()
+                    .second()
+            }
+        """.trimIndent()
+        configureCangJieByText(source)
+
+        val hints = collectWith(CangJieCallChainInlayHintsProvider()).entries
+
+        assertEquals(2, hints.size)
+        assertEquals(
+            listOf(
+                source.indexOf(".first()") + ".first()".length,
+                source.indexOf(".second()") + ".second()".length,
+            ),
+            hints.map { it.offset },
+        )
+        assertTrue(
+            hints.all { it.text == ": Box" },
+            "链式调用提示应为 `: Box`，实际 ${hints.map { it.text }}",
+        )
+        assertTrue(
+            hints.all { it.optionId == null },
+            "链式调用提示没有逐项开关，实际 ${hints.map { it.optionId }}",
+        )
+    }
+
+    /**
+     * 注解 provider 给位置实参补形参名，命名实参不补。
+     */
+    fun testAnnotationProviderReportsArgumentNames() {
+        val source = """
+            class Ann {
+                Ann(x: Int64, y: Int64) {}
+            }
+
+            @Ann(1, 2)
+            func demo() {}
+        """.trimIndent()
+        configureCangJieByText(source)
+
+        val hints = collectWith(CangJieAnnotationInlayHintsProvider()).entries
+
+        assertEquals(listOf("x: ", "y: "), hints.map { it.text })
+        assertEquals(
+            listOf(source.indexOf("1"), source.indexOf("2")),
+            hints.map { it.offset },
+        )
+        assertTrue(
+            hints.all { it.optionId == "hints.annotation.parameter.name" },
+            "注解提示必须挂在 hints.annotation.parameter.name 上，实际 ${hints.map { it.optionId }}",
+        )
+    }
+
+    /**
+     * 注解 provider 声明的逐项开关必须与实现映射、bundle key 三处一致。
+     */
+    fun testAnnotationProviderDeclaresParameterNameOption() {
+        val bean = ExtensionPointName
+            .create<InlayHintsProviderExtensionBean>("com.intellij.codeInsight.declarativeInlayProvider")
+            .extensionList
+            .single { it.requiredProviderId() == "cangjie.annotations.hints" }
+
+        assertEquals(
+            setOf("hints.annotation.parameter.name"),
+            bean.options.mapNotNull { it.optionId }.toSet(),
+        )
+    }
+
+    /**
+     * 三个 provider 必须注册在**声明式** EP 上，且 bean 能实例化出对应实现。
      *
      * 这是一条防回归断言：注册到旧 EP（`codeInsight.inlayProvider`）时，EP 解析与实例化都"成功"，
      * 直到 daemon 创建 inlay hint pass 才抛 `ClassCastException`——编译期和单测都拦不住。
@@ -171,7 +337,14 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
             .filter { bean -> bean.requiredProviderId().startsWith("cangjie.") }
 
         assertEquals(
-            setOf("cangjie.references.types.hints", "cangjie.parameters.hints"),
+            setOf(
+                "cangjie.references.types.hints",
+                "cangjie.parameters.hints",
+                "cangjie.values.hints",
+                "cangjie.lambdas.hints",
+                "cangjie.call.chains.hints",
+                "cangjie.annotations.hints",
+            ),
             beans.map { it.requiredProviderId() }.toSet(),
         )
         assertTrue(
@@ -182,7 +355,72 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
             beans.single { it.requiredProviderId() == "cangjie.parameters.hints" }.instance
                 is CangJieParameterNameInlayHintsProvider,
         )
+        assertTrue(
+            beans.single { it.requiredProviderId() == "cangjie.values.hints" }.instance
+                is CangJieValueInlayHintsProvider,
+        )
+        assertTrue(
+            beans.single { it.requiredProviderId() == "cangjie.lambdas.hints" }.instance
+                is CangJieLambdaInlayHintsProvider,
+        )
+        assertTrue(
+            beans.single { it.requiredProviderId() == "cangjie.call.chains.hints" }.instance
+                is CangJieCallChainInlayHintsProvider,
+        )
+        assertTrue(
+            beans.single { it.requiredProviderId() == "cangjie.annotations.hints" }.instance
+                is CangJieAnnotationInlayHintsProvider,
+        )
     }
+
+    /**
+     * 每个已声明的 provider / option 都必须在 bundle 与预览资源里各有一份。
+     *
+     * 三处（`<codeInsight.declarativeInlayProvider>` 的 nameKey、`CangJieBundle` 的 key、
+     * `inlayProviders/<providerId>/<optionId>.cj`）任何一处缺失，设置页会退化成显示 key 本身
+     * 或者预览空白，而 EP 解析、单测都不会报错——只能靠这条断言守。
+     */
+    fun testProviderResourcesAreConsistent() {
+        val beans = ExtensionPointName
+            .create<InlayHintsProviderExtensionBean>("com.intellij.codeInsight.declarativeInlayProvider")
+            .extensionList
+            .filter { bean -> bean.requiredProviderId().startsWith("cangjie.") }
+
+        assertTrue(beans.isNotEmpty(), "至少要有一个仓颉声明式 provider")
+
+        // 一次收全部缺失项：逐个 assert 时修一个才能看到下一个，排查一轮要跑三次。
+        val problems = ArrayList<String>()
+        for (bean in beans) {
+            val providerId = bean.requiredProviderId()
+            if (!hasBundleMessage("inlay.$providerId")) {
+                problems += "$providerId 缺少 bundle key `inlay.$providerId`"
+            }
+            if (!resourceExists("inlayProviders/$providerId/preview.cj")) {
+                problems += "$providerId 缺少整体预览 inlayProviders/$providerId/preview.cj"
+            }
+            for (optionId in bean.options.mapNotNull { it.optionId }) {
+                if (!hasBundleMessage("inlay.$providerId.$optionId")) {
+                    problems += "$providerId 的 $optionId 缺少 bundle key `inlay.$providerId.$optionId`"
+                }
+                if (!resourceExists("inlayProviders/$providerId/$optionId.cj")) {
+                    problems += "$providerId 的 $optionId 缺少逐项预览 inlayProviders/$providerId/$optionId.cj"
+                }
+            }
+        }
+
+        assertTrue(problems.isEmpty(), "资源不一致：\n" + problems.joinToString(separator = "\n"))
+    }
+
+    /**
+     * bundle 里是否存在该 key（`AbstractBundle` 缺 key 时返回 `!key!`）。
+     */
+    private fun hasBundleMessage(key: String): Boolean = !CangJieBundle.message(key).startsWith("!")
+
+    /**
+     * 资源目录里是否存在该文件。
+     */
+    private fun resourceExists(path: String): Boolean =
+        CangJieBundle::class.java.classLoader.getResource(path) != null
 
     /**
      * 用给定 provider 收集当前文件的所有提示。
