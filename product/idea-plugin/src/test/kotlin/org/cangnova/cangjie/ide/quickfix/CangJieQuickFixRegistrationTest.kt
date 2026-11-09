@@ -11,6 +11,7 @@ import org.cangnova.cangjie.ide.core.overrideImplement.CangJieOverrideImplementB
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -50,6 +51,8 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
 
         val quickFixText = CangJieOverrideImplementBundle.message("implement.members.handler.family")
         val cjFile = myFixture.file as CjFile
+        // Implement Members 已迁到 lazy 通道（重修复延迟计算，避免拖慢高亮），
+        // 这里必须断言 lazy 入口而不是 getQuickFixesFor / availableIntentions。
         val directQuickFixTexts = ApplicationManager.getApplication().executeOnPooledThread<List<String>> {
             runReadAction {
                 analyze(cjFile) {
@@ -57,25 +60,24 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
                         .collectDiagnostics(CaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
                         .single { it.factoryName == "ABSTRACT_MEMBER_NOT_IMPLEMENTED" }
                     with(CangJieQuickFixService.getInstance()) {
-                        getQuickFixesFor(abstractMemberNotImplemented).map { it.text }
+                        getLazyQuickFixesFor(abstractMemberNotImplemented).map { it.text }
                     }
                 }
             }
         }.get()
         assertTrue(
             quickFixText in directQuickFixTexts,
-            "CangJieQuickFixService 必须能为 ABSTRACT_MEMBER_NOT_IMPLEMENTED 产出 Implement Members，actual=$directQuickFixTexts",
+            "CangJieQuickFixService 必须在 lazy 通道为 ABSTRACT_MEMBER_NOT_IMPLEMENTED 产出 Implement Members，actual=$directQuickFixTexts",
         )
 
-        val allAvailableQuickFixes = myFixture.availableIntentions
-        val availableQuickFixes = allAvailableQuickFixes.filter { it.text == quickFixText }
-        assertEquals(
-            1,
-            availableQuickFixes.size,
-            "产品插件环境必须只暴露一个 Implement Members quick-fix，actual=${
-                allAvailableQuickFixes.map { "${it.text} (${it.javaClass.name})" }
-            }",
+        // lazy 修复不进入 availableIntentions（普通通道）；通过平台公开的 lazy 注册标志验证接线。
+        val highlightWithLazyFix = myFixture.doHighlighting(HighlightSeverity.ERROR).singleOrNull { highlight ->
+            highlight.description?.contains("ABSTRACT_MEMBER_NOT_IMPLEMENTED") == true
+        }
+        assertNotNull(highlightWithLazyFix, "高亮必须包含 ABSTRACT_MEMBER_NOT_IMPLEMENTED 条目")
+        assertTrue(
+            highlightWithLazyFix!!.hasLazyQuickFixes(),
+            "ABSTRACT_MEMBER_NOT_IMPLEMENTED 高亮必须挂上 lazy quick-fix 注册",
         )
-        assertEquals(quickFixText, availableQuickFixes.single().text)
     }
 }
