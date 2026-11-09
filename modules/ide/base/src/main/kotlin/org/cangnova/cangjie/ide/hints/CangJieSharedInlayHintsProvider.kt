@@ -115,6 +115,8 @@ abstract class CangJieSharedInlayHintsProvider : InlayHintsProvider {
         CangJieInlayHintTarget.RANGE_VALUE -> "cangjie.values.ranges"
         CangJieInlayHintTarget.LAMBDA_RETURN_TYPE -> "hints.lambda.return"
         CangJieInlayHintTarget.CALL_CHAIN_TYPE -> null
+        // 注解实参名还没有 IDE 文案与 provider，先不产出（bundle 无对应 key）。
+        CangJieInlayHintTarget.ANNOTATION_ARGUMENT_NAME -> null
     }
 
     /**
