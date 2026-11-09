@@ -341,27 +341,27 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
 
         assertTrue(beans.isNotEmpty(), "至少要有一个仓颉声明式 provider")
 
+        // 一次收全部缺失项：逐个 assert 时修一个才能看到下一个，排查一轮要跑三次。
+        val problems = ArrayList<String>()
         for (bean in beans) {
             val providerId = bean.requiredProviderId()
-            assertTrue(
-                hasBundleMessage("inlay.$providerId"),
-                "$providerId 缺少 bundle key `inlay.$providerId`",
-            )
-            assertTrue(
-                resourceExists("inlayProviders/$providerId/preview.cj"),
-                "$providerId 缺少整体预览 inlayProviders/$providerId/preview.cj",
-            )
+            if (!hasBundleMessage("inlay.$providerId")) {
+                problems += "$providerId 缺少 bundle key `inlay.$providerId`"
+            }
+            if (!resourceExists("inlayProviders/$providerId/preview.cj")) {
+                problems += "$providerId 缺少整体预览 inlayProviders/$providerId/preview.cj"
+            }
             for (optionId in bean.options.mapNotNull { it.optionId }) {
-                assertTrue(
-                    hasBundleMessage("inlay.$providerId.$optionId"),
-                    "$providerId 的 $optionId 缺少 bundle key `inlay.$providerId.$optionId`",
-                )
-                assertTrue(
-                    resourceExists("inlayProviders/$providerId/$optionId.cj"),
-                    "$providerId 的 $optionId 缺少逐项预览 inlayProviders/$providerId/$optionId.cj",
-                )
+                if (!hasBundleMessage("inlay.$providerId.$optionId")) {
+                    problems += "$providerId 的 $optionId 缺少 bundle key `inlay.$providerId.$optionId`"
+                }
+                if (!resourceExists("inlayProviders/$providerId/$optionId.cj")) {
+                    problems += "$providerId 的 $optionId 缺少逐项预览 inlayProviders/$providerId/$optionId.cj"
+                }
             }
         }
+
+        assertTrue(problems.isEmpty(), "资源不一致：\n" + problems.joinToString(separator = "\n"))
     }
 
     /**
