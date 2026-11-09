@@ -129,6 +129,24 @@
             group="TYPES_GROUP"
             isEnabledByDefault="true"/>
 
+        <!--
+          注解实参名提示。实参名即「形参名」，与参数名提示同属 PARAMETERS_GROUP；
+          逐项开关独立一项，因为它的价值与调用点参数名提示并不一致。
+        -->
+        <codeInsight.declarativeInlayProvider
+            language="CangJie"
+            providerId="cangjie.annotations.hints"
+            implementationClass="org.cangnova.cangjie.ide.hints.CangJieAnnotationInlayHintsProvider"
+            bundle="messages.CangJieBundle"
+            nameKey="inlay.cangjie.annotations.hints"
+            group="PARAMETERS_GROUP"
+            isEnabledByDefault="true">
+            <option optionId="hints.annotation.parameter.name"
+                    bundle="messages.CangJieBundle"
+                    nameKey="inlay.cangjie.annotations.hints.hints.annotation.parameter.name"
+                    isEnabledByDefault="true"/>
+        </codeInsight.declarativeInlayProvider>
+
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CangJieTypedHandler"/>
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CDocTypedHandler"/>
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CangJieRawStringTypedHandler"/>

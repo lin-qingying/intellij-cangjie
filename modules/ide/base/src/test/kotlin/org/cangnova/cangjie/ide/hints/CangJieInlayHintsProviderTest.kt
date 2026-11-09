@@ -283,6 +283,48 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
     }
 
     /**
+     * 注解 provider 给位置实参补形参名，命名实参不补。
+     */
+    fun testAnnotationProviderReportsArgumentNames() {
+        val source = """
+            class Ann {
+                Ann(x: Int64, y: Int64) {}
+            }
+
+            @Ann(1, 2)
+            func demo() {}
+        """.trimIndent()
+        configureCangJieByText(source)
+
+        val hints = collectWith(CangJieAnnotationInlayHintsProvider()).entries
+
+        assertEquals(listOf("x: ", "y: "), hints.map { it.text })
+        assertEquals(
+            listOf(source.indexOf("1"), source.indexOf("2")),
+            hints.map { it.offset },
+        )
+        assertTrue(
+            hints.all { it.optionId == "hints.annotation.parameter.name" },
+            "注解提示必须挂在 hints.annotation.parameter.name 上，实际 ${hints.map { it.optionId }}",
+        )
+    }
+
+    /**
+     * 注解 provider 声明的逐项开关必须与实现映射、bundle key 三处一致。
+     */
+    fun testAnnotationProviderDeclaresParameterNameOption() {
+        val bean = ExtensionPointName
+            .create<InlayHintsProviderExtensionBean>("com.intellij.codeInsight.declarativeInlayProvider")
+            .extensionList
+            .single { it.requiredProviderId() == "cangjie.annotations.hints" }
+
+        assertEquals(
+            setOf("hints.annotation.parameter.name"),
+            bean.options.mapNotNull { it.optionId }.toSet(),
+        )
+    }
+
+    /**
      * 三个 provider 必须注册在**声明式** EP 上，且 bean 能实例化出对应实现。
      *
      * 这是一条防回归断言：注册到旧 EP（`codeInsight.inlayProvider`）时，EP 解析与实例化都"成功"，
@@ -301,6 +343,7 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
                 "cangjie.values.hints",
                 "cangjie.lambdas.hints",
                 "cangjie.call.chains.hints",
+                "cangjie.annotations.hints",
             ),
             beans.map { it.requiredProviderId() }.toSet(),
         )
@@ -323,6 +366,10 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
         assertTrue(
             beans.single { it.requiredProviderId() == "cangjie.call.chains.hints" }.instance
                 is CangJieCallChainInlayHintsProvider,
+        )
+        assertTrue(
+            beans.single { it.requiredProviderId() == "cangjie.annotations.hints" }.instance
+                is CangJieAnnotationInlayHintsProvider,
         )
     }
 
