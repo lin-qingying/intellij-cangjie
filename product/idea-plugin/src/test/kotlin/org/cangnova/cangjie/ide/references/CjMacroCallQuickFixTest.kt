@@ -24,8 +24,8 @@ import org.cangnova.cangjie.test.CANGJIE_WITH_STDLIB
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
 import org.cangnova.cangjie.test.ProjectDescriptorKind
 
-/** 验证宏引用 quick fix 进入真实产品 annotator / intention 链路。 */
-class CjMacroCallQuickFixAnnotatorTest : CangJieLightCodeInsightFixtureTestCase() {
+/** 验证宏引用 quick fix 经 K2 registrar 进入真实产品 quick-fix 通道（P2 双轨收敛后链路）。 */
+class CjMacroCallQuickFixTest : CangJieLightCodeInsightFixtureTestCase() {
 
     @ProjectDescriptorKind(CANGJIE_WITH_STDLIB)
     fun testMissingImportQuickFixAddsTheOwningMacroPackage() {

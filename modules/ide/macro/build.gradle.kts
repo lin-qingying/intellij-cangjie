@@ -38,6 +38,8 @@ dependencies {
     }
     // 合法 Tokens 转义由 PSI 上下文 annotator 应用共享高亮 key。
     compileOnly(libs.cangjieCodeInsightHighlightingForIde)
+    // 宏诊断 K2 quick-fix registrar 依赖 quick-fix 框架 API 与 factory 协议（P2 双轨收敛）。
+    compileOnly(libs.cangjieCodeInsightForIde)
     implementation(libs.flatbuffers.java)
     // 宏 LSP 协议消息体（`MacroMsgFormat.*`）来自上游 flatbuffers 生成工程，
     // 由 settings.gradle.kts 的 substitution 指到 `:flatbuffers-gen`。
