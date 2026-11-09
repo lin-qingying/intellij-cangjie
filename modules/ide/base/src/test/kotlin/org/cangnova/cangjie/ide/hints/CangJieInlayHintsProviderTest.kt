@@ -30,6 +30,7 @@ import com.intellij.codeInsight.hints.declarative.SharedBypassCollector
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.extensions.ExtensionPointName
+import org.cangnova.cangjie.messages.CangJieBundle
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.test.CangJieLightPlatformCodeInsightFixtureTestCase
 import kotlin.test.assertEquals
@@ -324,6 +325,55 @@ class CangJieInlayHintsProviderTest : CangJieLightPlatformCodeInsightFixtureTest
                 is CangJieCallChainInlayHintsProvider,
         )
     }
+
+    /**
+     * 每个已声明的 provider / option 都必须在 bundle 与预览资源里各有一份。
+     *
+     * 三处（`<codeInsight.declarativeInlayProvider>` 的 nameKey、`CangJieBundle` 的 key、
+     * `inlayProviders/<providerId>/<optionId>.cj`）任何一处缺失，设置页会退化成显示 key 本身
+     * 或者预览空白，而 EP 解析、单测都不会报错——只能靠这条断言守。
+     */
+    fun testProviderResourcesAreConsistent() {
+        val beans = ExtensionPointName
+            .create<InlayHintsProviderExtensionBean>("com.intellij.codeInsight.declarativeInlayProvider")
+            .extensionList
+            .filter { bean -> bean.requiredProviderId().startsWith("cangjie.") }
+
+        assertTrue(beans.isNotEmpty(), "至少要有一个仓颉声明式 provider")
+
+        for (bean in beans) {
+            val providerId = bean.requiredProviderId()
+            assertTrue(
+                hasBundleMessage("inlay.$providerId"),
+                "$providerId 缺少 bundle key `inlay.$providerId`",
+            )
+            assertTrue(
+                resourceExists("inlayProviders/$providerId/preview.cj"),
+                "$providerId 缺少整体预览 inlayProviders/$providerId/preview.cj",
+            )
+            for (optionId in bean.options.mapNotNull { it.optionId }) {
+                assertTrue(
+                    hasBundleMessage("inlay.$providerId.$optionId"),
+                    "$providerId 的 $optionId 缺少 bundle key `inlay.$providerId.$optionId`",
+                )
+                assertTrue(
+                    resourceExists("inlayProviders/$providerId/$optionId.cj"),
+                    "$providerId 的 $optionId 缺少逐项预览 inlayProviders/$providerId/$optionId.cj",
+                )
+            }
+        }
+    }
+
+    /**
+     * bundle 里是否存在该 key（`AbstractBundle` 缺 key 时返回 `!key!`）。
+     */
+    private fun hasBundleMessage(key: String): Boolean = !CangJieBundle.message(key).startsWith("!")
+
+    /**
+     * 资源目录里是否存在该文件。
+     */
+    private fun resourceExists(path: String): Boolean =
+        CangJieBundle::class.java.classLoader.getResource(path) != null
 
     /**
      * 用给定 provider 收集当前文件的所有提示。
