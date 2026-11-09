@@ -33,5 +33,6 @@ class CangJieCallChainInlayHintsProvider : CangJieSharedInlayHintsProvider() {
         showParameterNames = false,
         showRangeValues = false,
         showLambdaReturns = false,
+        showAnnotationArgumentNames = false,
     )
 }
