@@ -83,6 +83,70 @@
             group="PARAMETERS_GROUP"
             isEnabledByDefault="true"/>
 
+        <codeInsight.declarativeInlayProvider
+            language="CangJie"
+            providerId="cangjie.values.hints"
+            implementationClass="org.cangnova.cangjie.ide.hints.CangJieValueInlayHintsProvider"
+            bundle="messages.CangJieBundle"
+            nameKey="inlay.cangjie.values.hints"
+            group="VALUES_GROUP"
+            isEnabledByDefault="true">
+            <option optionId="cangjie.values.ranges"
+                    bundle="messages.CangJieBundle"
+                    nameKey="inlay.cangjie.values.hints.cangjie.values.ranges"
+                    isEnabledByDefault="true"/>
+        </codeInsight.declarativeInlayProvider>
+
+        <!--
+          lambda 提示。只声明实际会产出的子项：`hints.lambda.receivers.parameters`
+          （隐式接收者 `this: T`）暂不产出——`CaFunctionType` 不暴露接收者类型，
+          取不到要渲染的文本（见 design.md D48）。
+        -->
+        <codeInsight.declarativeInlayProvider
+            language="CangJie"
+            providerId="cangjie.lambdas.hints"
+            implementationClass="org.cangnova.cangjie.ide.hints.CangJieLambdaInlayHintsProvider"
+            bundle="messages.CangJieBundle"
+            nameKey="inlay.cangjie.lambdas.hints"
+            group="TYPES_GROUP"
+            isEnabledByDefault="true">
+            <option optionId="hints.lambda.return"
+                    bundle="messages.CangJieBundle"
+                    nameKey="inlay.cangjie.lambdas.hints.hints.lambda.return"
+                    isEnabledByDefault="true"/>
+        </codeInsight.declarativeInlayProvider>
+
+        <!--
+          链式调用提示。只有 provider 级开关（bundle 未预置逐项 key），
+          因此不声明 `<option>`。
+        -->
+        <codeInsight.declarativeInlayProvider
+            language="CangJie"
+            providerId="cangjie.call.chains.hints"
+            implementationClass="org.cangnova.cangjie.ide.hints.CangJieCallChainInlayHintsProvider"
+            bundle="messages.CangJieBundle"
+            nameKey="inlay.cangjie.call.chains.hints"
+            group="TYPES_GROUP"
+            isEnabledByDefault="true"/>
+
+        <!--
+          注解实参名提示。实参名即「形参名」，与参数名提示同属 PARAMETERS_GROUP；
+          逐项开关独立一项，因为它的价值与调用点参数名提示并不一致。
+        -->
+        <codeInsight.declarativeInlayProvider
+            language="CangJie"
+            providerId="cangjie.annotations.hints"
+            implementationClass="org.cangnova.cangjie.ide.hints.CangJieAnnotationInlayHintsProvider"
+            bundle="messages.CangJieBundle"
+            nameKey="inlay.cangjie.annotations.hints"
+            group="PARAMETERS_GROUP"
+            isEnabledByDefault="true">
+            <option optionId="hints.annotation.parameter.name"
+                    bundle="messages.CangJieBundle"
+                    nameKey="inlay.cangjie.annotations.hints.hints.annotation.parameter.name"
+                    isEnabledByDefault="true"/>
+        </codeInsight.declarativeInlayProvider>
+
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CangJieTypedHandler"/>
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CDocTypedHandler"/>
         <typedHandler implementation="org.cangnova.cangjie.ide.editor.CangJieRawStringTypedHandler"/>

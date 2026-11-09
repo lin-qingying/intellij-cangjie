@@ -1,4 +1,4 @@
 let lambda = { i: Int =>
     i + 10
-    i + 20/*<# ^lambda #>*/
+    i + 20/*<# : Int #>*/
 }

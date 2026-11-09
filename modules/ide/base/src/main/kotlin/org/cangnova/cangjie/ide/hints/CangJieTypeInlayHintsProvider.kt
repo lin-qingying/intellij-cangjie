@@ -22,8 +22,14 @@ import org.cangnova.cangjie.codeinsight.hints.CangJieInlayHintOptions
  * 类型提示 provider（`providerId = cangjie.references.types.hints`）。
  *
  * 只开类型相关开关：参数名由 [CangJieParameterNameInlayHintsProvider] 承担，
- * 两个 provider 各自对应设置页里独立的一栏（类型 / 参数名）。
+ * 区间开闭性由 [CangJieValueInlayHintsProvider] 承担，三者各自对应设置页里独立的一栏。
  */
 class CangJieTypeInlayHintsProvider : CangJieSharedInlayHintsProvider() {
-    override val options: CangJieInlayHintOptions = CangJieInlayHintOptions(showParameterNames = false)
+    override val options: CangJieInlayHintOptions = CangJieInlayHintOptions(
+        showParameterNames = false,
+        showRangeValues = false,
+        showLambdaReturns = false,
+        showCallChainTypes = false,
+        showAnnotationArgumentNames = false,
+    )
 }
