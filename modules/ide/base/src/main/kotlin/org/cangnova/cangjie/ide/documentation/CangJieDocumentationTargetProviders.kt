@@ -41,6 +41,7 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.util.PsiTreeUtil
 import org.cangnova.cangjie.lang.CangJieLanguage
+import org.cangnova.cangjie.documentation.resolve.findCangJieDocumentationTarget
 import org.cangnova.cangjie.lexer.cdoc.psi.CDoc
 import org.cangnova.cangjie.lexer.cdoc.render.CDocRenderer.renderCDoc
 import org.cangnova.cangjie.psi.CjDeclaration
@@ -62,13 +63,13 @@ class CangJiePsiDocumentationTargetProvider : PsiDocumentationTargetProvider {
 }
 
 /**
- * 与 Kotlin K2 保持一致：file/offset 入口只为 modifier help 创建 target。
+ * file/offset 入口为没有声明引用目标的语法文档创建 target，包括 modifier help 和基本类型。
  */
 class CangJieDocumentationTargetProvider : DocumentationTargetProvider {
     override fun documentationTargets(file: PsiFile, offset: Int): List<DocumentationTarget> {
         val element = file.findElementAt(offset) ?: return emptyList()
-        if (element.isModifier()) return arrayListOf(CangJieDocumentationTarget(element, element))
-        return emptyList()
+        val target = findCangJieDocumentationTarget(file, element) ?: return emptyList()
+        return listOf(CangJieDocumentationTarget(target, element))
     }
 }
 

@@ -2,7 +2,6 @@ package org.cangnova.cangjie.highlighter
 
 import com.google.common.html.HtmlEscapers
 import com.intellij.codeInsight.documentation.DocumentationManagerUtil
-import com.intellij.psi.util.PsiTreeUtil
 import org.cangnova.cangjie.analysis.api.CaSession
 import org.cangnova.cangjie.analysis.api.components.containingDeclaration
 import org.cangnova.cangjie.analysis.api.components.type
@@ -13,7 +12,7 @@ import org.cangnova.cangjie.analysis.api.renderer.base.prettyPrint
 import org.cangnova.cangjie.analysis.api.renderer.declarations.CaDeclarationNameRenderer
 import org.cangnova.cangjie.analysis.api.renderer.declarations.CaDeclarationRenderer
 import org.cangnova.cangjie.analysis.api.renderer.declarations.bodies.CaPropertyAccessorsRenderer
-import org.cangnova.cangjie.analysis.api.renderer.declarations.impl.CaDeclarationRendererForSource
+import org.cangnova.cangjie.analysis.api.renderer.declarations.impl.CaDeclarationRendererForQuickDocumentation
 import org.cangnova.cangjie.analysis.api.renderer.base.annotations.CaAnnotationRenderer
 import org.cangnova.cangjie.analysis.api.renderer.base.annotations.CaAnnotationValueRenderer
 import org.cangnova.cangjie.analysis.api.renderer.base.annotations.renderers.CaAnnotationArgumentsRenderer
@@ -23,9 +22,7 @@ import org.cangnova.cangjie.analysis.api.renderer.declarations.renderers.callabl
 import org.cangnova.cangjie.analysis.api.renderer.declarations.renderers.callables.CaValueParameterSymbolRenderer
 import org.cangnova.cangjie.analysis.api.renderer.declarations.modifiers.CaDeclarationModifiersRenderer
 import org.cangnova.cangjie.analysis.api.renderer.declarations.modifiers.CaModifierListRenderer
-import org.cangnova.cangjie.analysis.api.renderer.declarations.modifiers.CaRendererModalityModifierProvider
-import org.cangnova.cangjie.analysis.api.renderer.declarations.modifiers.CaRendererOtherModifiersProvider
-import org.cangnova.cangjie.analysis.api.renderer.declarations.modifiers.CaRendererVisibilityModifierProvider
+import org.cangnova.cangjie.analysis.api.renderer.declarations.modifiers.CaQuickDocumentationModifierPolicy
 import org.cangnova.cangjie.analysis.api.renderer.declarations.renderers.callables.CaCallableParameterRenderer
 import org.cangnova.cangjie.analysis.api.renderer.types.CaTypeRenderer
 import org.cangnova.cangjie.analysis.api.renderer.types.renderers.CaFunctionalTypeKindRenderer
@@ -41,11 +38,6 @@ import org.cangnova.cangjie.analysis.api.useSiteSession
 import org.cangnova.cangjie.name.FqName
 import org.cangnova.cangjie.name.Name
 import org.cangnova.cangjie.psi.CjParameter
-import org.cangnova.cangjie.psi.CjClass
-import org.cangnova.cangjie.psi.CjInterface
-import org.cangnova.cangjie.psi.CjModifierListOwner
-import org.cangnova.cangjie.psi.CjTypeStatement
-import org.cangnova.cangjie.lexer.CjTokens
 import org.cangnova.cangjie.render as renderName
 
 internal class CangJieIdeDeclarationRenderer(
@@ -76,7 +68,7 @@ internal class CangJieIdeDeclarationRenderer(
         }
     }
 
-    internal val renderer = CaDeclarationRendererForSource.WITH_SHORT_NAMES.with {
+    internal val renderer = CaDeclarationRendererForQuickDocumentation.WITH_SHORT_NAMES.with {
         nameRenderer = createNameRenderer()
         keywordsRenderer = keywordsRenderer.keywordsRenderer()
         modifiersRenderer = modifiersRenderer.modifiersRenderer()
@@ -326,26 +318,23 @@ internal class CangJieIdeDeclarationRenderer(
     }
 
     private fun CaDeclarationModifiersRenderer.modifiersRenderer(): CaDeclarationModifiersRenderer {
-        val originalOtherModifiersProvider = otherModifiersProvider
+        val sharedModifiers = CaDeclarationRendererForQuickDocumentation.WITH_SHORT_NAMES.modifiersRenderer
         return with {
-            visibilityProvider = CaRendererVisibilityModifierProvider.WITH_IMPLICIT_VISIBILITY
-            modalityProvider = CaRendererModalityModifierProvider { symbol -> symbol.quickDocModalityModifier() }
-            otherModifiersProvider = CaRendererOtherModifiersProvider { symbol ->
-                originalOtherModifiersProvider.getOtherModifiers(symbol)
-            }
+            visibilityProvider = sharedModifiers.visibilityProvider
+            modalityProvider = sharedModifiers.modalityProvider
+            otherModifiersProvider = sharedModifiers.otherModifiersProvider
             modifierListRenderer = CaModifierListRenderer { analysisSession, symbol, declarationModifiersRenderer, printer ->
                 printer {
                     " ".separated(
                         {
-                            if (symbol !is CaTypeParameterSymbol && symbol is CaNamedSymbol && symbol.visibility == CaSymbolVisibility.LOCAL) {
-                                append(highlight("local") { asKeyword })
+                            CaQuickDocumentationModifierPolicy.localModifier(symbol)?.let { localModifier ->
+                                append(highlight(localModifier) { asKeyword })
                             }
                         },
                         {
                             val modifiers = buildList {
                                 declarationModifiersRenderer.visibilityProvider.getVisibilityModifier(symbol)?.let(::add)
-                                val modality = declarationModifiersRenderer.modalityProvider.getModalityModifier(symbol)
-                                modality?.let(::add)
+                                declarationModifiersRenderer.modalityProvider.getModalityModifier(symbol)?.let(::add)
                                 addAll(declarationModifiersRenderer.otherModifiersProvider.getOtherModifiers(symbol))
                             }
                                 .distinct()
@@ -356,33 +345,10 @@ internal class CangJieIdeDeclarationRenderer(
                                 append(highlight(modifier) { asKeyword })
                             }
                             append(" ")
-                        }
+                        },
                     )
                 }
             }
-        }
-    }
-
-    /** Quick Doc 使用实际 modifier；隐式 ABSTRACT 只在 open 宿主语境中显示为 open。 */
-    private fun CaDeclarationSymbol.quickDocModalityModifier(): String? {
-        val modifierOwner = psi as? CjModifierListOwner
-        when {
-            modifierOwner?.hasModifier(CjTokens.ABSTRACT_KEYWORD) == true -> return "abstract"
-            modifierOwner?.hasModifier(CjTokens.OPEN_KEYWORD) == true -> return "open"
-            modifierOwner?.hasModifier(CjTokens.SEALED_KEYWORD) == true -> return "sealed"
-        }
-
-        return when (modality) {
-            CaSymbolModality.OPEN -> "open"
-            CaSymbolModality.ABSTRACT -> {
-                val host = psi?.let { PsiTreeUtil.getParentOfType(it, CjTypeStatement::class.java) }
-                if (host is CjInterface || host is CjClass && host.hasModifier(CjTokens.ABSTRACT_KEYWORD)) "open" else null
-            }
-
-            CaSymbolModality.FINAL,
-            CaSymbolModality.SEALED,
-            null,
-            -> null
         }
     }
 
