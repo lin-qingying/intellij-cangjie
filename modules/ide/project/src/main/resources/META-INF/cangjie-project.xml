@@ -51,6 +51,11 @@
                 factoryClass="org.cangnova.cangjie.project.ui.toolwindow.CjProjectToolWindowFactory"
                 anchor="right"
                 icon="AllIcons.Nodes.Module"/>
+        <toolWindow
+                id="CangJie Frontend Trace"
+                factoryClass="org.cangnova.cangjie.ide.toolwindow.cfirtrace.CfirTraceToolWindowFactory"
+                anchor="bottom"/>
+        <projectService serviceImplementation="org.cangnova.cangjie.ide.toolwindow.cfirtrace.CfirTraceCaptureService"/>
         <editorNotificationProvider
                 implementation="org.cangnova.cangjie.notifications.MissingToolchainNotificationProvider"/>
         <runAnything.executionProvider

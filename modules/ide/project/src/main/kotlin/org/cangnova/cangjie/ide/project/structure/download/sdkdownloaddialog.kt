@@ -954,7 +954,7 @@ open class BrowseFolderRunnable<T : JComponent?> : Runnable {
 
     protected open val initialFile: VirtualFile?
         get() {
-            val directoryName = myAccessor.getText(myTextComponent).trim { it <= ' ' }
+            val directoryName = myAccessor.getText(myTextComponent).orEmpty().trim { it <= ' ' }
             if (directoryName.isBlank()) return null
 
             var path =
@@ -991,7 +991,7 @@ open class BrowseFolderRunnable<T : JComponent?> : Runnable {
     }
 
     protected val componentText: String
-        get() = myAccessor.getText(myTextComponent).trim { it <= ' ' }
+        get() = myAccessor.getText(myTextComponent).orEmpty().trim { it <= ' ' }
 
     protected open fun onFileChosen(chosenFile: VirtualFile) {
         myAccessor.setText(myTextComponent, chosenFileToResultingText(chosenFile))
