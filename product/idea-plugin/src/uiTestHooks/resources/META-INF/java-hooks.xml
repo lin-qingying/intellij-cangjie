@@ -1,0 +1,6 @@
+<idea-plugin>
+    <extensions defaultExtensionNs="org.cangnova.cangjie.test.ui">
+        <hooks implementation="org.cangnova.cangjie.test.ui.hooks.JavaDocumentationEnvironmentHook"/>
+        <hooks implementation="org.cangnova.cangjie.test.ui.hooks.JavaDocumentationInvocationHook"/>
+    </extensions>
+</idea-plugin>

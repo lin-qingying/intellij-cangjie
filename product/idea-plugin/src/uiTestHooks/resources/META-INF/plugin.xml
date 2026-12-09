@@ -3,6 +3,7 @@
     <name>CangJie UI Test Hooks</name>
     <vendor>Lin_Qing_Ying</vendor>
     <depends>org.cangnova.cangjie</depends>
+    <depends optional="true" config-file="java-hooks.xml">com.intellij.java</depends>
 
     <extensionPoints>
         <extensionPoint
@@ -16,7 +17,8 @@
     </extensions>
 
     <extensions defaultExtensionNs="org.cangnova.cangjie.test.ui">
-        <hooks implementation="org.cangnova.cangjie.test.ui.hooks.OpenProjectFileHook"/>
         <hooks implementation="org.cangnova.cangjie.test.ui.hooks.ConfigureProjectSdkHook"/>
+        <hooks implementation="org.cangnova.cangjie.test.ui.hooks.ConfigureStdlibFixtureSdkHook"/>
+        <hooks implementation="org.cangnova.cangjie.test.ui.hooks.ObserveQuickDocumentationActionHook"/>
     </extensions>
 </idea-plugin>

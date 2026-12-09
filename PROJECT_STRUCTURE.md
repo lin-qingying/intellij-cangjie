@@ -28,7 +28,7 @@ intellij-ide/
 │   │   ├── base/                # IDE 基础壳（core / formatter / highlighter 主链路）
 │   │   ├── project/             # 项目交互、Workspace Model 同步、项目视图
 │   │   ├── run/                 # 运行配置
-│   │   ├── lsp/                 # LSP 客户端（基于 LSP4IJ）
+│   │   ├── lsp/                 # IntelliJ Platform 原生 LSP 客户端
 │   │   ├── debugger-api/        # 调试器 API
 │   │   ├── debugger-dap/        # DAP 调试实现
 │   │   ├── debugger-proto/      # Protobuf 协议调试
@@ -36,7 +36,7 @@ intellij-ide/
 │   │   └── ux/                  # UX：图标、通知
 │   └── test-support/            # 共享测试基建
 ├── platform/                    # 平台兼容层
-│   └── 253/                     # 当前基线（platformVersion=253）
+│   └── 261/                     # 当前唯一基线（platformVersion=261）
 ├── features/                    # 预留：未来产品级 feature 插件
 ├── docs/                        # 架构与设计文档
 │   ├── architecture-host-plugin.md
@@ -50,12 +50,8 @@ intellij-ide/
 ├── external/                    # 外部参考源码（不参与构建）
 ├── settings.gradle.kts
 ├── build.gradle.kts
-├── gradle.properties            # 默认配置（platformVersion=253）
-├── gradle-242.properties        # IDE 2024.2
-├── gradle-243.properties        # IDE 2024.3
-├── gradle-251.properties        # IDE 2025.1
-├── gradle-252.properties        # IDE 2025.2
-├── gradle-253.properties        # IDE 2025.3（默认）
+├── gradle.properties            # 默认配置（platformVersion=261）
+├── gradle-261.properties        # IntelliJ IDEA 2026.1
 ├── CHANGELOG.md
 ├── CLAUDE.md / AGENTS.md        # AI 代理操作指南
 ├── README.md / README.zh-CN.md  # 用户介绍
@@ -92,7 +88,7 @@ intellij-ide/
 | `:modules:ide:base` | IDE 基础壳（startup activity、core 服务、formatter、highlighter 主链路） |
 | `:modules:ide:project` | 项目识别、Workspace Model 同步、项目视图、工具窗口 |
 | `:modules:ide:run` | 运行配置、运行目标 |
-| `:modules:ide:lsp` | LSP 客户端集成，基于 RedHat LSP4IJ 插件 |
+| `:modules:ide:lsp` | 基于 IntelliJ Platform 原生 LSP API 的客户端集成 |
 | `:modules:ide:debugger-api` | 调试器 API 与公共组件 |
 | `:modules:ide:debugger-dap` | 基于 Debug Adapter Protocol 的调试器实现 |
 | `:modules:ide:debugger-proto` | 基于 Protobuf 协议的调试器实现 |
@@ -137,20 +133,16 @@ includeBuild("../") {
 
 ## 平台版本支持
 
-`platformVersion=253` 是默认基线。仓库还保留了 242、243、251、252 和 253 的 Gradle 属性文件，用于按配置选择平台基线：
+当前支持的唯一平台基线为 261：
 
 | 配置 | 平台 |
 |---|---|
-| `gradle.properties` | 默认（`platformVersion=253`） |
-| `gradle-242.properties` | IDE 2024.2 |
-| `gradle-243.properties` | IDE 2024.3 |
-| `gradle-251.properties` | IDE 2025.1 |
-| `gradle-252.properties` | IDE 2025.2 |
-| `gradle-253.properties` | 253 基线 |
+| `gradle.properties` | 默认（`platformVersion=261`） |
+| `gradle-261.properties` | IntelliJ IDEA 2026.1 |
 
-切换示例：`./gradlew build -PplatformVersion=242`
+构建命令：`./gradlew build -PplatformVersion=261`
 
-版本特定的兼容层应放在 `platform/<version>/`（当前仅 `platform/253/`），**不应**在业务模块内散落 if-version 分支。
+版本特定的兼容层应放在 `platform/<version>/`（当前仅 `platform/261/`），**不应**在业务模块内散落 if-version 分支。
 
 ## XML 接线（描述符源码在 `product/idea-plugin`）
 
@@ -168,7 +160,7 @@ includeBuild("../") {
 - **平台 SDK**：IntelliJ Platform Gradle Plugin 2.19.0
 - **协议**：DAP（Debug Adapter Protocol）、LSP（Language Server Protocol）
 - **解析**：Jackson（TOML / JSON）
-- **LSP 宿主**：RedHat LSP4IJ
+- **LSP 宿主**：IntelliJ IDEA 2026.1 统一发行版中的原生 LSP API；官方开源构建不含该模块
 
 ## 模块依赖大致方向
 

@@ -2,11 +2,11 @@ plugins {
     `kotlin-dsl`
 }
 
-// 本地验证较新 IntelliJ 平台时，让 Kotlin 编译器读取平台自身的 Kotlin metadata 版本；
-// 未显式指定时仍使用当前声明平台 253 的工具链版本。
+// Kotlin 编译器需兼容目标 IntelliJ 平台的 Kotlin metadata，并支持项目中的无符号常量折叠。
+// 未显式指定时使用 IntelliJ Platform 261 已验证的工具链版本。
 val kotlinGradlePluginVersion = providers.gradleProperty("kotlinGradlePluginVersion")
     .orElse(providers.environmentVariable("KOTLIN_GRADLE_PLUGIN_VERSION"))
-    .orElse("2.2.0")
+    .orElse("2.3.21")
     .get()
 
 repositories {
@@ -20,4 +20,5 @@ dependencies {
     implementation("org.jetbrains.kotlin:kotlin-serialization:$kotlinGradlePluginVersion")
     implementation("org.gradle.test-retry:org.gradle.test-retry.gradle.plugin:1.6.0")
     implementation("com.google.protobuf:protobuf-gradle-plugin:0.9.4")
+    implementation("org.ow2.asm:asm-tree:9.9")
 }

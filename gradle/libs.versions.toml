@@ -23,8 +23,12 @@ jackson = "2.15.2"
 
 # JUnit 测试框架版本
 junit4 = "4.13.2"
-junit-bom = "5.10.0"
+junit-bom = "5.12.0"
 junit-jupiter = "5.12.0"
+junit-platform = "1.12.0"
+
+# UI 自动化测试辅助依赖
+kodein-di = "7.20.2"
 
 # LSP4J 版本
 lsp4j = "0.21.0"
@@ -51,7 +55,11 @@ kotlinpoet = "1.16.0"
 # Kotlin 标准库和测试
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test" }
 kotlin-test-junit = { module = "org.jetbrains.kotlin:kotlin-test-junit", version.ref = "kotlin" }
-kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib" }
+kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin" }
+kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref = "kotlin" }
+
+# 依赖注入
+kodein-di-jvm = { module = "org.kodein.di:kodein-di-jvm", version.ref = "kodein-di" }
 
 # Kotlinx 系列
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
@@ -68,6 +76,7 @@ junit4 = { module = "junit:junit", version.ref = "junit4" }
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit-bom" }
 junit-jupiter-api = { module = "org.junit.jupiter:junit-jupiter-api", version.ref = "junit-jupiter" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit-bom" }
+junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
 
 # LSP4J
 lsp4j-debug = { module = "org.eclipse.lsp4j:org.eclipse.lsp4j.debug", version.ref = "lsp4j" }
@@ -92,13 +101,7 @@ cangjiePsiForIde = { module = "org.cangnova.cangjie:cangjie-frontend-psi-for-ide
 # flatbuffers 生成物（`MacroMsgFormat.*` 等）的唯一来源是上游 `:flatbuffers-gen`：
 # settings.gradle.kts 已把该坐标替换成上游工程，宿主侧不再另存一份生成源码。
 cangjieFlatbuffersGen = { module = "org.cangnova.cangjie:flatbuffers-gen", version.ref = "cangjie" }
-cangjieCodeInsightCompletionForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-completion-for-ide", version.ref = "cangjie" }
 cangjieCodeInsightForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-for-ide", version.ref = "cangjie" }
-cangjieCodeInsightFormattingForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-formatting-for-ide", version.ref = "cangjie" }
-cangjieCodeInsightFoldingForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-folding-for-ide", version.ref = "cangjie" }
-cangjieCodeInsightHintsForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-hints-for-ide", version.ref = "cangjie" }
-cangjieCodeInsightHighlightingForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-highlighting-for-ide", version.ref = "cangjie" }
-cangjieCodeInsightRefactoringForIde = { module = "org.cangnova.cangjie:cangjie-frontend-code-insight-refactoring-for-ide", version.ref = "cangjie" }
 cangjieCfirForIde = { module = "org.cangnova.cangjie:cangjie-frontend-cfir-for-ide", version.ref = "cangjie" }
 cangjieAnalysisApiForIde = { module = "org.cangnova.cangjie:cangjie-frontend-analysis-api-for-ide", version.ref = "cangjie" }
 cangjieAnalysisApiCfirForIde = { module = "org.cangnova.cangjie:cangjie-frontend-analysis-api-cfir-for-ide", version.ref = "cangjie" }

@@ -5,10 +5,14 @@ import org.jetbrains.intellij.platform.gradle.extensions.intellijPlatform
 import org.jetbrains.intellij.platform.gradle.tasks.BuildPluginTask
 import org.jetbrains.intellij.platform.gradle.tasks.RunIdeTask
 import org.jetbrains.intellij.platform.gradle.tasks.TestIdeUiTask
+import org.gradle.api.artifacts.VersionCatalogsExtension
 import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.bundling.Zip
 import org.gradle.api.tasks.testing.Test
 import org.cangnova.build.intellij.PrepareRunIdeDumpDirectoryTask
+import org.cangnova.build.intellij.CleanIdeUiSandboxesTask
+import org.cangnova.build.intellij.BindIdeUiPathAction
+import org.cangnova.build.intellij.PrepareUiTestScreenshotPolicyTask
 
 plugins {
     id("cangjie.kotlin-module")
@@ -22,15 +26,16 @@ sourceSets {
     test {
         resources.srcDir("product/idea-plugin/src/test/resources")
     }
+    create("uiTestCommon") {
+        runtimeClasspath += output + compileClasspath
+    }
     create("integrationTest") {
         runtimeClasspath += output + compileClasspath
-        java.srcDir("product/idea-plugin/src/integrationTest/java")
         resources.srcDir("product/idea-plugin/src/integrationTest/resources")
     }
     create("uiTestHooks") {
         compileClasspath += configurations.getByName("intellijPlatformClasspath")
         runtimeClasspath += output + compileClasspath
-        java.srcDir("product/idea-plugin/src/uiTestHooks/java")
         resources.srcDir("product/idea-plugin/src/uiTestHooks/resources")
     }
 }
@@ -39,6 +44,9 @@ kotlin {
     sourceSets {
         named("test") {
             kotlin.srcDir("product/idea-plugin/src/test/kotlin")
+        }
+        named("uiTestCommon") {
+            kotlin.srcDir("product/idea-plugin/src/uiTestCommon/kotlin")
         }
         named("integrationTest") {
             kotlin.srcDir("product/idea-plugin/src/integrationTest/kotlin")
@@ -49,17 +57,20 @@ kotlin {
     }
 }
 
-val ideToRunType = providers.gradleProperty("ideToRunType")
-    .orElse(providers.gradleProperty("baseIDE"))
-val ideRunVersion = providers.gradleProperty("ideRunVersion")
+val ideToRunType = (project.findProperty("ideToRunType") ?: project.findProperty("baseIDE"))
+    ?.toString()
+    ?: error("Missing Gradle project property 'ideToRunType' or 'baseIDE'")
+val ideRunVersion = project.findProperty("ideRunVersion")?.toString()
+    ?: error("Missing Gradle project property 'ideRunVersion'")
 val ideLocalPath = providers.gradleProperty("ideLocalPath")
-val sinceBuildProp = providers.gradleProperty("sinceBuild")
-val untilBuildProp = providers.gradleProperty("untilBuild")
-val lsp4ijPluginVersion = providers.gradleProperty("lsp4ijPluginVersion").get()
+val sinceBuildProp = project.findProperty("sinceBuild")?.toString()
+    ?: error("Missing Gradle project property 'sinceBuild'")
+val untilBuildProp = project.findProperty("untilBuild")?.toString()
+    ?: error("Missing Gradle project property 'untilBuild'")
 val devPlugins = listOf(
-    providers.gradleProperty("psiViewerPlugin"),
-    providers.gradleProperty("indexViewPlugin"),
-)
+    project.findProperty("psiViewerPlugin")?.toString(),
+    project.findProperty("indexViewPlugin")?.toString(),
+).filterNotNull()
 
 intellijPlatform {
     // 253 平台在 sandbox 启动早期为 dynamic plugin 目录建立 VFS 监听时会触发 LoadingState 违规；
@@ -86,11 +97,11 @@ intellijPlatform {
     }
 
     // 对最终分发制品运行 JetBrains Plugin Verifier，供插件兼容性核验使用。
-    // 被测平台与声明矩阵同源（ideToRunType / ideRunVersion，即 sinceBuild=253 对应的那一个），
+    // 被测平台与声明矩阵同源（ideToRunType / ideRunVersion，即 sinceBuild=261 对应的那一个），
     // 已测平台之外的兼容性不做声明，与 PlatformMatrixDeclarationTest 的口径一致。
     pluginVerification {
         ides {
-            create(IntelliJPlatformType.fromCode(ideToRunType.get()), ideRunVersion.get())
+            create(IntelliJPlatformType.fromCode(ideToRunType), ideRunVersion)
         }
     }
 }
@@ -104,46 +115,55 @@ intellijPlatformDependencies.apply {
     if (ideLocalPath.isPresent) {
         local(ideLocalPath.get())
     } else {
-        create(IntelliJPlatformType.fromCode(ideToRunType.get()), ideRunVersion.get())
+        create(IntelliJPlatformType.fromCode(ideToRunType), ideRunVersion)
     }
     testFramework(TestFrameworkType.Platform)
     testFramework(TestFrameworkType.Starter, configurationName = "integrationTestImplementation")
-    plugin("com.redhat.devtools.lsp4ij:$lsp4ijPluginVersion")
     // 开发调试工具插件（PsiViewer 查看 PSI 树、IndexViewer 查看索引），只在 runIde 沙箱中加载，
     // 打包插件分发（buildPlugin）时不携带，避免把调试工具发布给终端用户。
-    val activeDevPlugins = devPlugins.filter { it.isPresent }.map { it.get() }
-    if (activeDevPlugins.isNotEmpty()) {
-        plugins(*activeDevPlugins.toTypedArray())
+    if (devPlugins.isNotEmpty()) {
+        plugins(*devPlugins.toTypedArray())
     }
     bundledPlugins(
         "org.toml.lang",
         "com.intellij.copyright",
     )
-    bundledModules("com.intellij.modules.json", "com.intellij.modules.jcef")
+    bundledModules(
+        "com.intellij.modules.json",
+        "com.intellij.modules.jcef",
+        "intellij.platform.lsp",
+    )
 }
 
 // UI automation is an isolated source set: these dependencies and classes never enter buildPlugin.
+val versionCatalog = extensions.getByType(VersionCatalogsExtension::class.java).named("libs")
 dependencies {
-    add("integrationTestImplementation", "org.junit.jupiter:junit-jupiter:5.12.0")
-    add("integrationTestRuntimeOnly", "org.junit.platform:junit-platform-launcher:1.12.0")
-    add("integrationTestRuntimeOnly", "org.jetbrains.kotlin:kotlin-reflect:2.2.0")
-    add("integrationTestImplementation", "org.kodein.di:kodein-di-jvm:7.20.2")
-    add("integrationTestImplementation", "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.1")
+    val uiTestCommonOutput = sourceSets.getByName("uiTestCommon").output
+    add("uiTestCommonImplementation", versionCatalog.findLibrary("kotlin-stdlib").get())
+    add("integrationTestImplementation", versionCatalog.findLibrary("kotlin-stdlib").get())
+    add("uiTestHooksCompileOnly", versionCatalog.findLibrary("kotlin-stdlib").get())
+    add("integrationTestImplementation", uiTestCommonOutput)
+    add("uiTestHooksImplementation", uiTestCommonOutput)
+
+    add("integrationTestImplementation", versionCatalog.findLibrary("junit-jupiter").get())
+    add("integrationTestRuntimeOnly", versionCatalog.findLibrary("junit-platform-launcher").get())
+    add("integrationTestRuntimeOnly", versionCatalog.findLibrary("kotlin-reflect").get())
+    add("integrationTestImplementation", versionCatalog.findLibrary("kodein-di-jvm").get())
+    add("integrationTestImplementation", versionCatalog.findLibrary("kotlinx-coroutines-core").get())
     add("uiTestHooksCompileOnly", project(":modules:domain:toolchain"))
     add("uiTestHooksCompileOnly", project(":modules:ide:base"))
     add("uiTestHooksCompileOnly", project(":modules:ide:macro"))
-    val cangjieVersion = providers.gradleProperty("cangjieVersion").get()
-    add("uiTestHooksCompileOnly", "org.cangnova.cangjie:cangjie-frontend-analysis-api-for-ide:$cangjieVersion")
-    add("uiTestHooksCompileOnly", "org.cangnova.cangjie:cangjie-frontend-analysis-api-cfir-for-ide:$cangjieVersion")
-    add("uiTestHooksCompileOnly", "org.cangnova.cangjie:cangjie-frontend-cfir-for-ide:$cangjieVersion")
+    add("uiTestHooksCompileOnly", versionCatalog.findLibrary("cangjieAnalysisApiForIde").get())
 }
 
 val uiTestHooksJar = tasks.register<Jar>("uiTestHooksJar") {
-    dependsOn(tasks.named("uiTestHooksClasses"))
+    dependsOn(tasks.named("uiTestHooksClasses"), tasks.named("uiTestCommonClasses"))
     archiveBaseName.set("cangjie-ui-test-hooks")
     destinationDirectory.set(layout.buildDirectory.dir("ui-test-hooks/plugin/lib"))
     val uiTestHooksSourceSet = sourceSets.getByName("uiTestHooks")
+    val uiTestCommonSourceSet = sourceSets.getByName("uiTestCommon")
     from(uiTestHooksSourceSet.output.classesDirs)
+    from(uiTestCommonSourceSet.output.classesDirs)
     from("product/idea-plugin/src/uiTestHooks/resources")
 }
 
@@ -156,12 +176,29 @@ val packageUiTestHooksPlugin = tasks.register<Zip>("packageUiTestHooksPlugin") {
     }
 }
 
+val uiTestScreenshotsEnabled = providers.gradleProperty("cangjie.ui.test.screenshots.enabled")
+    .orElse(providers.systemProperty("cangjie.ui.test.screenshots.enabled"))
+    .map(String::toBooleanStrict)
+    .getOrElse(false)
+val prepareUiTestScreenshotPolicy = tasks.register<PrepareUiTestScreenshotPolicyTask>("prepareUiTestScreenshotPolicy") {
+    starterClasspath.from(configurations.named("integrationTestRuntimeClasspath"))
+    outputDirectory.set(layout.buildDirectory.dir("ui-test-screenshot-policy"))
+}
+
 val testIdeUi by intellijPlatformTesting.testIdeUi.registering {
     task {
         dependsOn(tasks.named("buildPlugin"), packageUiTestHooksPlugin)
         val integrationTestSourceSet = sourceSets.getByName("integrationTest")
+        // testIdeUi 使用自定义 source set，必须显式编译当前测试与框架，不能运行旧 class 文件。
+        dependsOn(tasks.named(integrationTestSourceSet.classesTaskName))
         testClassesDirs = integrationTestSourceSet.output.classesDirs
         classpath = integrationTestSourceSet.runtimeClasspath
+        if (!uiTestScreenshotsEnabled) {
+            classpath = files(prepareUiTestScreenshotPolicy.flatMap { it.outputDirectory }) + classpath
+            systemProperty("cangjie.ui.test.screenshot.policy.dir", prepareUiTestScreenshotPolicy.get().outputDirectory.get().asFile.absolutePath)
+            environment("SCREEN_RECORDING_ENABLED", "false")
+        }
+        systemProperty("cangjie.ui.test.screenshots.enabled", uiTestScreenshotsEnabled.toString())
         useJUnitPlatform()
         maxParallelForks = 1
         forkEvery = 1
@@ -176,7 +213,10 @@ val testIdeUi by intellijPlatformTesting.testIdeUi.registering {
             platformPluginDependencies.files.joinToString(File.pathSeparator) { it.absolutePath },
         )
         systemProperty("cangjie.ui.test.hooks.plugin", packageUiTestHooksPlugin.get().archiveFile.get().asFile.absolutePath)
-        systemProperty("cangjie.ui.test.ide.version", ideRunVersion.get())
+        systemProperty("cangjie.ui.test.ide.version", ideRunVersion)
+        systemProperty("cangjie.ui.test.stdlib.dir", layout.projectDirectory.dir(
+            "../cfir/cfir-serialization/testResources/cjo-sdk/windows_x86_64_cjnative",
+        ).asFile.absolutePath)
         systemProperty(
             "cangjie.ui.test.sandbox.root",
             layout.projectDirectory.dir("out/ide-tests/tests").asFile.absolutePath,
@@ -188,18 +228,24 @@ val testIdeUi by intellijPlatformTesting.testIdeUi.registering {
 // TestIdeUiTask extends Gradle Test. Set execution properties on the concrete task
 // after the IntelliJ Platform DSL has registered it, so project-wide Test defaults
 // cannot restore headless mode or parallel forks.
+val uiTestMaxFailures = providers.gradleProperty("cangjie.ui.test.maxFailures").map { value ->
+    value.toInt().also { require(it >= 0) { "cangjie.ui.test.maxFailures must be non-negative" } }
+}.getOrElse(0)
+val cleanIdeUiSandboxes = tasks.register<CleanIdeUiSandboxesTask>("cleanIdeUiSandboxes") {
+    sandboxRoot.set(layout.projectDirectory.dir("out/ide-tests/tests"))
+}
+
 tasks.named<TestIdeUiTask>("testIdeUi") {
+    dependsOn(cleanIdeUiSandboxes)
     maxParallelForks = 1
     forkEvery = 1
     systemProperty("java.awt.headless", "false")
     systemProperty("junit.jupiter.execution.parallel.enabled", "false")
     retry {
         maxRetries.set(0)
-        maxFailures.set(1)
+        maxFailures.set(uiTestMaxFailures)
     }
-    doFirst {
-        systemProperty("cangjie.ui.test.ide.path", platformPath.toString())
-    }
+    doFirst(BindIdeUiPathAction())
 }
 
 tasks.named<BuildPluginTask>("buildPlugin") {

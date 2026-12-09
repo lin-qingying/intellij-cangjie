@@ -21,13 +21,13 @@ import com.intellij.build.events.BuildEvents
 import com.intellij.build.events.BuildEventsNls
 import com.intellij.build.events.MessageEvent
 import com.intellij.build.events.StartEvent
+import com.intellij.execution.process.ProcessOutputType
 import org.jetbrains.annotations.Nls
 
 /**
- * BuildEvents 兼容层 - Builder 版本 (253+)
+ * IntelliJ Platform 261 的构建事件创建适配层。
  *
- * 此文件用于 IntelliJ Platform 2025.3 及以后版本。
- * 在这些版本中，使用 BuildEvents.getInstance() 的 Builder 模式创建事件对象。
+ * 261 将必需字段移至工厂方法参数，其余可选字段仍由 Builder 设置。
  */
 
 /**
@@ -40,11 +40,9 @@ fun createStartEvent(
     @BuildEventsNls.Message message: String
 ): StartEvent {
     return BuildEvents.getInstance()
-        .start()
-        .withId(id)
+        .start(id, message)
         .withParentId(parentId)
         .withTime(eventTime)
-        .withMessage(message)
         .build()
 }
 
@@ -59,12 +57,9 @@ fun createFinishEvent(
     result: com.intellij.build.events.EventResult
 ): com.intellij.build.events.FinishEvent {
     return BuildEvents.getInstance()
-        .finish()
-        .withStartId(id)
+        .finish(id, message, result)
         .withParentId(parentId)
         .withTime(eventTime)
-        .withMessage(message)
-        .withResult(result)
         .build()
 }
 
@@ -80,13 +75,10 @@ fun createFileMessageEvent(
     filePosition: FilePosition
 ): MessageEvent {
     return BuildEvents.getInstance()
-        .fileMessage()
+        .fileMessage(message, kind, filePosition)
         .withParentId(parentId)
-        .withKind(kind)
         .withGroup(group)
-        .withMessage(message)
         .withDescription(detailedMessage)
-        .withFilePosition(filePosition)
         .build()
 }
 
@@ -99,8 +91,8 @@ fun createOutputBuildEvent(
     stdOut: Boolean
 ): com.intellij.build.events.BuildEvent {
     return BuildEvents.getInstance()
-        .output()
+        .output(message)
         .withParentId(parentId)
-        .withMessage(message)
+        .withOutputType(if (stdOut) ProcessOutputType.STDOUT else ProcessOutputType.STDERR)
         .build()
 }

@@ -1,103 +1,74 @@
 package org.cangnova.cangjie.test.ui
 
-import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertThrows
-import org.junit.jupiter.api.Assertions.assertTrue
+import com.intellij.ide.starter.driver.engine.DriverWithContextError
+import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Order
+import org.junit.jupiter.api.TestMethodOrder
+import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.MethodOrderer.OrderAnnotation
 import java.nio.file.Files
-import java.time.Duration
+import java.nio.file.Path
 
-/** 验证 UI 测试框架的 IDEA 生命周期、Driver、编辑器、鼠标和 Action API。 */
-@IdeUiTest(projectPath = "product/idea-plugin/src/integrationTest/testData/ide-ui-framework-smoke")
+/** 在真实仓颉工程中验证 Driver 编辑器、生命周期与 PER_CLASS 方法隔离。 */
+@IdeUiTest(reuse = IdeSessionReuse.PER_CLASS)
+@TestMethodOrder(OrderAnnotation::class)
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class IdeUiFrameworkSmokeTest {
+    private var previousFixture: Path? = null
+    private var previousHoverSetting: Boolean? = null
+
     @Test
+    @Order(1)
     fun frameworkLifecycleAndUiApis(session: IdeTestSession) {
-        assertTrue(session.health.connected, "Starter must return a connected IntelliJ Driver")
-        assertTrue(session.health.productVersion.contains(session.ideVersion), session.health.toString())
-        assertTrue(session.hooks.registeredIds().all(String::isNotBlank))
-        val sandbox = session.sandboxes.single()
-        assertTrue(Files.isDirectory(sandbox.configDirectory), "The session must have an isolated IDEA config directory")
-        assertTrue(Files.isDirectory(sandbox.systemDirectory), "The session must have an isolated IDEA system directory")
-        assertTrue(Files.isDirectory(sandbox.pluginsDirectory), "The session must have an isolated plugin directory")
-
-        val originalQuickDocumentationSetting = session.editor.isQuickDocumentationOnMouseOverEnabled()
-        try {
-            assertTrue(session.editor.setQuickDocumentationOnMouseOver(true))
-            assertTrue(session.editor.isQuickDocumentationOnMouseOverEnabled())
-            assertFalse(session.editor.setQuickDocumentationOnMouseOver(false))
-            assertFalse(session.editor.isQuickDocumentationOnMouseOverEnabled())
-        } finally {
-            assertEquals(
-                originalQuickDocumentationSetting,
-                session.editor.setQuickDocumentationOnMouseOver(originalQuickDocumentationSetting),
-            )
-        }
-
-        val fixture = session.project.createFixture("framework-lifecycle")
-        val fixtureFile = fixture.writeFile("src/Fixture.java", "class Fixture {}\n")
-        assertTrue(Files.isRegularFile(fixtureFile))
-
-        session.editor.openFile("FrameworkDocumentationSmoke.java")
-        session.waits.until("framework smoke editor opens", Duration.ofSeconds(20)) {
-            runCatching { session.editor.text().contains("generatedApiValue()") }.getOrDefault(false)
-        }
-        val source = session.editor.text()
-
-        listOf("generatedApiValue", "generatedCount").forEach { functionName ->
-            val callStart = source.indexOf("$functionName()")
-            assertTrue(callStart >= 0, "The framework fixture must contain $functionName()")
-            val caretOffset = callStart + functionName.length / 2
-            session.editor.moveCaretToOffset(caretOffset)
-
-            val editorState = session.editor.state()
-            assertTrue(editorState.filePath.endsWith("FrameworkDocumentationSmoke.java"), editorState.toString())
-            assertEquals(caretOffset, editorState.caretOffset, editorState.toString())
-            session.editor.focus()
-            session.editor.assertFocused()
-
-            val pointer = session.editor.hoverAtCaret()
-            assertEquals(editorState.filePath, pointer.filePath, pointer.toString())
-            assertTrue(
-                session.mouse.isSystemPointerOverSelectedEditor(),
-                "The system pointer must lie inside editor.contentComponent after hover: $pointer",
-            )
-            assertTrue(
-                pointer.elementStartOffset != null && pointer.elementEndOffset != null &&
-                    editorState.caretOffset in pointer.elementStartOffset until pointer.elementEndOffset,
-                "Mouse hover must hit the caret's PSI leaf: $pointer; editor=$editorState",
-            )
-            session.editor.movePointerAwayFromEditor()
-            assertFalse(
-                session.mouse.isSystemPointerOverSelectedEditor(),
-                "The system pointer must be outside editor.contentComponent after moving it to the IDE title bar",
-            )
-        }
-
-        val functionName = "generatedApiValue"
-        val callStart = source.indexOf("$functionName()")
-        session.editor.moveCaretToOffset(callStart + functionName.length / 2)
+        assertTrue(session.health.connected)
+        val fixture = session.project.createCangJieFixture("ui_test")
+        previousFixture = fixture.root
+        fixture.open(installedSdkHome = null)
+        session.editor.openFile("src/main.cj")
         session.editor.focus()
-        session.editor.invokeAction("QuickJavaDoc")
-        val content = session.editor.waitForDocumentationPopupContent(Duration.ofSeconds(20)) {
-            "${it.text}\n${it.html}".contains(functionName)
+        val text = session.editor.text()
+        assertTrue(text.contains("uiValue"))
+        session.editor.setText(text + "\n// Driver editor update\n")
+        assertTrue(session.editor.text().contains("Driver editor update"))
+        session.editor.moveCaretToOffset(8)
+        assertEquals(8, session.editor.state().caretOffset)
+        session.editor.assertFocused()
+        val original = session.editor.isQuickDocumentationOnMouseOverEnabled()
+        previousHoverSetting = original
+        assertEquals(!original, session.editor.setQuickDocumentationOnMouseOver(!original))
+        assertTrue(Files.size(session.diagnostics.captureUiHierarchy("framework")) > 0)
+        assertTrue(session.diagnostics.collectIdeLogs().isNotEmpty())
+        session.editor.setText(text)
+
+        if (!IdeTestDiagnostics.screenshotsEnabled) {
+            // 制造一次受控的 Driver 错误，验证 Starter 保留原异常且不触发远端截图。
+            val injectedFailure = IllegalStateException("Controlled Driver failure")
+            val failure = assertThrows(DriverWithContextError::class.java) {
+                session.withRemoteContext { throw injectedFailure }
+            }
+            assertSame(injectedFailure, failure.cause)
+            assertFalse(failure.message.orEmpty().contains("Screenshot:"))
+            val logs = checkNotNull(session.requireDriverRootBinding().sandbox.diagnosticLogDirectory)
+            val captures = logs.resolve("screenshots")
+            if (Files.isDirectory(captures)) {
+                Files.list(captures).use { assertEquals(0L, it.count()) }
+            }
+            assertTrue(Files.size(session.diagnostics.captureUiHierarchy("controlled-driver-failure")) > 0)
         }
-        assertTrue(
-            "${content.text}\n${content.html}".contains(functionName),
-            "QuickJavaDoc action popup must contain $functionName; content=$content",
-        )
+    }
 
-        val screenshot = session.diagnostics.screenshot("framework-smoke.png")
-        assertTrue(Files.size(screenshot) > 0, "The framework must save a desktop screenshot")
-        val ideLogs = session.diagnostics.collectIdeLogs()
-        assertTrue(ideLogs.isNotEmpty(), "The framework must collect the running IDE log")
-        val hierarchy = session.diagnostics.captureUiHierarchy("framework-smoke-hierarchy")
-        assertTrue(Files.size(hierarchy) > 0, "The framework must save the Driver UI hierarchy")
-
-        val fixtureRoot = fixture.root
-        session.close()
-        assertFalse(Files.exists(sandbox.root), "Closing the session must remove its Starter sandbox")
-        assertFalse(Files.exists(fixtureRoot), "Closing the session must remove owned project fixtures")
-        assertThrows(IllegalStateException::class.java) { session.driver }
+    @Test
+    @IdeUiTest
+    @Order(2)
+    fun reusedSessionStartsWithCleanMethodScope(session: IdeTestSession) {
+        assertTrue(session.health.connected)
+        assertFalse(Files.exists(checkNotNull(previousFixture)))
+        assertEquals(previousHoverSetting, session.editor.isQuickDocumentationOnMouseOverEnabled())
+        val fixture = session.project.createCangJieFixture("ui_second")
+        fixture.open(installedSdkHome = null)
+        session.editor.openFile("src/main.cj")
+        assertTrue(session.editor.text().contains("package ui_second"))
+        session.editor.assertNoDocumentationPopup()
     }
 }

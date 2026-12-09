@@ -1,6 +1,7 @@
 import org.jetbrains.intellij.platform.gradle.extensions.IntelliJPlatformDependenciesExtension
 
 plugins {
+    id("net.saliman.properties") version "1.5.2"
     id("cangjie.intellij-product")
 }
 
@@ -12,6 +13,7 @@ version = providers.gradleProperty("pluginVersion")
     .get()
 
 subprojects {
+    pluginManager.apply("net.saliman.properties")
     group = rootProject.group
     version = rootProject.version
 }
@@ -45,13 +47,9 @@ dependencies {
     // 业务模块只声明编译所需依赖，真正随插件分发的第三方与前端产物在这里收口。
     runtimeOnly(libs.cangjieCommonForIde)
     runtimeOnly(libs.cangjiePsiForIde)
+    // code-insight 目前上游只发布单一聚合产物（code-insight-for-ide），
+    // completion/formatting/folding/hints/highlighting/refactoring 尚未拆成独立制品。
     runtimeOnly(libs.cangjieCodeInsightForIde)
-    runtimeOnly(libs.cangjieCodeInsightCompletionForIde)
-    runtimeOnly(libs.cangjieCodeInsightFormattingForIde)
-    runtimeOnly(libs.cangjieCodeInsightFoldingForIde)
-    runtimeOnly(libs.cangjieCodeInsightHintsForIde)
-    runtimeOnly(libs.cangjieCodeInsightHighlightingForIde)
-    runtimeOnly(libs.cangjieCodeInsightRefactoringForIde)
     runtimeOnly(libs.cangjieCfirForIde)
     runtimeOnly(libs.cangjieAnalysisApiForIde)
     runtimeOnly(libs.cangjieAnalysisApiCfirForIde)
@@ -73,12 +71,6 @@ dependencies {
     testImplementation(libs.cangjieCommonForIde)
     testImplementation(libs.cangjiePsiForIde)
     testImplementation(libs.cangjieCodeInsightForIde)
-    testImplementation(libs.cangjieCodeInsightCompletionForIde)
-    testImplementation(libs.cangjieCodeInsightFormattingForIde)
-    testImplementation(libs.cangjieCodeInsightFoldingForIde)
-    testImplementation(libs.cangjieCodeInsightHintsForIde)
-    testImplementation(libs.cangjieCodeInsightHighlightingForIde)
-    testImplementation(libs.cangjieCodeInsightRefactoringForIde)
     testImplementation(libs.cangjieCfirForIde)
     testImplementation(libs.cangjieAnalysisApiForIde)
     testImplementation(libs.cangjieAnalysisApiCfirForIde)

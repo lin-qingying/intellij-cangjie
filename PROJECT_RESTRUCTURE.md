@@ -25,14 +25,14 @@
 
 - 旧 `common / util / messages / namedpipe` 能力已收敛到 `modules/foundation`。
 - 旧 `icon / notifications` 能力已收敛到 `modules/ide/ux`。
-- 旧 `toolchain / telemetry / cjpm / lsp4ij / debugger` 已按新边界进入 `domain` 与 `ide` 层。
+- 旧 `toolchain / telemetry / cjpm / language server / debugger` 已按新边界进入 `domain` 与 `ide` 层。
 - 旧 `cangjie-project` 已拆分收敛到 `domain:project-model`、`ide:project`、`ide:run`。
 - 旧 `core / formatter / highlighter` 的主链路能力已收敛到 `ide:base` 等模块。
 - 旧测试基建已收敛到 `modules/test-support`。
 
 ## 运行链路状态
 
-- 当前基线平台为 `253`。
+- 当前基线平台为 `261`。
 - `prepareSandbox` 可通过。
 - `runIde` 已可启动。
 - 仓颉项目识别、CJPM 刷新、依赖解析、Workspace Model 同步、LSP 重启链路已跑通。

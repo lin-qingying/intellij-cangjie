@@ -3,6 +3,7 @@ package org.cangnova.cangjie.test.ui
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import java.awt.event.KeyEvent
 import java.nio.file.Files
 import java.nio.file.Path
@@ -13,6 +14,8 @@ import java.time.Duration
     startupTimeoutSeconds = 300,
     projectPathEnvironmentVariable = "CANGJIE_MACRO_IDE_SMOKE_PROJECT",
 )
+@EnabledIfEnvironmentVariable(named = "CANGJIE_HOME", matches = ".+")
+@EnabledIfEnvironmentVariable(named = "CANGJIE_MACRO_IDE_SMOKE_PROJECT", matches = ".+")
 class CangJieMacroExpansionBrowserUiTest {
     @Test
     fun showMacroExpansionOpensBrowserWithExpandedSource(session: IdeTestSession) {
@@ -36,17 +39,13 @@ class CangJieMacroExpansionBrowserUiTest {
         session.waits.projectOpened(Duration.ofMinutes(2))
         val registeredHookIds = session.hooks.registeredIds()
         assertTrue("configure-cangjie-sdk" in registeredHookIds, "The isolated UI test plugin must register the SDK hook")
-        assertTrue("open-project-file" in registeredHookIds, "The isolated UI test plugin must register the file hook")
 
-        val sdkId = session.hooks.invoke("configure-cangjie-sdk", requireNotNull(sdkHome).toString())
+        val sdkId = session.hooks.prepare("configure-cangjie-sdk", requireNotNull(sdkHome).toString())
         assertTrue(sdkId.isNotBlank(), "The real IDE must register and assign the configured CangJie SDK")
-        val previousHoverSetting = session.editor.isQuickDocumentationOnMouseOverEnabled()
 
         try {
             session.editor.setQuickDocumentationOnMouseOver(false)
-            val mainFile = requireNotNull(projectRoot).resolve("src/main.cj")
-            val openedFile = session.hooks.invoke("open-project-file", mainFile.toString())
-            assertTrue(openedFile.endsWith("/src/main.cj"), "IDE opened unexpected file: $openedFile")
+            session.editor.openFile("src/main.cj")
             session.waits.until("macro fixture source opens in the real IDE", Duration.ofSeconds(30)) {
                 runCatching { session.editor.text().contains("generatedApiValue()") }.getOrDefault(false)
             }
@@ -94,7 +93,7 @@ class CangJieMacroExpansionBrowserUiTest {
             }
         } finally {
             runCatching { session.keyboard.press(KeyEvent.VK_ESCAPE) }
-            session.editor.setQuickDocumentationOnMouseOver(previousHoverSetting)
+            // hover 设置由 MethodScope 归还；清理失败由会话附加到原异常，不能覆盖测试失败。
         }
     }
 

@@ -189,9 +189,18 @@ object CangJiePluginTestCaseBase {
                 sdkConfig.setProjectSdkId(previousSdkId)
             }
             registry.unregisterSdk(sdk.id)
-            runCatching {
-                if (sdkHome.exists()) {
-                    sdkHome.toFile().deleteRecursively()
+            // 只删除 createSlimToolchainHome 创建的临时 SDK；真实 SDK 由用户安装，
+            // 测试清理绝不能递归删除 sdkHome（否则会直接删掉 ~/.cangjie/sdks 下的真实 SDK）。
+            val tempRoot = runCatching {
+                Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize()
+            }.getOrNull()
+            val isTemporarySdk = tempRoot != null &&
+                sdkHome.toAbsolutePath().normalize().startsWith(tempRoot)
+            if (isTemporarySdk) {
+                runCatching {
+                    if (sdkHome.exists()) {
+                        sdkHome.toFile().deleteRecursively()
+                    }
                 }
             }
         }

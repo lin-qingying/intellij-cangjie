@@ -2,4 +2,4 @@
 
 This directory is reserved for IntelliJ Platform compatibility layers.
 
-The first stage targets platform `253` only. Future version-specific source sets and adapters should live here instead of being spread across business modules.
+The current target is platform branch `261` (IntelliJ IDEA 2026.1). Keep version-specific adapters here instead of spreading them across business modules.
