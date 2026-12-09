@@ -4,12 +4,17 @@ import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.codeInsight.daemon.impl.HighlightInfoType
 import com.intellij.codeInsight.daemon.impl.analysis.HighlightInfoHolder
 import com.intellij.lang.annotation.HighlightSeverity
+import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiErrorElement
 import com.intellij.psi.PsiRecursiveElementVisitor
+import com.intellij.psi.util.PsiTreeUtil
+import org.cangnova.cangjie.messages.CangJieParsingBundle
 import org.cangnova.cangjie.highlighter.BeforeResolveHighlightingVisitor
 import org.cangnova.cangjie.highlighter.CangJieHighlightInfoTypeSemanticNames
 import org.cangnova.cangjie.test.CangJieLightPlatformCodeInsightFixtureTestCase
 import kotlin.test.assertTrue
+import kotlin.test.assertEquals
 
 class CangJieSourceHighlightingTest : CangJieLightPlatformCodeInsightFixtureTestCase() {
     fun testSourceDeclarationsUseSharedStructuralHighlightingRules() {
@@ -57,13 +62,17 @@ class CangJieSourceHighlightingTest : CangJieLightPlatformCodeInsightFixtureTest
         )
 
         val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
-
-        assertTrue(
-            errors.any { highlight ->
-                highlight.description?.contains("Missing type declaration", ignoreCase = true) == true
-            },
-            "Expected parser error for missing value-parameter type. actual=${errors.mapNotNull { it.description }}",
-        )
+        val message = CangJieParsingBundle.message("parsing.error.parameters.must.have.type.annotation")
+        val insertionOffset = myFixture.file.text.indexOf(')')
+        val parserErrors = PsiTreeUtil.findChildrenOfType(myFixture.file, PsiErrorElement::class.java)
+        assertEquals(1, parserErrors.size)
+        assertEquals(message, parserErrors.single().errorDescription)
+        // 缺少冒号和类型的恢复点在参数名之后、右括号之前，正文中的 x 不是解析错误位置。
+        assertEquals(TextRange(insertionOffset, insertionOffset), parserErrors.single().textRange)
+        assertEquals(1, errors.size, "Malformed parameter must retain exactly its parser diagnostic: $errors")
+        assertEquals(message, errors.single().description)
+        assertEquals(insertionOffset, errors.single().actualStartOffset)
+        assertEquals(insertionOffset + 1, errors.single().actualEndOffset)
     }
 
     private fun collectBeforeResolveHighlights(): List<HighlightInfo> {

@@ -51,6 +51,8 @@ import org.cangnova.cangjie.analysis.api.diagnostics.CaDiagnostic
 import org.cangnova.cangjie.analysis.api.diagnostics.CaDiagnosticWithPsi
 import org.cangnova.cangjie.analysis.api.diagnostics.getDefaultMessageWithFactoryName
 import org.cangnova.cangjie.codeinsight.api.applicators.fixes.CangJieQuickFixService
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService
 import org.cangnova.cangjie.analysis.injectionRequiresOnlyEssentialHighlighting
 import org.cangnova.cangjie.analysis.isInjectedFileShouldBeAnalyzed
 import org.cangnova.cangjie.psi.CjFile
@@ -82,6 +84,7 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
         holder: HighlightInfoHolder,
         action: Runnable
     ): Boolean {
+        if (CangJieSemanticEngineService.getInstance(file.project).engine != CangJieSemanticEngine.CFIR) return true
         this.holder = holder
         this.coroutineScope = CangJiePluginDisposable.getInstance(file.project)
             .coroutineScope
@@ -140,6 +143,7 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
         private val LOG = Logger.getInstance(CangJieDiagnosticHighlightVisitor::class.java)
 
         fun shouldHighlightDiagnostics(file: PsiFile): Boolean {
+            if (CangJieSemanticEngineService.getInstance(file.project).engine != CangJieSemanticEngine.CFIR) return false
             if (file !is CjFile || file.isCompiled) return false
 
             val viewProvider = file.viewProvider

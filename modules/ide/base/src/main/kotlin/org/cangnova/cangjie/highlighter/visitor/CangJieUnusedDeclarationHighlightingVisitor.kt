@@ -34,11 +34,14 @@ import com.intellij.psi.PsiFile
 import com.intellij.psi.impl.source.tree.injected.InjectedFileViewProvider
 import org.cangnova.cangjie.analysis.isInjectedFileShouldBeAnalyzed
 import org.cangnova.cangjie.highlighter.CangJieUnusedHighlightingProcessor
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService
 import org.cangnova.cangjie.psi.CjFile
 
 
 internal class CangJieUnusedDeclarationHighlightingVisitor : HighlightVisitor {
     override fun suitableForFile(file: PsiFile): Boolean {
+        if (CangJieSemanticEngineService.getInstance(file.project).engine != CangJieSemanticEngine.CFIR) return false
         if (file !is CjFile || file.isCompiled) return false
 
         val highlightingLevelManager = HighlightingLevelManager.getInstance(file.project)
@@ -58,6 +61,7 @@ internal class CangJieUnusedDeclarationHighlightingVisitor : HighlightVisitor {
     override fun visit(element: PsiElement) {}
 
     override fun analyze(file: PsiFile, updateWholeFile: Boolean, holder: HighlightInfoHolder, action: Runnable): Boolean {
+        if (CangJieSemanticEngineService.getInstance(file.project).engine != CangJieSemanticEngine.CFIR) return true
         if (file !is CjFile) return true
 
         CangJieUnusedHighlightingProcessor(file).collectHighlights(holder)

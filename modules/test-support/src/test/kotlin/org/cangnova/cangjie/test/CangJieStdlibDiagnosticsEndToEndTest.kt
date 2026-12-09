@@ -194,6 +194,52 @@ class CangJieStdlibDiagnosticsEndToEndTest : CangJieLightPlatformCodeInsightFixt
         )
     }
 
+    /**
+     * IDE 高亮链路应接受接口子类型赋值，以及以 Array<Byte> 形参承接的 Byte vararg 元素。
+     *
+     * 普通 Byte 形参调用作为对照，确保这条路径覆盖的是 Array 形参的变参映射。
+     */
+    fun testSubtypeAssignmentAndArrayVarargByteArgumentHaveNoErrorHighlights() {
+        val diagnostics = errorsFor(
+            """
+            interface StreamingSocket {}
+
+            class TlsSocket <: StreamingSocket {}
+
+            class MariaConnection {
+                var socket: StreamingSocket
+
+                init(socket: StreamingSocket) {
+                    this.socket = socket
+                }
+            }
+
+            class ByteBuffer {
+                public func write(value: Array<Byte>): Unit {}
+            }
+
+            func writeNullTerminated(buffer: ByteBuffer, value: Array<Byte>): Unit {
+                buffer.write(value)
+                buffer.write(0x00)
+            }
+
+            func writeSingleByte(value: Byte): Unit {}
+
+            func probe(connection: MariaConnection, tls: TlsSocket, buffer: ByteBuffer, value: Array<Byte>): Unit {
+                connection.socket = tls
+                writeNullTerminated(buffer, value)
+                writeSingleByte(0x00)
+            }
+            """.trimIndent(),
+        )
+
+        assertTrue(
+            diagnostics.isEmpty(),
+            "合法的子类型赋值与 Array 变参 Byte 字面量不应显示错误高亮：\n" +
+                diagnostics.joinToString("\n") { "  - $it" },
+        )
+    }
+
     /** 返回 `Unit` 的标准库顶层调用，覆盖零参与带参两种形态。 */
     private val unitReturningCalls = listOf(
         "println()" to "func t(): Unit {\n    println()\n}",

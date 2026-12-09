@@ -23,9 +23,9 @@
   -->
 
 <list>
-    <option name="CANGJIE_TYPE_PARAMETER">
+    <option name="CANGJIE_BASIC_TYPE_REFERENCE">
         <value>
-            <option name="FOREGROUND" value="007E8A"/>
+            <option name="FOREGROUND" value="56B6C2"/>
         </value>
     </option>
     <option name="CANGJIE_MUTABLE_VARIABLE">
@@ -45,63 +45,9 @@
         </value>
     </option>
 
-    <option name="CANGJIE_PROPERTY_WITH_BACKING_FIELD">
-        <value>
-            <option name="BACKGROUND" value="3f3045"/>
-        </value>
-    </option>
-    <option name="CANGJIE_CLOSURE_DEFAULT_PARAMETER">
-        <value>
-            <option name="FONT_TYPE" value="1"/>
-        </value>
-    </option>
-    <option name="CANGJIE_BACKING_FIELD_VARIABLE">
-        <value>
-            <option name="FONT_TYPE" value="1"/>
-        </value>
-    </option>
-    <option name="CANGJIE_SMART_CAST_VALUE">
-        <value>
-            <option name="BACKGROUND" value="223c23"/>
-        </value>
-    </option>
-    <option name="CANGJIE_SMART_CONSTANT">
-        <value>
-            <option name="BACKGROUND" value="223c23"/>
-        </value>
-    </option>
-    <option name="CANGJIE_SMART_CAST_RECEIVER">
-        <value>
-            <option name="BACKGROUND" value="223c23"/>
-        </value>
-    </option>
-    <option name="CANGJIE_LABEL">
-        <value>
-            <option name="FOREGROUND" value="467cda"/>
-        </value>
-    </option>
     <option name="CANGJIE_NAMED_ARGUMENT">
         <value>
             <option name="FOREGROUND" value="467cda"/>
-        </value>
-    </option>
-    <option name="CANGJIE_DYNAMIC_FUNCTION_CALL">
-        <value>
-            <option name="FONT_TYPE" value="3"/>
-            <option name="EFFECT_TYPE" value="0"/>
-        </value>
-    </option>
-    <option name="CANGJIE_DYNAMIC_PROPERTY_CALL">
-        <value>
-            <option name="FONT_TYPE" value="3"/>
-            <option name="EFFECT_TYPE" value="0"/>
-        </value>
-    </option>
-    <option name="CANGJIE_DEBUG_INFO">
-        <value>
-            <option name="EFFECT_COLOR" value="ffffff"/>
-            <option name="EFFECT_TYPE" value="0"/>
-            <option name="ERROR_STRIPE_COLOR" value="ffffff"/>
         </value>
     </option>
     <option name="CANGJIE_RESOLVED_TO_ERROR">
@@ -119,11 +65,6 @@
     <option name="CANGJIE_TYPE_PARAMETER">
         <value>
             <option name="FOREGROUND" value="20999d"/>
-        </value>
-    </option>
-    <option name="CANGJIE_COROUTINE_DEBUGGER_VALUE">
-        <value>
-            <option name="FOREGROUND" value="FF8C8B"/>
         </value>
     </option>
 </list>

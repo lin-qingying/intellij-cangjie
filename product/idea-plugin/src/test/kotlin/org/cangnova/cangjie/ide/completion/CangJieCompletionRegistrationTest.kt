@@ -410,15 +410,16 @@ class CangJieCompletionRegistrationTest : CangJieLightCodeInsightFixtureTestCase
 
 
     /**
-     * 任务 14.3：**LSP 未启动**时原生 contributor 必须照常出候选。
+     * 默认 CFIR 模式下，原生 contributor 必须照常出候选且仓颉 LSP 客户端未启动。
      *
-     * 前提是**断言**出来的而不是假设的：`LanguageServiceAccessor.startedServers` 为空——
-     * 没有为任何语言启动 LSP 服务器，因此本用例里出现的候选只可能来自原生补全管线
+     * 前提是**断言**出来的而不是假设的：原生 LspClientManager 中没有仓颉客户端实例——
+     * 因此本用例里出现的候选只可能来自原生补全管线
      * （`CangJieCfirCompletionContributor`）。这样就把「LSP 起不起来都不影响原生链路」
      * 钉在机械判据上，而不是靠「我们没启 LSP」的口头约定。
      */
     fun testNativeCompletionWorksWithoutLspServer() {
-        val startedServers = com.redhat.devtools.lsp4ij.LanguageServiceAccessor.getInstance(project).startedServers
+        val startedServers = com.intellij.platform.lsp.api.LspClientManager.getInstance(project)
+            .getClients(org.cangnova.cangjie.lsp.CangJieLspIntegrationProvider::class.java)
         assertTrue(startedServers.isEmpty(), "本用例要求 LSP 未启动，实际已启动 $startedServers")
 
         myFixture.configureByText(

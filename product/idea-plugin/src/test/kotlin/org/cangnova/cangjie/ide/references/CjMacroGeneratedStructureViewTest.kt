@@ -23,10 +23,13 @@ import com.intellij.openapi.application.ReadAction
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertSame
+import kotlin.test.assertNull
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService
 
-/** 验证宏结构视图工厂实际覆盖 LSP4IJ 工厂并能建立以仓颉文件为根的模型。 */
+/** 验证 CFIR 使用 PSI 宏结构树，LSP 模式让原生 documentSymbol 结构视图接管。 */
 class CjMacroGeneratedStructureViewTest : CangJieLightCodeInsightFixtureTestCase() {
     fun testMacroStructureViewFactoryDecoratesTheLanguageStructureView() {
         val file = myFixture.configureByText(
@@ -51,5 +54,14 @@ class CjMacroGeneratedStructureViewTest : CangJieLightCodeInsightFixtureTestCase
             }
         }
         assertEquals(listOf("Host"), childNames)
+    }
+
+    fun testLspModeLeavesStructureViewToNativeDocumentSymbols() {
+        val file = myFixture.configureByText("nativeDocumentSymbols.cj", "package sample\nclass Host") as CjFile
+        val settings = CangJieSemanticEngineService.getInstance(project)
+        settings.select(CangJieSemanticEngine.LSP)
+
+        val factory = assertNotNull(LanguageStructureViewBuilder.INSTANCE.forLanguage(file.language))
+        assertNull(factory.getStructureViewBuilder(file))
     }
 }

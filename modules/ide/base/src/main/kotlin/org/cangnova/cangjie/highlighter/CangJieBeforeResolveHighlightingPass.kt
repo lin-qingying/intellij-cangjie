@@ -35,6 +35,8 @@ import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiRecursiveElementVisitor
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService
 
 /**
  * 仓颉语言的符号解析前高亮处理器
@@ -107,6 +109,7 @@ class CangJieBeforeResolveHighlightingPass(file: CjFile, document: Document) : A
     class Factory : TextEditorHighlightingPassFactory, DumbAware {
         override fun createHighlightingPass(file: PsiFile, editor: Editor): TextEditorHighlightingPass? {
             if (file !is CjFile) return null
+            if (CangJieSemanticEngineService.getInstance(file.project).engine != CangJieSemanticEngine.CFIR) return null
             return CangJieBeforeResolveHighlightingPass(file, editor.document)
         }
     }

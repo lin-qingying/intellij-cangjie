@@ -13,7 +13,7 @@
     <xi:include href="/META-INF/analysis-api/cangjie-symbol-light-declarations.xml"/>
 
     <extensions defaultExtensionNs="org.cangnova.cangjie">
-        <psiReferenceProvider implementation="org.cangnova.cangjie.analysis.api.cfir.references.CaCfirSimpleNameReference$Provider"/>
+        <psiReferenceProvider implementation="org.cangnova.cangjie.ide.base.analysisApiPlatform.CangJieEngineAwareCfirSimpleNameReferenceProvider"/>
         <!--
           CDoc 链接引用必须与简单名引用同时注册：`CDocName.getReferences()` 的唯一来源是
           `CangJieReferenceProvidersService` 按 `elementClass` 分发的 contributor，而
@@ -22,7 +22,7 @@
           在 IDE 中会退化成纯文本（不能跳转、不能 rename），但 headless 的 analysis 测试
           因为加载主仓 `cangjie-analysis-api-cfir.xml` 仍然全绿。
         -->
-        <psiReferenceProvider implementation="org.cangnova.cangjie.analysis.api.cfir.references.CaCfirCDocReference$Provider"/>
+        <psiReferenceProvider implementation="org.cangnova.cangjie.ide.base.analysisApiPlatform.CangJieEngineAwareCfirCDocReferenceProvider"/>
     </extensions>
 
     <extensions defaultExtensionNs="com.intellij">

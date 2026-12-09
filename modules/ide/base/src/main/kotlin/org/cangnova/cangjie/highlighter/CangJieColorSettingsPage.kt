@@ -42,74 +42,147 @@ class CangJieColorSettingsPage : ColorSettingsPage, RainbowColorSettingsPage {
     override fun getHighlighter(): SyntaxHighlighter = CangJieHighlighter()
 
     override fun getDemoText(): String {
-        return """/* 块注释 Block comment */
-<KEYWORD>package</KEYWORD> demo
-
-// 行注释 Line comment
-<KEYWORD>import</KEYWORD> std.{io.*, math.*}
-
-// 宏声明
-<KEYWORD>macro</KEYWORD> <MACRO_DECLARATION>name</MACRO_DECLARATION>(<PARAMETER>input</PARAMETER>: <TYPE_REFERENCE>Tokens</TYPE_REFERENCE>): <TYPE_REFERENCE>Tokens</TYPE_REFERENCE> {
+        return """<BLOCK_COMMENT>/* 块注释 Block comment */</BLOCK_COMMENT>
+<LINE_COMMENT>// 宏声明预览：demo_macros.cj，与下方调用方分属不同文件</LINE_COMMENT>
+<KEYWORD>macro</KEYWORD> <KEYWORD>package</KEYWORD> org<DOUBLE_COLON>::</DOUBLE_COLON>demo_macros
+<KEYWORD>import</KEYWORD> std<DOT>.</DOT>ast.*
+<KEYWORD>public</KEYWORD> <KEYWORD>macro</KEYWORD> <MACRO_DECLARATION>Identity</MACRO_DECLARATION><PARENTHESIS>(</PARENTHESIS><PARAMETER>input</PARAMETER><COLON>:</COLON> <USER_TYPE_REFERENCE>Tokens</USER_TYPE_REFERENCE><PARENTHESIS>)</PARENTHESIS><COLON>:</COLON> <USER_TYPE_REFERENCE>Tokens</USER_TYPE_REFERENCE> {
     <KEYWORD>return</KEYWORD> <PARAMETER>input</PARAMETER>
 }
+<KEYWORD>public</KEYWORD> <KEYWORD>macro</KEYWORD> <MACRO_DECLARATION>EscapedAt</MACRO_DECLARATION>(<PARAMETER>input</PARAMETER>: <USER_TYPE_REFERENCE>Tokens</USER_TYPE_REFERENCE>): <USER_TYPE_REFERENCE>Tokens</USER_TYPE_REFERENCE> {
+    <KEYWORD>return</KEYWORD> <QUOTE_KEYWORD>quote</QUOTE_KEYWORD>(1)
+}
 
-// 宏调用
-<MACRO_CALL>@derive</MACRO_CALL>[<MACRO_ESCAPE>\@</MACRO_ESCAPE>]
+// 调用方预览：demo.cj
+<KEYWORD>package</KEYWORD> org<DOUBLE_COLON>::</DOUBLE_COLON>demo
+
+<LINE_COMMENT>// 行注释 Line comment</LINE_COMMENT>
+<KEYWORD>import</KEYWORD> org<DOUBLE_COLON>::</DOUBLE_COLON>demo_macros.*
+<KEYWORD>import</KEYWORD> std.<BRACES>{</BRACES>io.*,<COMMA>,</COMMA> math.*<BRACES>}</BRACES>
+
+@<MACRO_CALL>Identity</MACRO_CALL> <KEYWORD>struct</KEYWORD> <STRUCT>Generated</STRUCT> { }
+
+// 注解调用和命名属性
+@<ANNOTATION>Deprecated</ANNOTATION><BRACKETS>[</BRACKETS><ANNOTATION_ATTRIBUTE_NAME_ATTRIBUTES>message</ANNOTATION_ATTRIBUTE_NAME_ATTRIBUTES><COLON>:</COLON> <STRING>"legacy API"</STRING><BRACKETS>]</BRACKETS>
+<KEYWORD>func</KEYWORD> <FUNCTION_DECLARATION>legacyApi</FUNCTION_DECLARATION>(): <BASIC_TYPE_REFERENCE>Unit</BASIC_TYPE_REFERENCE> { }
 
 // 接口声明
 <KEYWORD>interface</KEYWORD> <INTERFACE>Printable</INTERFACE> {
-    <KEYWORD>func</KEYWORD> <FUNCTION_DECLARATION>print</FUNCTION_DECLARATION>(): <TYPE_REFERENCE>Unit</TYPE_REFERENCE>
+    <KEYWORD>func</KEYWORD> <FUNCTION_DECLARATION>print</FUNCTION_DECLARATION>(): <BASIC_TYPE_REFERENCE>Unit</BASIC_TYPE_REFERENCE>
+    <PROP_KEYWORD>prop</PROP_KEYWORD> <INSTANCE_PROPERTY>title</INSTANCE_PROPERTY>: <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE>
 }
 // 枚举定义
-    <KEYWORD>enum</KEYWORD> <ENUM>Color</ENUM> <BRACES>{</BRACES>
-        <ENUM_CONSTRUCTOR>RED</ENUM_CONSTRUCTOR><COMMA>,</COMMA>
-        <ENUM_CONSTRUCTOR>GREEN</ENUM_CONSTRUCTOR><COMMA>,</COMMA>
-        <ENUM_CONSTRUCTOR>BLUE</ENUM_CONSTRUCTOR>
-    <BRACES>}</BRACES>
+<KEYWORD>enum</KEYWORD> <ENUM>Color</ENUM> <BRACES>{</BRACES>
+    | <ENUM_CONSTRUCTOR>RED</ENUM_CONSTRUCTOR>
+    | <ENUM_CONSTRUCTOR>GREEN</ENUM_CONSTRUCTOR>
+    | <ENUM_CONSTRUCTOR>BLUE</ENUM_CONSTRUCTOR>
+<BRACES>}</BRACES>
 // 结构体声明
 <KEYWORD>struct</KEYWORD> <STRUCT>Point</STRUCT> {
- 
+    <LET_KEYWORD>let</LET_KEYWORD> <INSTANCE_VARIABLE>x</INSTANCE_VARIABLE>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE>
+    <LET_KEYWORD>let</LET_KEYWORD> <INSTANCE_VARIABLE>y</INSTANCE_VARIABLE>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE>
+    <KEYWORD>init</KEYWORD>(<PARAMETER>x</PARAMETER>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE>, <PARAMETER>y</PARAMETER>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE>) {
+        <KEYWORD>this</KEYWORD><DOT>.</DOT><INSTANCE_VARIABLE>x</INSTANCE_VARIABLE> = <PARAMETER>x</PARAMETER>
+        <KEYWORD>this</KEYWORD><DOT>.</DOT><INSTANCE_VARIABLE>y</INSTANCE_VARIABLE> = <PARAMETER>y</PARAMETER>
+    }
 }
 
-/**
+<DOC_COMMENT>/**
  * CDoc 文档注释
- * @see <CDOC_LINK>Iterator#next()</CDOC_LINK>
- */
-<KEYWORD>public</KEYWORD> <KEYWORD>class</KEYWORD> <CLASS>DemoClass</CLASS> <OPERATOR_SIGN><:</OPERATOR_SIGN> <TYPE_REFERENCE>Runnable</TYPE_REFERENCE> {
-    // 属性定义
-    <KEYWORD>const</KEYWORD> PI: <TYPE_REFERENCE>Float</TYPE_REFERENCE> = <NUMBER>3.14159</NUMBER>
-    <KEYWORD>let</KEYWORD> name: <TYPE_REFERENCE>String</TYPE_REFERENCE> = <STRING>"Hello"</STRING>
-    <KEYWORD>var</KEYWORD> <MUTABLE_VARIABLE>count</MUTABLE_VARIABLE>: <TYPE_REFERENCE>Int</TYPE_REFERENCE> = <NUMBER>0</NUMBER>
-    
-    // 可变属性定义
-    <KEYWORD>mut</KEYWORD> <KEYWORD>prop</KEYWORD> <MUTABLE_PROPERTY>items</MUTABLE_PROPERTY>: <TYPE_REFERENCE>String</TYPE_REFERENCE> {
-        <KEYWORD>get</KEYWORD>() {
-            <KEYWORD>return</KEYWORD> <STRING>""</STRING>
-        }
-        <KEYWORD>set</KEYWORD>(<PARAMETER>value</PARAMETER>) {
-            // setter implementation
-        }
+ * <CDOC_TAG>@see</CDOC_TAG> <CDOC_LINK>Printable#print()<EXCLEXCL>!!</EXCLEXCL></CDOC_LINK>
+ * <CDOC_TAG>@see</CDOC_TAG> <CDOC_LINK><RESOLVED_TO_ERROR>MissingDocumentationTarget</RESOLVED_TO_ERROR></CDOC_LINK>
+ */</DOC_COMMENT>
+<KEYWORD>abstract</KEYWORD> <KEYWORD>class</KEYWORD> <ABSTRACT_CLASS>AbstractPrintable</ABSTRACT_CLASS> { }
+<KEYWORD>public</KEYWORD> <KEYWORD>class</KEYWORD> <TYPE_DEFINED><CLASS>DemoClass</CLASS></TYPE_DEFINED> <LT_COLON><:</LT_COLON> <USER_TYPE_REFERENCE>Printable</USER_TYPE_REFERENCE> {
+    <STATIC_KEYWORD>static</STATIC_KEYWORD> <LET_KEYWORD>let</LET_KEYWORD> <STATIC_VARIABLE>sharedCount</STATIC_VARIABLE>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE> = <NUMBER>1</NUMBER>
+    <LET_KEYWORD>let</LET_KEYWORD> <INSTANCE_VARIABLE>instanceCount</INSTANCE_VARIABLE>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE> = <NUMBER>0</NUMBER>
+    <STATIC_KEYWORD>static</STATIC_KEYWORD> <CONST_KEYWORD>const</CONST_KEYWORD> <STATIC_VARIABLE>PI</STATIC_VARIABLE>: <BASIC_TYPE_REFERENCE>Float64</BASIC_TYPE_REFERENCE> = <NUMBER>3.14159</NUMBER>
+    <STATIC_KEYWORD>static</STATIC_KEYWORD> <VAR_KEYWORD>var</VAR_KEYWORD> <STATIC_VARIABLE><MUTABLE_VARIABLE>staticStorage</MUTABLE_VARIABLE></STATIC_VARIABLE>: <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE> = <STRING>""</STRING>
+    <VAR_KEYWORD>var</VAR_KEYWORD> <INSTANCE_VARIABLE><MUTABLE_VARIABLE>itemStorage</MUTABLE_VARIABLE></INSTANCE_VARIABLE>: <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE> = <STRING>""</STRING>
+    <VAR_KEYWORD>var</VAR_KEYWORD> <INSTANCE_VARIABLE><MUTABLE_VARIABLE>count</MUTABLE_VARIABLE></INSTANCE_VARIABLE>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE> = <NUMBER>0</NUMBER>
+    <LET_KEYWORD>let</LET_KEYWORD> <INSTANCE_VARIABLE>name</INSTANCE_VARIABLE>: <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE>
+
+    <STATIC_KEYWORD>static</STATIC_KEYWORD> <PROP_KEYWORD>prop</PROP_KEYWORD> <STATIC_PROPERTY_CUSTOM_PROPERTY_DECLARATION><STATIC_PROPERTY>sharedTitle</STATIC_PROPERTY></STATIC_PROPERTY_CUSTOM_PROPERTY_DECLARATION>: <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE> {
+        <KEYWORD>get</KEYWORD>() { <KEYWORD>return</KEYWORD> <STRING>"factory"</STRING> }
     }
-     // 构造函数
-    <FUNCTION_DECLARATION>init</FUNCTION_DECLARATION>(<PARAMETER>name</PARAMETER>: <TYPE_REFERENCE>String</TYPE_REFERENCE>) {
-        <KEYWORD>this</KEYWORD><DOT>.</DOT><INSTANCE_PROPERTY>name</INSTANCE_PROPERTY> = <PARAMETER>name</PARAMETER>
+    <STATIC_KEYWORD>static</STATIC_KEYWORD> <MUT_KEYWORD>mut</MUT_KEYWORD> <PROP_KEYWORD>prop</PROP_KEYWORD> <STATIC_PROPERTY_CUSTOM_PROPERTY_DECLARATION><STATIC_PROPERTY><MUTABLE_PROPERTY>staticWritable</MUTABLE_PROPERTY></STATIC_PROPERTY></STATIC_PROPERTY_CUSTOM_PROPERTY_DECLARATION>: <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE> {
+        <KEYWORD>get</KEYWORD>() { <KEYWORD>return</KEYWORD> <STATIC_VARIABLE>staticStorage</STATIC_VARIABLE> }
+        <KEYWORD>set</KEYWORD>(<PARAMETER>value</PARAMETER>) { <STATIC_VARIABLE>staticStorage</STATIC_VARIABLE> = <PARAMETER>value</PARAMETER> }
     }
-    
-    // 可变方法定义
-    <KEYWORD>mut</KEYWORD> <KEYWORD>func</KEYWORD> <FUNCTION_DECLARATION>calculate</FUNCTION_DECLARATION>(<PARAMETER>x</PARAMETER>: <TYPE_REFERENCE>Int</TYPE_REFERENCE>, <PARAMETER>y</PARAMETER>: <TYPE_REFERENCE>Int</TYPE_REFERENCE>): <TYPE_REFERENCE>Int</TYPE_REFERENCE> {
-        <KEYWORD>let</KEYWORD> <LOCAL_VARIABLE>result</LOCAL_VARIABLE> = <PACKAGE_FUNCTION_CALL>max</PACKAGE_FUNCTION_CALL>(<PARAMETER>x</PARAMETER>, <PARAMETER>y</PARAMETER>) <OPERATOR_SIGN>*</OPERATOR_SIGN> <NUMBER>2</NUMBER>
-        <KEYWORD>return</KEYWORD> <LOCAL_VARIABLE>result</LOCAL_VARIABLE>
+    <PROP_KEYWORD>prop</PROP_KEYWORD> <INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION><INSTANCE_PROPERTY>title</INSTANCE_PROPERTY></INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION>: <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE> {
+        <KEYWORD>get</KEYWORD>() { <KEYWORD>return</KEYWORD> <INSTANCE_VARIABLE>name</INSTANCE_VARIABLE> }
     }
-    // Lambda 表达式
-    <KEYWORD>let</KEYWORD> <LOCAL_VARIABLE>operation</LOCAL_VARIABLE> = { <PARAMETER>a1</PARAMETER>: <TYPE_REFERENCE>Int</TYPE_REFERENCE>, <PARAMETER>a2</PARAMETER>: <TYPE_REFERENCE>String</TYPE_REFERENCE> =>
-        <PACKAGE_FUNCTION_CALL>println</PACKAGE_FUNCTION_CALL>(<PARAMETER>a1</PARAMETER>)
-        <PACKAGE_FUNCTION_CALL>println</PACKAGE_FUNCTION_CALL>(<PARAMETER>a2</PARAMETER>)
+    <PROP_KEYWORD>prop</PROP_KEYWORD> <INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION><INSTANCE_PROPERTY>globalTitle</INSTANCE_PROPERTY></INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION>: <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE> {
+        <KEYWORD>get</KEYWORD>() { <KEYWORD>return</KEYWORD> <INSTANCE_VARIABLE>name</INSTANCE_VARIABLE> }
     }
-     // 类型别名
-    <KEYWORD>type</KEYWORD> <TYPE_ALIAS>String1</TYPE_ALIAS> = <TYPE_REFERENCE>String</TYPE_REFERENCE>
-    
+    <MUT_KEYWORD>mut</MUT_KEYWORD> <PROP_KEYWORD>prop</PROP_KEYWORD> <INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION><INSTANCE_PROPERTY><MUTABLE_PROPERTY>items</MUTABLE_PROPERTY></INSTANCE_PROPERTY></INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION>: <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE> {
+        <KEYWORD>get</KEYWORD>() { <KEYWORD>return</KEYWORD> <INSTANCE_VARIABLE><MUTABLE_VARIABLE>itemStorage</MUTABLE_VARIABLE></INSTANCE_VARIABLE> }
+        <KEYWORD>set</KEYWORD>(<PARAMETER>value</PARAMETER>) { <INSTANCE_VARIABLE><MUTABLE_VARIABLE>itemStorage</MUTABLE_VARIABLE></INSTANCE_VARIABLE> = <PARAMETER>value</PARAMETER> }
+    }
+
+    <KEYWORD>init</KEYWORD>(<PARAMETER>name</PARAMETER>: <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE>) {
+        <KEYWORD>this</KEYWORD><DOT>.</DOT><INSTANCE_VARIABLE>name</INSTANCE_VARIABLE> = <PARAMETER>name</PARAMETER>
+    }
+    <KEYWORD>func</KEYWORD> <FUNCTION_DECLARATION>print</FUNCTION_DECLARATION>(): <BASIC_TYPE_REFERENCE>Unit</BASIC_TYPE_REFERENCE> { }
+    <STATIC_KEYWORD>static</STATIC_KEYWORD> <KEYWORD>func</KEYWORD> <FUNCTION_DECLARATION>sharedFactory</FUNCTION_DECLARATION>(): <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE> { <KEYWORD>return</KEYWORD> <STRING>"factory"</STRING> }
+    <KEYWORD>func</KEYWORD> <FUNCTION_DECLARATION>reset</FUNCTION_DECLARATION>(): <BASIC_TYPE_REFERENCE>Unit</BASIC_TYPE_REFERENCE> { }
+
+    <KEYWORD>func</KEYWORD> <FUNCTION_DECLARATION>calculate</FUNCTION_DECLARATION>(<PARAMETER>x</PARAMETER>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE>, <PARAMETER>y</PARAMETER>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE>): <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE> {
+        <LET_KEYWORD>let</LET_KEYWORD> <LOCAL_VARIABLE>result</LOCAL_VARIABLE> = <PACKAGE_FUNCTION_CALL>max</PACKAGE_FUNCTION_CALL>(<PARAMETER>x</PARAMETER>, <PARAMETER>y</PARAMETER>) <OPERATOR_SIGN>*</OPERATOR_SIGN> <NUMBER>2</NUMBER>
+        <VAR_KEYWORD>var</VAR_KEYWORD> <LOCAL_VARIABLE><MUTABLE_VARIABLE>localCount</MUTABLE_VARIABLE></LOCAL_VARIABLE>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE> = <NUMBER>0</NUMBER>
+        <KEYWORD>func</KEYWORD> <FUNCTION_DECLARATION>localHelper</FUNCTION_DECLARATION>(<PARAMETER>value</PARAMETER>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE>): <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE> { <KEYWORD>return</KEYWORD> <PARAMETER>value</PARAMETER> }
+        <LET_KEYWORD>let</LET_KEYWORD> <LOCAL_VARIABLE>localResult</LOCAL_VARIABLE> = <FUNCTION_CALL>localHelper</FUNCTION_CALL>(<LOCAL_VARIABLE>result</LOCAL_VARIABLE>)
+        <KEYWORD>this</KEYWORD><DOT>.</DOT><INSTANCE_FUNCTION_CALL>reset</INSTANCE_FUNCTION_CALL>()
+        <USER_TYPE_REFERENCE>DemoClass</USER_TYPE_REFERENCE><DOT>.</DOT><STATIC_FUNCTION_CALL>sharedFactory</STATIC_FUNCTION_CALL>()
+        <KEYWORD>this</KEYWORD><DOT>.</DOT><EXTENSION_FUNCTION_CALL>asText</EXTENSION_FUNCTION_CALL>()
+        <CONSTRUCTOR_CALL><CLASS_CONSTRUCTOR_CALL>DemoClass</CLASS_CONSTRUCTOR_CALL></CONSTRUCTOR_CALL>(<NAMED_ARGUMENT>name</NAMED_ARGUMENT>: <STRING>"nested"</STRING>)
+        <CONSTRUCTOR_CALL><STRUCT_CONSTRUCTOR_CALL>Point</STRUCT_CONSTRUCTOR_CALL></CONSTRUCTOR_CALL>(<NAMED_ARGUMENT>x</NAMED_ARGUMENT>: <NUMBER>1</NUMBER>, <NAMED_ARGUMENT>y</NAMED_ARGUMENT>: <NUMBER>2</NUMBER>)
+        <LET_KEYWORD>let</LET_KEYWORD> <LOCAL_VARIABLE>greeting</LOCAL_VARIABLE>: <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE> = <STRING>"Hello<STRING_ESCAPE>\n</STRING_ESCAPE>"</STRING>
+        <LET_KEYWORD>let</LET_KEYWORD> <LOCAL_VARIABLE>color</LOCAL_VARIABLE>: <USER_TYPE_REFERENCE>Color</USER_TYPE_REFERENCE> = <USER_TYPE_REFERENCE>Color</USER_TYPE_REFERENCE>.<ENUM_CONSTRUCTOR>RED</ENUM_CONSTRUCTOR>
+        <KEYWORD>this</KEYWORD><DOT>.</DOT><INSTANCE_VARIABLE><MUTABLE_VARIABLE>count</MUTABLE_VARIABLE></INSTANCE_VARIABLE> = <INSTANCE_VARIABLE><MUTABLE_VARIABLE>count</MUTABLE_VARIABLE></INSTANCE_VARIABLE> + <NUMBER>1</NUMBER>
+        <LET_KEYWORD>let</LET_KEYWORD> <LOCAL_VARIABLE>operation</LOCAL_VARIABLE> = <FUNCTION_LITERAL_BRACES_AND_ARROW>{</FUNCTION_LITERAL_BRACES_AND_ARROW> <PARAMETER>a1</PARAMETER>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE>, <PARAMETER>a2</PARAMETER>: <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE> <FUNCTION_LITERAL_BRACES_AND_ARROW><DOUBLE_ARROW>=></DOUBLE_ARROW></FUNCTION_LITERAL_BRACES_AND_ARROW>
+            <PACKAGE_FUNCTION_CALL>println</PACKAGE_FUNCTION_CALL>(<PARAMETER>a1</PARAMETER>)
+            <PACKAGE_FUNCTION_CALL>println</PACKAGE_FUNCTION_CALL>(<PARAMETER>a2</PARAMETER>)
+            <PACKAGE_FUNCTION_CALL>println</PACKAGE_FUNCTION_CALL>(<LOCAL_VARIABLE><MUTABLE_VARIABLE>localCount</MUTABLE_VARIABLE></LOCAL_VARIABLE>)
+        <FUNCTION_LITERAL_BRACES_AND_ARROW>}</FUNCTION_LITERAL_BRACES_AND_ARROW>
+        <VARIABLE_AS_FUNCTION_CALL>operation</VARIABLE_AS_FUNCTION_CALL>(<NUMBER>1</NUMBER>, <STRING>"sample"</STRING>)
+        <KEYWORD>return</KEYWORD> <LOCAL_VARIABLE>result</LOCAL_VARIABLE> + <LOCAL_VARIABLE>localResult</LOCAL_VARIABLE>
+    }
+}
+
+<KEYWORD>extend</KEYWORD> <USER_TYPE_REFERENCE>DemoClass</USER_TYPE_REFERENCE> {
+    <KEYWORD>func</KEYWORD> <FUNCTION_DECLARATION>asText</FUNCTION_DECLARATION>(): <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE> {
+        <KEYWORD>return</KEYWORD> <KEYWORD>this</KEYWORD>.<INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION>title</INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION>
+    }
+    <PROP_KEYWORD>prop</PROP_KEYWORD> <EXTENSION_PROPERTY>displayName</EXTENSION_PROPERTY>: <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE> {
+        <KEYWORD>get</KEYWORD>() { <KEYWORD>return</KEYWORD> <KEYWORD>this</KEYWORD>.<INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION>title</INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION> }
+    }
+}
+
+<KEYWORD>func</KEYWORD> <FUNCTION_DECLARATION>sampleMax</FUNCTION_DECLARATION>(<PARAMETER>left</PARAMETER>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE>, <PARAMETER>right</PARAMETER>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE>): <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE> {
+    <KEYWORD>return</KEYWORD> <PARAMETER>left</PARAMETER>
+}
+<KEYWORD>func</KEYWORD> <FUNCTION_DECLARATION>identity</FUNCTION_DECLARATION>&lt;<TYPE_PARAMETER>T</TYPE_PARAMETER>&gt;(<PARAMETER>value</PARAMETER>: <TYPE_PARAMETER>T</TYPE_PARAMETER>): <TYPE_PARAMETER>T</TYPE_PARAMETER> {
+    <KEYWORD>return</KEYWORD> <PARAMETER>value</PARAMETER>
+}
+<KEYWORD>type</KEYWORD> <TYPE_ALIAS>StringMapper</TYPE_ALIAS> = (<USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE>) <ARROW>-></ARROW> <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE>
+<KEYWORD>type</KEYWORD> <TYPE_ALIAS>MaybeCount</TYPE_ALIAS> = <QUEST>?</QUEST><BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE>
+<KEYWORD>type</KEYWORD> <TYPE_ALIAS>String1</TYPE_ALIAS> = <USER_TYPE_REFERENCE>String</USER_TYPE_REFERENCE>
+<VAR_KEYWORD>var</VAR_KEYWORD> <PACKAGE_VARIABLE><MUTABLE_VARIABLE>globalCount</MUTABLE_VARIABLE></PACKAGE_VARIABLE>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE> = <NUMBER>0</NUMBER>
+
+<KEYWORD>main</KEYWORD>() {
+    <LET_KEYWORD>let</LET_KEYWORD> <LOCAL_VARIABLE>demo</LOCAL_VARIABLE> = <CLASS_CONSTRUCTOR_CALL>DemoClass</CLASS_CONSTRUCTOR_CALL>(<NAMED_ARGUMENT>name</NAMED_ARGUMENT>: <STRING>"demo"</STRING>)
+    <LOCAL_VARIABLE>demo</LOCAL_VARIABLE>.<INSTANCE_FUNCTION_CALL>calculate</INSTANCE_FUNCTION_CALL>(<NAMED_ARGUMENT>x</NAMED_ARGUMENT>: <NUMBER>1</NUMBER>, <NAMED_ARGUMENT>y</NAMED_ARGUMENT>: <NUMBER>2</NUMBER>)
+    <USER_TYPE_REFERENCE>DemoClass</USER_TYPE_REFERENCE>.<STATIC_PROPERTY_CUSTOM_PROPERTY_DECLARATION>sharedTitle</STATIC_PROPERTY_CUSTOM_PROPERTY_DECLARATION>
+    <USER_TYPE_REFERENCE>DemoClass</USER_TYPE_REFERENCE>.<STATIC_PROPERTY_CUSTOM_PROPERTY_DECLARATION><MUTABLE_PROPERTY>staticWritable</MUTABLE_PROPERTY></STATIC_PROPERTY_CUSTOM_PROPERTY_DECLARATION> = <STRING>"changed"</STRING>
+    <LET_KEYWORD>let</LET_KEYWORD> <LOCAL_VARIABLE>escapedAt</LOCAL_VARIABLE> = @<MACRO_CALL>EscapedAt</MACRO_CALL>(<MACRO_ESCAPE>\@</MACRO_ESCAPE>)
+    <LET_KEYWORD>let</LET_KEYWORD> <LOCAL_VARIABLE>maybeDemo</LOCAL_VARIABLE>: <QUEST>?</QUEST><USER_TYPE_REFERENCE>DemoClass</USER_TYPE_REFERENCE> = <ENUM_CONSTRUCTOR>None</ENUM_CONSTRUCTOR>
+    <LET_KEYWORD>let</LET_KEYWORD> <LOCAL_VARIABLE>safeTitle</LOCAL_VARIABLE> = <LOCAL_VARIABLE>maybeDemo</LOCAL_VARIABLE><SAFE_ACCESS>?</SAFE_ACCESS>.<INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION>title</INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION>
+    <PACKAGE_VARIABLE><MUTABLE_VARIABLE>globalCount</MUTABLE_VARIABLE></PACKAGE_VARIABLE> = <PACKAGE_VARIABLE><MUTABLE_VARIABLE>globalCount</MUTABLE_VARIABLE></PACKAGE_VARIABLE> + <NUMBER>1</NUMBER>
+    <LET_KEYWORD>let</LET_KEYWORD> <LOCAL_VARIABLE>aliasText</LOCAL_VARIABLE>: <USER_TYPE_REFERENCE>String1</USER_TYPE_REFERENCE> = <LOCAL_VARIABLE>demo</LOCAL_VARIABLE>.<EXTENSION_PROPERTY>displayName</EXTENSION_PROPERTY>
+    <LET_KEYWORD>let</LET_KEYWORD> <LOCAL_VARIABLE>explicitEnd</LOCAL_VARIABLE>: <BASIC_TYPE_REFERENCE>Int64</BASIC_TYPE_REFERENCE> = <NUMBER>0</NUMBER><SEMICOLON>;</SEMICOLON>
     // 错误字符和解析错误示例
-    <BAD_CHARACTER>@</BAD_CHARACTER> <RESOLVED_TO_ERROR>unknownFunction</RESOLVED_TO_ERROR>()
+    <BAD_CHARACTER>§</BAD_CHARACTER> unknownFunction()
 }"""
     }
 
@@ -144,6 +217,8 @@ class CangJieColorSettingsPage : ColorSettingsPage, RainbowColorSettingsPage {
 //            }
         }
 
+        map["USER_TYPE_REFERENCE"] = CangJieHighlightingColors.TYPE_REFERENCE
+
         return map
     }
 
@@ -152,6 +227,7 @@ class CangJieColorSettingsPage : ColorSettingsPage, RainbowColorSettingsPage {
         infix fun String.to(key: TextAttributesKey) = AttributesDescriptor(this, key)
 
         return arrayOf(
+            // 关键字和声明修饰符
             CangJieHighlightingBundle.message("highlighter.descriptor.text.builtin.keyword") to CangJieHighlightingColors.KEYWORD,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.builtin.keyword.let") to CangJieHighlightingColors.LET_KEYWORD,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.builtin.keyword.quote") to CangJieHighlightingColors.QUOTE_KEYWORD,
@@ -161,97 +237,90 @@ class CangJieColorSettingsPage : ColorSettingsPage, RainbowColorSettingsPage {
             CangJieHighlightingBundle.message("highlighter.descriptor.text.builtin.keyword.prop") to CangJieHighlightingColors.PROP_KEYWORD,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.builtin.keyword.static") to CangJieHighlightingColors.STATIC_KEYWORD,
 
-            // 字面量相关的高亮设置
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.literal.number") to CangJieHighlightingColors.NUMBER,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.literal.string") to CangJieHighlightingColors.STRING,
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.literal.string.escape") to CangJieHighlightingColors.STRING_ESCAPE,
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.literal.string.invalid.escape") to CangJieHighlightingColors.INVALID_STRING_ESCAPE,
-
-//            CangJieBundle.message("highlighter.descriptor.text.builtin.annotation") to CangJieHighlightingColors.BUILTIN_ANNOTATION,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.string.escape") to CangJieHighlightingColors.STRING_ESCAPE,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.closure.braces") to CangJieHighlightingColors.FUNCTION_LITERAL_BRACES_AND_ARROW,
+            // 运算符、Lambda 定界符和标点
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.operator.sign") to CangJieHighlightingColors.OPERATOR_SIGN,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.arrow") to CangJieHighlightingColors.ARROW,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.double.arrow") to CangJieHighlightingColors.DOUBLE_ARROW,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.closure.braces") to CangJieHighlightingColors.FUNCTION_LITERAL_BRACES_AND_ARROW,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.colon") to CangJieHighlightingColors.COLON,
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.double.colon") to CangJieHighlightingColors.DOUBLE_COLON,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.double.colon") to CangJieHighlightingColors.DOUBLE_COLON,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.lt.colon") to CangJieHighlightingColors.LT_COLON,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.safe.access") to CangJieHighlightingColors.SAFE_ACCESS,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.quest") to CangJieHighlightingColors.QUEST,
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.exclexcl") to CangJieHighlightingColors.EXCLEXCL,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.line.comment") to CangJieHighlightingColors.LINE_COMMENT,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.operator.sign") to CangJieHighlightingColors.OPERATOR_SIGN,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.block.comment") to CangJieHighlightingColors.BLOCK_COMMENT,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.cdoc.comment") to CangJieHighlightingColors.DOC_COMMENT,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.cdoc.tag") to CangJieHighlightingColors.CDOC_TAG,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.cdoc.value") to CangJieHighlightingColors.CDOC_LINK,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.abstract.class") to CangJieHighlightingColors.ABSTRACT_CLASS,
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.annotation") to CangJieHighlightingColors.ANNOTATION,
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.annotation.attribute.name") to CangJieHighlightingColors.ANNOTATION_ATTRIBUTE_NAME_ATTRIBUTES,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.type.reference") to CangJieHighlightingColors.TYPE_REFERENCE,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.type.parameter") to CangJieHighlightingColors.TYPE_PARAMETER,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.typeDefined") to CangJieHighlightingColors.TYPE_DEFINED,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.typeAlias") to CangJieHighlightingColors.TYPE_ALIAS,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.enum") to CangJieHighlightingColors.ENUM,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.enumEntry") to CangJieHighlightingColors.ENUM_CONSTRUCTOR,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.var") to CangJieHighlightingColors.MUTABLE_VARIABLE,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.local.variable") to CangJieHighlightingColors.LOCAL_VARIABLE,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.captured.variable") to CangJieHighlightingColors.WRAPPED_INTO_REF,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.instance.property") to CangJieHighlightingColors.INSTANCE_PROPERTY,
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.instance.property.custom.property.declaration") to CangJieHighlightingColors.INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.parameter") to CangJieHighlightingColors.PARAMETER,
-
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.package.property.custom.property.declaration") to CangJieHighlightingColors.PACKAGE_PROPERTY_CUSTOM_PROPERTY_DECLARATION,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.package.variable") to CangJieHighlightingColors.PACKAGE_VARIABLE,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.field") to CangJieHighlightingColors.BACKING_FIELD_VARIABLE,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.extension.property") to CangJieHighlightingColors.EXTENSION_PROPERTY,
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.synthetic.extension.property") to CangJieHighlightingColors.SYNTHETIC_EXTENSION_PROPERTY,
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.dynamic.property") to CangJieHighlightingColors.DYNAMIC_PROPERTY_CALL,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.func") to CangJieHighlightingColors.FUNCTION_DECLARATION,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.func.call") to CangJieHighlightingColors.FUNCTION_CALL,
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.dynamic.func.call") to CangJieHighlightingColors.DYNAMIC_FUNCTION_CALL,
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.suspend.func.call") to CangJieHighlightingColors.SUSPEND_FUNCTION_CALL,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.package.func.call") to CangJieHighlightingColors.PACKAGE_FUNCTION_CALL,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.extension.func.call") to CangJieHighlightingColors.EXTENSION_FUNCTION_CALL,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.constructor.call") to CangJieHighlightingColors.CONSTRUCTOR_CALL,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.variable.as.function.call") to CangJieHighlightingColors.VARIABLE_AS_FUNCTION_CALL,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.variable.as.function.like.call") to CangJieHighlightingColors.VARIABLE_AS_FUNCTION_LIKE_CALL,
-//            CangJieBundle.message("highlighter.descriptor.text.smart.cast") to CangJieHighlightingColors.SMART_CAST_VALUE,
-//            CangJieBundle.message("highlighter.descriptor.text.smart.constant") to CangJieHighlightingColors.SMART_CONSTANT,
-//            CangJieBundle.message("highlighter.descriptor.text.smart.cast.receiver") to CangJieHighlightingColors.SMART_CAST_RECEIVER,
-//            CangJieBundle.message("highlighter.descriptor.text.label") to CangJieHighlightingColors.LABEL,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.func.named.argument") to CangJieHighlightingColors.NAMED_ARGUMENT,
-
-            // 括号和标点符号
             CangJieHighlightingBundle.message("highlighter.descriptor.text.parenthesis") to CangJieHighlightingColors.PARENTHESIS,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.braces") to CangJieHighlightingColors.BRACES,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.brackets") to CangJieHighlightingColors.BRACKETS,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.comma") to CangJieHighlightingColors.COMMA,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.semicolon") to CangJieHighlightingColors.SEMICOLON,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.dot") to CangJieHighlightingColors.DOT,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.lt.colon") to CangJieHighlightingColors.LT_COLON,
 
-            // 类和接口
+            // 注释和文档
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.line.comment") to CangJieHighlightingColors.LINE_COMMENT,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.block.comment") to CangJieHighlightingColors.BLOCK_COMMENT,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.cdoc.comment") to CangJieHighlightingColors.DOC_COMMENT,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.cdoc.tag") to CangJieHighlightingColors.CDOC_TAG,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.cdoc.value") to CangJieHighlightingColors.CDOC_LINK,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.exclexcl") to CangJieHighlightingColors.EXCLEXCL,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.resolved.to.error") to CangJieHighlightingColors.RESOLVED_TO_ERROR,
+
+            // 字面量和字符串
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.literal.number") to CangJieHighlightingColors.NUMBER,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.literal.string") to CangJieHighlightingColors.STRING,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.string.escape") to CangJieHighlightingColors.STRING_ESCAPE,
+
+            // 类型声明和类型引用
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.abstract.class") to CangJieHighlightingColors.ABSTRACT_CLASS,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.enum") to CangJieHighlightingColors.ENUM,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.enumEntry") to CangJieHighlightingColors.ENUM_CONSTRUCTOR,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.typeAlias") to CangJieHighlightingColors.TYPE_ALIAS,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.class") to CangJieHighlightingColors.CLASS,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.interface") to CangJieHighlightingColors.INTERFACE,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.struct") to CangJieHighlightingColors.STRUCT,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.typeDefined") to CangJieHighlightingColors.TYPE_DEFINED,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.type.parameter") to CangJieHighlightingColors.TYPE_PARAMETER,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.user.type.reference") to CangJieHighlightingColors.TYPE_REFERENCE,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.basic.type.reference") to CangJieHighlightingColors.BASIC_TYPE_REFERENCE,
 
-            // 变量和属性
+            // 函数声明和调用
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.func") to CangJieHighlightingColors.FUNCTION_DECLARATION,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.func.call") to CangJieHighlightingColors.FUNCTION_CALL,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.instance.func.call") to CangJieHighlightingColors.INSTANCE_FUNCTION_CALL,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.static.func.call") to CangJieHighlightingColors.STATIC_FUNCTION_CALL,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.package.func.call") to CangJieHighlightingColors.PACKAGE_FUNCTION_CALL,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.extension.func.call") to CangJieHighlightingColors.EXTENSION_FUNCTION_CALL,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.constructor.call") to CangJieHighlightingColors.CONSTRUCTOR_CALL,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.class.constructor.call") to CangJieHighlightingColors.CLASS_CONSTRUCTOR_CALL,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.struct.constructor.call") to CangJieHighlightingColors.STRUCT_CONSTRUCTOR_CALL,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.variable.as.function.call") to CangJieHighlightingColors.VARIABLE_AS_FUNCTION_CALL,
+
+            // 变量、字段和属性
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.local.variable") to CangJieHighlightingColors.LOCAL_VARIABLE,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.var") to CangJieHighlightingColors.MUTABLE_VARIABLE,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.extension.property") to CangJieHighlightingColors.EXTENSION_PROPERTY,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.instance.property") to CangJieHighlightingColors.INSTANCE_PROPERTY,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.instance.property.custom.property.declaration") to CangJieHighlightingColors.INSTANCE_PROPERTY_CUSTOM_PROPERTY_DECLARATION,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.property") to CangJieHighlightingColors.STATIC_PROPERTY,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.static.property.custom.property.declaration") to CangJieHighlightingColors.STATIC_PROPERTY_CUSTOM_PROPERTY_DECLARATION,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.mutable.property") to CangJieHighlightingColors.MUTABLE_PROPERTY,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.property") to CangJieHighlightingColors.PROPERTY,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.instance.variable") to CangJieHighlightingColors.INSTANCE_VARIABLE,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.static.variable") to CangJieHighlightingColors.STATIC_VARIABLE,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.package.variable") to CangJieHighlightingColors.PACKAGE_VARIABLE,
 
-            // 智能转换
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.smart.cast.value") to CangJieHighlightingColors.SMART_CAST_VALUE,
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.smart.constant") to CangJieHighlightingColors.SMART_CONSTANT,
-//            CangJieHighlightingBundle.message("highlighter.descriptor.text.smart.cast.receiver") to CangJieHighlightingColors.SMART_CAST_RECEIVER,
+            // 形参和命名实参
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.parameter") to CangJieHighlightingColors.PARAMETER,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.func.named.argument") to CangJieHighlightingColors.NAMED_ARGUMENT,
 
-            // 宏
+            // 注解
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.annotation") to CangJieHighlightingColors.ANNOTATION,
+            CangJieHighlightingBundle.message("highlighter.descriptor.text.annotation.attribute.name") to CangJieHighlightingColors.ANNOTATION_ATTRIBUTE_NAME_ATTRIBUTES,
+
+            // 宏声明、调用和 Tokens 转义
             CangJieHighlightingBundle.message("highlighter.descriptor.text.macro.declaration") to CangJieHighlightingColors.MACRO_DECLARATION,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.macro.call") to CangJieHighlightingColors.MACRO_CALL,
             CangJieHighlightingBundle.message("highlighter.descriptor.text.macro.escape") to CangJieHighlightingColors.MACRO_ESCAPE,
 
-            // 其他
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.debug.info") to CangJieHighlightingColors.DEBUG_INFO,
+            // 导航与编辑器诊断
             CangJieHighlightingBundle.message("highlighter.descriptor.text.bad.character") to CangJieHighlightingColors.BAD_CHARACTER,
-            CangJieHighlightingBundle.message("highlighter.descriptor.text.resolved.to.error") to CangJieHighlightingColors.RESOLVED_TO_ERROR,
         )
     }
 

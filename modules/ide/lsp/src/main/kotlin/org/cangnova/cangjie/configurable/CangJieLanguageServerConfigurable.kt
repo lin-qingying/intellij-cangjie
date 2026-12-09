@@ -25,50 +25,70 @@
 package org.cangnova.cangjie.configurable
 
 import org.cangnova.cangjie.messages.CangJieBundle
-import org.cangnova.cangjie.configurable.CjConfigurableBase
-import org.cangnova.cangjie.configurable.services.CangJieLanguageServerServices
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService
+import org.cangnova.cangjie.lsp.CangJieLspEngineController
 import org.cangnova.cangjie.messages.CangJieUiBundle
+import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogPanel
-import com.intellij.ui.dsl.builder.bindSelected
+import com.intellij.ui.dsl.builder.MutableProperty
+import com.intellij.ui.dsl.builder.bind
 import com.intellij.ui.dsl.builder.panel
 
 
 class CangJieLanguageServerConfigurable(override val project: Project) :
     CjConfigurableBase(project, CangJieBundle.message("CangJie.languageServer")), Configurable.NoScroll {
 
-    private val lspConfig = CangJieLanguageServerServices.getInstance().lspConfig
-    private val astConfig = CangJieLanguageServerServices.getInstance().astConfig
+    private val engineSettings = CangJieSemanticEngineService.getInstance(project)
+    private var selectedEngine = engineSettings.engine
 
-
-
-    override fun createPanel(): DialogPanel {
-        return panel {
-            group(CangJieUiBundle.message("cangJie.languageServer.lsp.title")) {
+    override fun createPanel(): DialogPanel = panel {
+        group(CangJieUiBundle.message("cangJie.languageServer.engine.group")) {
+            buttonsGroup {
                 row {
-                    checkBox(CangJieUiBundle.message("cangJie.languageServer.lsp.enable.title"))
-                        .bindSelected(
-                            getter = { lspConfig.enabled },
-                            setter = {
-
-                                lspConfig.enabled = it
-                            }
-                        )
+                    radioButton(
+                        CangJieUiBundle.message("cangJie.languageServer.engine.cfir"),
+                        CangJieSemanticEngine.CFIR,
+                    ).comment(CangJieUiBundle.message("cangJie.languageServer.engine.cfir.description"))
+                }
+                row {
+                    radioButton(
+                        CangJieUiBundle.message("cangJie.languageServer.engine.lsp"),
+                        CangJieSemanticEngine.LSP,
+                    ).comment(CangJieUiBundle.message("cangJie.languageServer.engine.lsp.description"))
                 }
             }
-            group(CangJieUiBundle.message("cangJie.languageServer.ast.title")) {
-                row {
-                    checkBox(CangJieUiBundle.message("cangJie.languageServer.ast.enable.title"))
-                        .bindSelected(
-                            getter = { astConfig.enabled },
-                            setter = {
+                .bind(
+                    object : MutableProperty<CangJieSemanticEngine> {
+                        override fun get(): CangJieSemanticEngine = selectedEngine
 
-                                astConfig.enabled = it
-                            }
-                        )
+                        override fun set(value: CangJieSemanticEngine) {
+                            selectedEngine = value
+                        }
+                    },
+                )
+            row {
+                comment(CangJieUiBundle.message("cangJie.languageServer.engine.status"))
                 }
             }
         }
+
+    override fun isModified(): Boolean = super.isModified()
+
+    override fun reset() {
+        selectedEngine = engineSettings.engine
+        super.reset()
     }
+
+    override fun apply() {
+        super.apply()
+        if (selectedEngine == engineSettings.engine) return
+
+        CangJieLspEngineController.getInstance(project)
+        engineSettings.select(selectedEngine)
+        DaemonCodeAnalyzer.getInstance(project).restart()
+    }
+
 }

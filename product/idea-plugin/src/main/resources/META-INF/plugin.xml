@@ -3,9 +3,9 @@
     <depends>com.intellij.modules.platform</depends>
     <depends>com.intellij.modules.json</depends>
     <depends>com.intellij.modules.jcef</depends>
+    <depends>com.intellij.modules.lsp</depends>
     <depends>org.toml.lang</depends>
     <depends>com.intellij.copyright</depends>
-    <depends>com.redhat.devtools.lsp4ij</depends>
 
     <xi:include href="/org.cangnova.cangjie.domain.toolchain.xml"/>
     <xi:include href="/org.cangnova.cangjie.domain.projectModel.xml"/>

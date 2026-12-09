@@ -45,7 +45,12 @@
         <projectService
                 serviceInterface="org.cangnova.cangjie.psi.CangJiePsiFacade"
                 serviceImplementation="org.cangnova.cangjie.analysis.api.impl.base.packages.CangJiePsiFacadeImpl"/>
-<!--        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieUnusedDeclarationHighlightingVisitor"/>-->
+        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieTypeSemanticHighlightingVisitor"/>
+        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieParameterNamesHighlightingVisitor"/>
+        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieVariableReferenceSemanticHighlightingVisitor"/>
+        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieFunctionCallSemanticHighlightingVisitor"/>
+        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieAnnotationAndMacroSemanticHighlightingVisitor"/>
+        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieUnusedDeclarationHighlightingVisitor"/>
 
         <registryKey
                 key="cangjie.analysis.treeChangePreprocessor.fileProcessingLimit"
