@@ -25,7 +25,7 @@
 package org.cangnova.cangjie.ide.project.structure.download
 
 
-import org.cangnova.cangjie.download.sdk.CANGJIE_SDK_INDEX
+import org.cangnova.cangjie.download.sdk.CANGJIE_SDK_REPO_URL
 import org.cangnova.cangjie.utils.isUnitTestMode
 import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.application.ApplicationManager
@@ -48,7 +48,6 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import org.jetbrains.annotations.NonNls
-import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
@@ -62,34 +61,12 @@ import kotlin.concurrent.write
 abstract class SdkListDownloaderBase {
     protected abstract val feedUrl: String
 
-    private fun downloadSdkList(feedUrl: String, progress: ProgressIndicator?) =
-        HttpRequests
-            .request(feedUrl)
-            .productNameAsUserAgent()
-            //timeouts are handled inside
-            .readBytes(progress)
-
     private fun downloadSdksListNoCache(feedUrl: String, progress: ProgressIndicator?): RawSdkList {
-
-        val rawDataJson = try {
-            downloadSdkList(feedUrl, progress)
-        } catch (t: IOException) {
-            thisLogger().warn("Failed to download the list of available SDKs from $feedUrl. ${t.message}")
-            return EmptyRawSdkList
-        }
-
-        val rawData = try {
-            ByteArrayInputStream(rawDataJson).use { input ->
-                input.readAllBytes()
-            }
-        } catch (e: Throwable) {
-            throw RuntimeException("Failed to unpack the list of available SDKs from $feedUrl. ${e.message}", e)
-        }
-
         val json = try {
-            SdkListParser.readTree(rawData.decodeToString())
-        } catch (t: Throwable) {
-            throw RuntimeException("Failed to parse the downloaded list of available SDKs. ${t.message}", t)
+            HuaweiCloudSdkScanner.scan(feedUrl, progress)
+        } catch (t: IOException) {
+            thisLogger().warn("Failed to scan the list of available SDKs from $feedUrl. ${t.message}")
+            return EmptyRawSdkList
         }
 
         return RawSdkListImpl(feedUrl, json)
@@ -200,7 +177,7 @@ class SdkListDownloader : SdkListDownloaderBase() {
                     return registry
                 }
             }
-            return CANGJIE_SDK_INDEX
+            return CANGJIE_SDK_REPO_URL
         }
 }
 
@@ -300,6 +277,133 @@ private class RawSdkListImpl(
 
         return { result.getOrThrow() }
     }
+}
+
+/**
+ * 扫描华为云镜像仓库（https://repo.huaweicloud.com/openharmony/compiler/cangjie/）中可用的仓颉 SDK。
+ *
+ * 该仓库是 Apache autoindex 目录页：根目录列出版本子目录，版本目录内为 SDK 安装包
+ * （如 `cangjie-linux-x64-1.0.5.zip` 及同名 `.sha256` sidecar 文件）。
+ *
+ * 扫描结果产出与旧版 gitee 索引 JSON 相同 shape 的条目
+ * （`url/channel/ext/version/os/arch/sha256sum`），以保持 [SdkListParser] 的解析逻辑
+ * 与安装目录 marker 文件的持久化契约不变。
+ */
+private object HuaweiCloudSdkScanner {
+    // 目录页中的版本子目录链接，例如 href="1.0.5/"（`..` 为父目录链接，需要排除）
+    private val versionDirLinkRegex = Regex("""href="([^"]+)/"""")
+
+    // 文件页中的安装包链接，例如 href="cangjie-linux-x64-1.0.5.zip"
+    private val fileLinkRegex = Regex("""href="([^"?]+?\.(zip|tar\.gz))""", RegexOption.IGNORE_CASE)
+
+    // SDK 安装包文件名，例如 cangjie-linux-x64-1.0.5.zip；
+    // api-tools 与 hwasan 变体不在此模式内（os 字段不匹配）或被显式排除
+    private val sdkFileRegex = Regex(
+        """cangjie-(linux|windows|mac|darwin)-(x64|x86_64|aarch64|arm64)-.+?\.(zip|tar\.gz)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val osMapping = mapOf(
+        "linux" to "linux",
+        "windows" to "windows",
+        "mac" to "darwin",
+        "darwin" to "darwin",
+    )
+    private val archMapping = mapOf(
+        "x64" to "x86_64",
+        "x86_64" to "x86_64",
+        "aarch64" to "aarch64",
+        "arm64" to "aarch64",
+    )
+
+    fun scan(repoUrl: String, progress: ProgressIndicator?): JsonObject {
+        val root = buildJsonObject {
+            for (versionDir in listDirLinks(repoUrl, progress)) {
+                val versionDirUrl = repoUrl.ensureTrailingSlash() + versionDir.ensureTrailingSlash()
+                val version = versionDir.trimEnd('/')
+                val items = scanVersionDir(versionDirUrl, version, progress)
+                if (items.isNotEmpty()) {
+                    put(version, buildJsonArray { items.forEach { add(it) } })
+                }
+            }
+        }
+        if (root.isEmpty()) {
+            throw IOException("No SDK packages found at $repoUrl")
+        }
+        return root
+    }
+
+    private fun scanVersionDir(versionDirUrl: String, version: String, progress: ProgressIndicator?): List<JsonObject> {
+        val channel = channelFor(version)
+        val items = mutableListOf<JsonObject>()
+        for (fileLink in listFileLinks(versionDirUrl, progress)) {
+            val archiveUrl = versionDirUrl + fileLink
+            val match = sdkFileRegex.find(fileLink) ?: continue
+            val os = osMapping[match.groupValues[1].lowercase()] ?: continue
+            val arch = archMapping[match.groupValues[2].lowercase()] ?: continue
+            val ext = match.groupValues[3].lowercase()
+
+            items += buildJsonObject {
+                put("url", archiveUrl)
+                put("channel", channel)
+                put("ext", ext)
+                put("version", version)
+                put("os", os)
+                put("arch", arch)
+                put("sha256sum", fetchSha256(archiveUrl, progress))
+            }
+        }
+        return items
+    }
+
+    private fun channelFor(version: String): String =
+        if (version.contains("alpha", ignoreCase = true) ||
+            version.contains("beta", ignoreCase = true) ||
+            version.contains("rc", ignoreCase = true)
+        ) "sts" else "lts"
+
+    /** 读取安装包同名 `.sha256` sidecar 文件内容（格式 `<hex>  <filename>`，取首个 hex 字段） */
+    private fun fetchSha256(archiveUrl: String, progress: ProgressIndicator?): String {
+        val content = try {
+            HttpRequests.request("$archiveUrl.sha256")
+                .productNameAsUserAgent()
+                .readString()
+        } catch (t: Throwable) {
+            thisLogger().warn("Failed to read sha256 for $archiveUrl. ${t.message}")
+            return ""
+        }
+        return content.trim().split(Regex("""\s+""")).firstOrNull { it.isNotEmpty() } ?: ""
+    }
+
+    /** 抓取目录页并列出其中的版本子目录名（如 `1.0.5/` → `1.0.5/`），排除父目录 `..` */
+    private fun listDirLinks(url: String, progress: ProgressIndicator?): List<String> =
+        listPageLinks(url, progress, versionDirLinkRegex)
+            .filter { it != ".." }
+
+    /** 抓取版本目录页并列出其中的 SDK 安装包文件名（排除 hwasan 变体） */
+    private fun listFileLinks(url: String, progress: ProgressIndicator?): List<String> =
+        listPageLinks(url, progress, fileLinkRegex)
+            .filter { !it.contains("hwasan", ignoreCase = true) }
+            .filter { sdkFileRegex.matches(it) }
+
+    private fun listPageLinks(url: String, progress: ProgressIndicator?, regex: Regex): List<String> {
+        val page = try {
+            HttpRequests.request(url.ensureTrailingSlash())
+                .productNameAsUserAgent()
+                .readString()
+        } catch (t: IOException) {
+            throw IOException("Failed to read directory page $url. ${t.message}", t)
+        } catch (t: ProcessCanceledException) {
+            throw t
+        } catch (t: Throwable) {
+            throw IOException("Failed to read directory page $url. ${t.message}", t)
+        }
+        return regex.findAll(page)
+            .map { it.groupValues[1] }
+            .toList()
+    }
+
+    private fun String.ensureTrailingSlash(): String = if (endsWith("/")) this else "$this/"
 }
 
 @ExperimentalSerializationApi
