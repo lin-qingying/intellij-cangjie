@@ -24,11 +24,17 @@
 
 package org.cangnova.cangjie.ide.navigation
 
+import org.cangnova.cangjie.analysis.api.CaImplementationDetail
+import org.cangnova.cangjie.analysis.api.cfir.findPublishedMacroNavigationElement
 import org.cangnova.cangjie.psi.CangJieDeclarationNavigationPolicy
 import org.cangnova.cangjie.psi.CjDeclaration
+import org.cangnova.cangjie.psi.CjElement
 
 class CangJieDeclarationNavigationPolicyImpl : CangJieDeclarationNavigationPolicy {
     override fun getOriginalElement(declaration: CjDeclaration) = SourceNavigationHelper.getOriginalElement(declaration)
 
     override fun getNavigationElement(declaration: CjDeclaration) = SourceNavigationHelper.getNavigationElement(declaration)
+
+    @OptIn(CaImplementationDetail::class)
+    override fun getMacroNavigationElement(element: CjElement): CjElement? = element.findPublishedMacroNavigationElement()
 }

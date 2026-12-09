@@ -13,46 +13,31 @@ import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.util.Iconable
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
-import com.redhat.devtools.lsp4ij.features.documentSymbol.DocumentSymbolData
-import com.redhat.devtools.lsp4ij.features.documentSymbol.LSPDocumentSymbolStructureViewFactory
-import org.cangnova.cangjie.psi.CjClassLikeDeclaration
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService
 import org.cangnova.cangjie.psi.CjDeclaration
 import org.cangnova.cangjie.psi.CjDeclarationContainer
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjNamedDeclaration
-import com.intellij.psi.util.PsiTreeUtil
 
 /**
- * 将 LL-CFIR 中的宏生成成员并入现有文档大纲，同时保留 LSP4IJ 提供的普通符号树。
- *
- * LSP4IJ 的模型把 PSI 文件根与服务器符号节点分开构造，因此这里显式装饰其根和 class 节点，
- * 让宏结构不依赖另一个 PSI 树模型是否会消费 StructureViewExtension。
+ * CFIR 模式下将 LL-CFIR 宏生成成员并入 IntelliJ PSI 文档大纲。
+ * LSP 模式返回 null，让 IntelliJ 原生 LSP 的 documentSymbol 结构视图接管。
  */
 internal class CjMacroGeneratedStructureViewFactory : PsiStructureViewFactory {
     override fun getStructureViewBuilder(psiFile: PsiFile): StructureViewBuilder? {
         val cjFile = psiFile as? CjFile ?: return null
-        val lspBuilder = LSPDocumentSymbolStructureViewFactory()
-            .getStructureViewBuilder(psiFile) as? TreeBasedStructureViewBuilder
+        if (CangJieSemanticEngineService.getInstance(cjFile.project).engine == CangJieSemanticEngine.LSP) return null
 
         return object : TreeBasedStructureViewBuilder() {
             override fun createStructureViewModel(editor: Editor?): StructureViewModel {
-                val delegateRoot = lspBuilder
-                    ?.createStructureViewModel(editor)
-                    ?.root as? StructureViewTreeElement
-                val root = delegateRoot ?: CjPsiStructureViewTreeElement(cjFile)
-                val classDeclarationsByNameRange = PsiTreeUtil
-                    .findChildrenOfType(cjFile, CjClassLikeDeclaration::class.java)
-                    .mapNotNull { declaration ->
-                        declaration.nameIdentifier?.textRange?.let { it to declaration }
-                    }
-                    .toMap()
+                val root = CjPsiStructureViewTreeElement(cjFile)
                 return CjMacroStructureViewModel(
                     cjFile,
                     editor,
                     CjMacroAwareStructureViewTreeElement(
                         root,
                         cjFile,
-                        classDeclarationsByNameRange,
                         CjMacroGeneratedStructureViewExtension(),
                     ),
                 )
@@ -78,7 +63,6 @@ private class CjMacroStructureViewModel(
 private class CjMacroAwareStructureViewTreeElement(
     private val delegate: StructureViewTreeElement,
     private val file: CjFile,
-    private val classDeclarationsByNameRange: Map<com.intellij.openapi.util.TextRange, CjClassLikeDeclaration>,
     private val macroExtension: CjMacroGeneratedStructureViewExtension,
 ) : StructureViewTreeElement {
     override fun getValue(): Any = delegate.value
@@ -98,7 +82,7 @@ private class CjMacroAwareStructureViewTreeElement(
         }
         val existingChildren = (modelChildren.asList().ifEmpty { sourceChildren }).map { child ->
             if (child is StructureViewTreeElement) {
-                CjMacroAwareStructureViewTreeElement(child, file, classDeclarationsByNameRange, macroExtension)
+                CjMacroAwareStructureViewTreeElement(child, file, macroExtension)
             } else {
                 child
             }
@@ -118,22 +102,11 @@ private class CjMacroAwareStructureViewTreeElement(
     private fun sourceDeclarationFor(value: Any): PsiElement? = when (value) {
         file -> file
         is CjDeclaration -> value
-        is DocumentSymbolData -> {
-            val selectionRange = value.selectionTextRange
-            val symbol = value.documentSymbol
-            if (selectionRange == null || symbol.name == null) {
-                null
-            } else {
-                classDeclarationsByNameRange[selectionRange]
-                    ?.takeIf { declaration -> declaration.name == symbol.name }
-            }
-        }
-
         else -> null
     }
 }
 
-/** 语言服务器没有可用文档符号时，仍按仓颉 PSI 声明树提供大纲。 */
+/** 按仓颉 PSI 声明树构造 CFIR 模式的大纲。 */
 private class CjPsiStructureViewTreeElement(
     private val element: PsiElement,
 ) : StructureViewTreeElement {

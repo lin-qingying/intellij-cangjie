@@ -24,6 +24,7 @@
 
 package org.cangnova.cangjie.ide.references
 
+import java.util.concurrent.atomic.AtomicInteger
 import com.intellij.ide.structureView.StructureViewTreeElement
 import com.intellij.ide.structureView.TreeBasedStructureViewBuilder
 import com.intellij.lang.LanguageStructureViewBuilder
@@ -50,6 +51,8 @@ import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiManager
 import com.intellij.psi.PsiReference
+import com.intellij.psi.ResolveResult
+import com.intellij.psi.impl.source.resolve.ResolveCache
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.search.SearchRequestCollector
 import com.intellij.psi.search.SearchSession
@@ -61,6 +64,8 @@ import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.EditorTestUtil
 import com.intellij.util.Processor
 import org.cangnova.cangjie.analysis.api.analyze
+import org.cangnova.cangjie.analysis.api.platform.modification.publishGlobalModuleStateModificationEvent
+import org.cangnova.cangjie.analysis.macro.expansion.MacroSemanticExpansionService
 import org.cangnova.cangjie.analysis.api.components.CaDiagnosticCheckerFilter
 import org.cangnova.cangjie.analysis.api.diagnostics.CaDiagnosticWithPsi
 import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
@@ -122,6 +127,8 @@ import org.cangnova.cangjie.frontend.pipeline.macroConstructionMode
 import org.cangnova.cangjie.frontend.pipeline.macroExecutorFactory
 import org.cangnova.cangjie.idea.search.CangJieReferencesSearchExecutor
 import org.cangnova.cangjie.idea.references.mainReference
+import org.cangnova.cangjie.idea.references.CjReference
+import org.cangnova.cangjie.idea.references.CjSimpleNameReference
 import org.cangnova.cangjie.macro.MacroCallInfo
 import org.cangnova.cangjie.macro.MacroExecutor
 import org.cangnova.cangjie.macro.MacroExpansionResult as ExecutorMacroExpansionResult
@@ -199,6 +206,62 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         if (getName() !in realSdkTests) {
             sdk = runOnEdt { registerSlimSdk() }
         }
+    }
+
+    /** 不修改 PSI、不构造 target，记录真实 compiler resolver 在 EMPTY 缓存失效后的再次调用。 */
+    fun testSnapshotAndGlobalInvalidationRetireEmptyReferenceCache() {
+        val module = createModuleInTmpDir("empty-reference-cache-app") {
+            listOf(FileWithText("Empty.cj", "package sample.emptycache\nfunc caller(): Int64 { return missing }\n"))
+        }
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val caModule = module.toCaSourceModule()
+        val file = sourceFile(module, "Empty.cj")
+        val sessionCache = LLCfirSessionCache.getInstance(project)
+        val oldSession = runProjectStructureReadAction {
+            sessionCache.getSession(caModule) as LLCfirResolvableModuleSession
+        }
+        MacroSemanticExpansionService.getInstance(project).awaitIdle(caModule)
+        val expression = runProjectStructureReadAction {
+            PsiTreeUtil.findChildrenOfType(file, CjSimpleNameExpression::class.java).single { it.referencedName == "missing" }
+        }
+        val delegate = runProjectStructureReadAction { expression.mainReference }
+        val invocations = AtomicInteger()
+        val probe = object : CjSimpleNameReference(expression) {
+            override fun getImportAlias() = null
+            override fun resolveTargetElements(): Collection<PsiElement> = error("The formal resolver must be used")
+            override val resolver = ResolveCache.PolyVariantResolver<CjReference> { _, incompleteCode ->
+                invocations.incrementAndGet()
+                delegate.resolver.resolve(delegate, incompleteCode)
+            }
+        }
+        assertTrue(analyzeOffEdt { probe.multiResolve(false).isEmpty() })
+        assertTrue(analyzeOffEdt { probe.multiResolve(false).isEmpty() })
+        assertEquals(1, invocations.get(), "平台须真实命中同一 reference object 的 EMPTY cache。")
+        assertSame(delegate, runProjectStructureReadAction { expression.mainReference })
+        val psiVersion = PsiModificationTracker.getInstance(project).modificationCount
+        val snapshotVersion = oldSession.macroSemanticSnapshotModificationTracker.modificationCount
+        assertNull(oldSession.macroSemanticSnapshot)
+
+        ApplicationManager.getApplication().runWriteAction { oldSession.invalidateMacroSemanticSnapshot() }
+        assertTrue(oldSession.isValid, "只丢弃 snapshot 不应伪称已创建新 LL session。")
+        assertTrue(oldSession.macroSemanticSnapshotModificationTracker.modificationCount > snapshotVersion)
+        assertEquals(psiVersion, PsiModificationTracker.getInstance(project).modificationCount)
+        assertTrue(analyzeOffEdt { probe.multiResolve(false).isEmpty() })
+        assertTrue(analyzeOffEdt { probe.multiResolve(false).isEmpty() })
+        assertEquals(2, invocations.get(), "无 snapshot 时显式失效也必须清理旧 EMPTY。")
+
+        ApplicationManager.getApplication().runWriteAction { project.publishGlobalModuleStateModificationEvent() }
+        assertFalse(oldSession.isValid, "正式 module-state event 必须使 actual LL session 失效。")
+        val freshSession = runProjectStructureReadAction {
+            sessionCache.getSession(caModule) as LLCfirResolvableModuleSession
+        }
+        assertNotSame(oldSession, freshSession, "不能以 upper cache 或新 Ca token 代替新 LL 对象。")
+        MacroSemanticExpansionService.getInstance(project).awaitIdle(caModule)
+        assertEquals(psiVersion, PsiModificationTracker.getInstance(project).modificationCount)
+        assertTrue(analyzeOffEdt { probe.multiResolve(false).isEmpty() })
+        assertTrue(analyzeOffEdt { probe.multiResolve(false).isEmpty() })
+        assertEquals(3, invocations.get(), "LL 全局失效后须重新调用真实 resolver，随后继续缓存合法 EMPTY。")
+        assertSame(delegate, runProjectStructureReadAction { expression.mainReference })
     }
 
     fun testPublishedMacroSnapshotFeedsAnalysisStructureViewAndFindUsages() {
@@ -304,9 +367,19 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             .single { it.referencedName == "generated" }
         val generatedCall = PsiTreeUtil.findChildrenOfType(sourceFile, CjCallExpression::class.java)
             .single { it.text == "generated()" }
+        val cachedGeneratedReference = runProjectStructureReadAction { generatedReference.mainReference }
         val generatedReferenceBeforeSnapshot = analyzeOffEdt {
-            analyze(generatedReference) { generatedReference.mainReference.resolve() }
+            analyze(generatedReference) { cachedGeneratedReference.resolve() }
         }
+        assertTrue(
+            analyzeOffEdt { cachedGeneratedReference.multiResolve(false).isEmpty() },
+            "发布前必须真实产生并缓存 EMPTY，而不是仅检查 Analysis API 返回 null。",
+        )
+        assertSame(
+            cachedGeneratedReference,
+            runProjectStructureReadAction { generatedReference.mainReference },
+            "普通 Name 的非空 provider 数组应复用 CachedValue 中的 reference object。",
+        )
         assertNull(
             generatedReferenceBeforeSnapshot,
             "Before macro snapshot publication, the generated call must resolve as absent and exercise the negative reference cache.",
@@ -340,6 +413,16 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             published = llSession.publishMacroSemanticSnapshot(pre, success, preparedSnapshot)
         }
         assertTrue(published, "同一 LL source session 应在写访问中接受本批完整快照。")
+        assertSame(
+            cachedGeneratedReference,
+            runProjectStructureReadAction { generatedReference.mainReference },
+            "snapshot 发布不能靠重建 PSI/reference object 绕开旧 EMPTY。",
+        )
+        assertNotNull(
+            analyzeOffEdt { cachedGeneratedReference.resolve() },
+            "同一 reference 的旧 EMPTY 必须随正式 snapshot 发布失效。",
+        )
+        assertTrue(analyzeOffEdt { cachedGeneratedReference.multiResolve(false).isNotEmpty() })
         val publishedSnapshot = assertNotNull(llSession.macroSemanticSnapshot)
         val rawFileAfterPublication = runProjectStructureReadAction {
             sourceFile.getOrBuildCfirFile(caSourceModule.getResolutionFacade(project))

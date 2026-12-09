@@ -41,7 +41,7 @@ import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
  * ```
  *
  * @see LspMacroServerProvider
- * @see LspMacroServerProcess
+ * @see org.cangnova.cangjie.macro.process.LspMacroServerProcess
  */
 object LspMacroServerEngine : MacroExpansionEngine {
     override val id: String = "lsp-macro-server"

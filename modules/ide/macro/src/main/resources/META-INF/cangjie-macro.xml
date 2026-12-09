@@ -41,7 +41,7 @@
         <completion.contributor language="CangJie"
                                 implementationClass="org.cangnova.cangjie.macro.references.CjMacroCompletionContributor"/>
 
-        <!-- 在 LSP4IJ 文档符号树中合并 LL-CFIR 宏生成声明，并将节点导航回宏调用。 -->
+        <!-- CFIR 模式将 LL-CFIR 宏生成声明合并进 PSI 结构视图；LSP 模式由原生 documentSymbol 接管。 -->
         <lang.psiStructureViewFactory language="CangJie" order="first"
                                       implementationClass="org.cangnova.cangjie.macro.analysis.CjMacroGeneratedStructureViewFactory"/>
 

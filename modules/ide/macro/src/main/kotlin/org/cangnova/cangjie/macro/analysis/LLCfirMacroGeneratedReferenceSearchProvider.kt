@@ -1,13 +1,14 @@
 @file:OptIn(
     org.cangnova.cangjie.analysis.api.CaPlatformInterface::class,
+    org.cangnova.cangjie.analysis.api.CaImplementationDetail::class,
     org.cangnova.cangjie.analysis.low.level.api.cfir.LLCfirInternals::class,
 )
 
 package org.cangnova.cangjie.macro.analysis
 
 import com.intellij.openapi.progress.ProgressManager
+import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiElement
-import com.intellij.psi.PsiReference
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.search.LocalSearchScope
 import com.intellij.psi.search.SearchScope
@@ -22,13 +23,17 @@ import org.cangnova.cangjie.cfir.declarations.CfirDeclaration
 import org.cangnova.cangjie.cfir.declarations.CfirResolvePhase
 import org.cangnova.cangjie.cfir.expressions.CfirLazyBlock
 import org.cangnova.cangjie.cfir.expressions.CfirLazyExpression
-import org.cangnova.cangjie.cfir.psi
 import org.cangnova.cangjie.cfir.references.CfirResolvedNamedReference
 import org.cangnova.cangjie.cfir.symbols.lazyResolveToPhase
 import org.cangnova.cangjie.cfir.visitors.CfirVisitorVoid
 import org.cangnova.cangjie.idea.search.CjGeneratedReference
 import org.cangnova.cangjie.idea.search.CjGeneratedReferenceSearchProvider
 import org.cangnova.cangjie.idea.references.CjReference
+import org.cangnova.cangjie.idea.references.CjReferenceRole
+import org.cangnova.cangjie.idea.references.mainReference
+import org.cangnova.cangjie.psi.CjElement
+import org.cangnova.cangjie.analysis.api.analyze
+import org.cangnova.cangjie.analysis.api.cfir.references.getCfirReferenceResolveResults
 import org.cangnova.cangjie.source.AbstractCjSourceElement
 import org.cangnova.cangjie.source.psiOrNull
 import java.util.Collections
@@ -42,13 +47,13 @@ import java.util.IdentityHashMap
  */
 internal class LLCfirMacroGeneratedReferenceSearchProvider : CjGeneratedReferenceSearchProvider {
     override fun processGeneratedReferences(
-        project: com.intellij.openapi.project.Project,
+        project: Project,
         scope: SearchScope,
         consumer: Processor<in CjGeneratedReference>,
     ): Boolean {
         val moduleGraph = PlatformCaModuleProvider.getInstance(project).snapshot
         val sessionCache = LLCfirSessionCache.getInstance(project)
-        val emittedReferences = Collections.newSetFromMap(IdentityHashMap<PsiReference, Boolean>())
+        val emittedTargets = IdentityHashMap<CjElement, MutableMap<CjReferenceRole, MutableSet<PsiElement>>>()
 
         for (module in moduleGraph.allSourceLikeModules.filterIsInstance<CaSourceModule>()) {
             val moduleSession = sessionCache.getSession(module) as? LLCfirResolvableModuleSession ?: continue
@@ -73,17 +78,30 @@ internal class LLCfirMacroGeneratedReferenceSearchProvider : CjGeneratedReferenc
                         if (element is CfirResolvedNamedReference && source != null) {
                             val origin = registry.originSourceForGeneratedSource(source)
                                 ?.psiOrNull
-                            val sourcePsi = source.psiOrNull
-                            val targetPsi = element.resolvedSymbol.cfir.psi
-                            if (origin != null && sourcePsi != null && targetPsi != null &&
-                                scope.containsNavigationElement(origin)
-                            ) {
-                                val reference = findPsiReference(sourcePsi, element.name.asString())
-                                if (reference != null && emittedReferences.add(reference) &&
-                                    !consumer.process(CjGeneratedReference(reference, origin, targetPsi))
-                                ) {
-                                    shouldContinue = false
-                                    return
+                            val sourcePsi = source.psiOrNull as? CjElement
+                            if (origin != null && sourcePsi != null && scope.containsNavigationElement(origin)) {
+                                // mainReference 只规范化实际 source 的语法 owner；随后保留该 owner 的全部读写 role。
+                                val referenceOwner = sourcePsi.mainReference?.element
+                                val references = referenceOwner?.references?.filterIsInstance<CjReference>().orEmpty()
+                                // 生成引用属于当前已发布快照的模块；规范符号结果使用该模块的实际分析会话。
+                                val results = analyze(module) {
+                                    getCfirReferenceResolveResults(element.resolvedSymbol)
+                                }
+                                for (reference in references) {
+                                    // 普通 Name 返回 CachedValue 中的同一 reference；dumb/contributed 路径可重建对象。
+                                    // 实际 producer 身份是 owner + role，目标仍按 canonical PSI 对象独立去重。
+                                    val targets = emittedTargets.getOrPut(reference.element, ::linkedMapOf)
+                                        .getOrPut(reference.referenceRole) {
+                                            Collections.newSetFromMap(IdentityHashMap())
+                                        }
+                                    for (result in results) {
+                                        if (targets.add(result.canonicalTarget) &&
+                                            !consumer.process(CjGeneratedReference(reference, origin, result))
+                                        ) {
+                                            shouldContinue = false
+                                            return
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -96,29 +114,6 @@ internal class LLCfirMacroGeneratedReferenceSearchProvider : CjGeneratedReferenc
         }
 
         return true
-    }
-
-    /**
-     * 按最终 CFIR 名称解析将引用节点重新关联到宏 fragment 中的 PSI reference。
-     */
-    private fun findPsiReference(source: PsiElement, resolvedName: String): PsiReference? {
-        var current: PsiElement? = source
-        val generatedFile = source.containingFile ?: return null
-        while (current != null &&
-            (current === generatedFile || PsiTreeUtil.isAncestor(generatedFile, current, false))
-        ) {
-            val reference = current.references.firstOrNull { candidate ->
-                val names = (candidate as? CjReference)
-                    ?.resolvesByNames
-                    ?.map { it.asString() }
-                    .orEmpty()
-                resolvedName in names || (names.isEmpty() && candidate.canonicalText == resolvedName)
-            }
-            if (reference != null) return reference
-            if (current === generatedFile) break
-            current = current.parent
-        }
-        return null
     }
 
     private fun SearchScope.containsNavigationElement(element: PsiElement): Boolean {
