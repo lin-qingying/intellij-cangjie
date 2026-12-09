@@ -30,7 +30,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 - Kotlin + Gradle Kotlin DSL（构建逻辑通过 `build-logic/` 中的 convention plugin 统一）
 - IntelliJ Platform Gradle Plugin 2.19.0
-- 默认基线平台 `platformVersion=253`，向下兼容 4 个版本（242 / 243 / 251 / 252 / 253）
+- 当前唯一构建基线为 `platformVersion=261`（IntelliJ IDEA 2026.1）
 - Java 工具链由 `foojay-resolver-convention` 自动 provisioning
 
 **架构原则**（见 `docs/architecture-host-plugin.md` 与 `docs/host-upstream-responsibility-matrix.md`）：
@@ -60,7 +60,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 - `:modules:ide:base` — IDE 基础壳（含历史 `core` / `formatter` / `highlighter` 主链路）
 - `:modules:ide:project` — 项目交互（项目识别、Workspace Model 同步、视图）
 - `:modules:ide:run` — 运行 / 调试运行配置
-- `:modules:ide:lsp` — LSP 客户端集成（基于 LSP4IJ）
+- `:modules:ide:lsp` — IntelliJ Platform 原生 LSP 客户端集成
 - `:modules:ide:debugger-api` — 调试器 API
 - `:modules:ide:debugger-dap` — DAP 调试实现
 - `:modules:ide:debugger-proto` — Protobuf 协议调试实现
@@ -101,14 +101,13 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ### 多版本平台支持
 
-通过 `gradle-*.properties` 切换基线平台（242 / 243 / 251 / 252 / 253）：
+当前插件仅以 261 为构建和兼容基线：
 
 ```bash
-./gradlew build -PplatformVersion=253    # 默认
-./gradlew build -PplatformVersion=242
+./gradlew build -PplatformVersion=261    # 当前目标
 ```
 
-版本特定的兼容层位于 `platform/<version>/`（当前仅 `platform/253/`）；业务模块内**不应**散落 if-version 分支，新增兼容代码统一放在 `platform/<version>/` 下。
+版本特定的兼容层位于 `platform/<version>/`（当前为 `platform/261/`）；业务模块内**不应**散落 if-version 分支，新增兼容代码统一放在 `platform/<version>/` 下。
 
 ### 测试
 
@@ -194,7 +193,7 @@ val message = CangJieBundle.message("key.in.properties")
 - **IntelliJ Platform**：通过 `intellijPlatform { ... }` 配置块
 - **Kotlin**：来自 build-logic toolchain
 - **LSP4J**：用于 DAP / LSP 协议
-- **RedHat LSP4IJ**：LSP 客户端宿主插件
+- **IntelliJ Platform LSP API**：2025.3 起统一 IntelliJ IDEA 免费层可用；官方开源构建不含该模块
 - **Jackson**：TOML / JSON 解析
 
 主仓库工件通过 dependency substitution 接入（见上文）。

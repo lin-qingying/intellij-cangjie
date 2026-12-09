@@ -19,12 +19,18 @@ import org.junit.jupiter.api.parallel.ExecutionMode
 import org.junit.jupiter.api.extension.ParameterContext
 import org.junit.jupiter.api.extension.ParameterResolutionException
 import org.junit.jupiter.api.extension.ParameterResolver
+import java.io.File
 import java.nio.file.Path
+import java.nio.file.Files
+import java.nio.charset.StandardCharsets.UTF_8
+import java.security.MessageDigest
+import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** UI 会话生命周期。每个测试方法默认启动独立 IDEA；PER_CLASS 只在显式配置时复用。 */
 enum class IdeSessionReuse {
+    INHERIT,
     PER_TEST,
     PER_CLASS,
 }
@@ -38,7 +44,7 @@ enum class IdeSessionReuse {
 @ExtendWith(IdeUiTestExtension::class)
 @Execution(ExecutionMode.SAME_THREAD)
 annotation class IdeUiTest(
-    val reuse: IdeSessionReuse = IdeSessionReuse.PER_TEST,
+    val reuse: IdeSessionReuse = IdeSessionReuse.INHERIT,
     val startupTimeoutSeconds: Long = 240,
     val projectPath: String = "",
     val projectPathEnvironmentVariable: String = "",
@@ -62,6 +68,7 @@ class IdeUiTestExtension : BeforeEachCallback, AfterEachCallback, AfterAllCallba
         } else {
             context.getStore(NAMESPACE).put(METHOD_SESSION_KEY, startSession(configuration, invocation))
         }
+        checkNotNull(session(context)).beginMethod()
     }
 
     override fun afterEach(context: ExtensionContext) {
@@ -72,17 +79,25 @@ class IdeUiTestExtension : BeforeEachCallback, AfterEachCallback, AfterAllCallba
         var lifecycleFailure: Throwable? = null
         try {
             if (failure != null && activeSession != null) {
-                activeSession.diagnostics.captureFailure(failure, invocation?.testName ?: activeSession.testName)
+                try {
+                    activeSession.diagnostics.captureFailure(failure, invocation?.testName ?: activeSession.testName)
+                } catch (diagnosticFailure: Throwable) {
+                    failure.addSuppressed(diagnosticFailure)
+                }
             }
-        } catch (diagnosticFailure: Throwable) {
-            if (failure != null) failure.addSuppressed(diagnosticFailure) else lifecycleFailure = diagnosticFailure
         } finally {
+            try {
+                activeSession?.endMethod()
+            } catch (scopeFailure: Throwable) {
+                if (failure != null) failure.addSuppressed(scopeFailure) else lifecycleFailure = scopeFailure
+            }
             if (configuration.reuse == IdeSessionReuse.PER_TEST) {
                 try {
                     context.getStore(NAMESPACE).remove(METHOD_SESSION_KEY, IdeTestSession::class.java)?.close()
                 } catch (closeFailure: Throwable) {
-                    val primaryFailure = failure ?: lifecycleFailure
-                    if (primaryFailure != null) primaryFailure.addSuppressed(closeFailure) else lifecycleFailure = closeFailure
+                    if (failure != null) failure.addSuppressed(closeFailure)
+                    else if (lifecycleFailure == null) lifecycleFailure = closeFailure
+                    else lifecycleFailure?.addSuppressed(closeFailure)
                 }
             }
             context.getStore(NAMESPACE).remove(INVOCATION_KEY)
@@ -113,10 +128,10 @@ class IdeUiTestExtension : BeforeEachCallback, AfterEachCallback, AfterAllCallba
         }
     }
 
-    private fun configuration(context: ExtensionContext): IdeUiTest =
-        context.element.orElseThrow().getAnnotation(IdeUiTest::class.java)
-            ?: context.testClass.orElseThrow().getAnnotation(IdeUiTest::class.java)
-            ?: IdeUiTest()
+    private fun configuration(context: ExtensionContext): IdeUiTest = mergeIdeUiTestConfiguration(
+        context.testClass.orElseThrow().getAnnotation(IdeUiTest::class.java),
+        context.testMethod.orElse(null)?.getAnnotation(IdeUiTest::class.java),
+    )
 
     private fun classStore(context: ExtensionContext): ExtensionContext.Store {
         val testClass = context.testClass.orElseThrow()
@@ -137,7 +152,7 @@ class IdeUiTestExtension : BeforeEachCallback, AfterEachCallback, AfterAllCallba
         val installedIde = Path.of(requiredProperty("cangjie.ui.test.ide.path"))
         val hostPlugin = Path.of(requiredProperty("path.to.build.plugin"))
         val pluginDependencies = requiredProperty("cangjie.ui.test.plugin.dependencies")
-            .split(System.getProperty("path.separator"))
+            .split(File.pathSeparator)
             .filter(String::isNotBlank)
             .map(Path::of)
         val hooksPlugin = Path.of(requiredProperty("cangjie.ui.test.hooks.plugin"))
@@ -149,6 +164,7 @@ class IdeUiTestExtension : BeforeEachCallback, AfterEachCallback, AfterAllCallba
         var launchNumber = 0
 
         fun launch(projectPath: Path?): BackgroundRun {
+            IdeTestDiagnostics.requireStarterScreenshotPolicy()
             launchNumber++
             val projectInfo = projectPath?.let(::LocalProjectInfo) ?: NoProject
             val ideInfo = IdeProductProvider.IU.copy(
@@ -157,7 +173,9 @@ class IdeUiTestExtension : BeforeEachCallback, AfterEachCallback, AfterAllCallba
                 getInstaller = { ExistingIdeInstaller(installedIde) },
             )
             val testCase = TestCase(ideInfo, projectInfo)
-            val ideContext = Starter.newContext(testName = "$testName-$launchNumber", testCase = testCase)
+            // 原生库从 system/tmp 加载；保留独立 UUID 身份，同时控制 Windows 原生路径长度。
+            val starterName = "cj-ui-${invocation.runId.toString().take(8)}-$launchNumber"
+            val ideContext = Starter.newContext(testName = starterName, testCase = testCase)
             val paths = ideContext.paths
             val sandbox = IdeTestSandbox(
                 root = paths.testHome.toAbsolutePath().normalize(),
@@ -179,7 +197,14 @@ class IdeUiTestExtension : BeforeEachCallback, AfterEachCallback, AfterAllCallba
             pluginDependencies.forEach(pluginConfigurator::installPluginFromPath)
             pluginConfigurator.installPluginFromPath(hostPlugin)
             pluginConfigurator.installPluginFromPath(hooksPlugin)
-            return ideContext.runIdeWithDriver()
+            return ideContext.runIdeWithDriver {
+                if (!IdeTestDiagnostics.screenshotsEnabled) {
+                    addVMOptionsPatch { clearSystemProperty("ide.performance.screenshot") }
+                }
+                sandbox.diagnosticLogDirectory = logsDir.toAbsolutePath().normalize()
+            }.also { run ->
+                Files.writeString(sandbox.root.resolve("owner.pid"), run.process.id.toString(), UTF_8)
+            }
         }
 
         val initialProject = configuration.projectPathEnvironmentVariable
@@ -199,6 +224,11 @@ class IdeUiTestExtension : BeforeEachCallback, AfterEachCallback, AfterAllCallba
         try {
             session.start(initialProject)
         } catch (failure: Throwable) {
+            try {
+                session.diagnostics.captureFailure(failure, testName)
+            } catch (diagnosticFailure: Throwable) {
+                if (failure.suppressed.none { it === diagnosticFailure }) failure.addSuppressed(diagnosticFailure)
+            }
             runCatching(session::close).onFailure(failure::addSuppressed)
             throw failure
         }
@@ -208,13 +238,23 @@ class IdeUiTestExtension : BeforeEachCallback, AfterEachCallback, AfterAllCallba
     private fun invocation(context: ExtensionContext): UiTestInvocation {
         val className = context.testClass.orElseThrow().name
         val methodName = context.testMethod.map { it.name }.orElse("class")
-        val testName = "$className-$methodName-${UUID.randomUUID()}"
-            .replace(UNSAFE_NAME, "-")
+        val runId = UUID.randomUUID()
+        val testName = "$className#$methodName"
+        val hash = MessageDigest.getInstance("SHA-256").digest(testName.toByteArray(UTF_8))
+            .take(4).joinToString("") { "%02x".format(it.toInt() and 0xff) }
         val artifactRoot = Path.of(requiredProperty("cangjie.ui.test.artifact.dir"))
-            .resolve(testName)
+            .resolve("ui-$hash-${runId.toString().take(8)}")
             .toAbsolutePath()
             .normalize()
-        return UiTestInvocation(testName, artifactRoot)
+        Files.createDirectories(artifactRoot)
+        Files.newBufferedWriter(artifactRoot.resolve("invocation.properties"), UTF_8).use { writer ->
+            Properties().apply {
+                setProperty("test.class", className)
+                setProperty("test.method", methodName)
+                setProperty("test.runId", runId.toString())
+            }.store(writer, "UI test invocation")
+        }
+        return UiTestInvocation(testName, artifactRoot, runId)
     }
 
     private fun resolveProjectPath(path: String): Path {
@@ -233,12 +273,12 @@ class IdeUiTestExtension : BeforeEachCallback, AfterEachCallback, AfterAllCallba
         const val METHOD_SESSION_KEY = "method-session"
         const val CLASS_SESSION_KEY = "class-session"
         const val INVOCATION_KEY = "test-invocation"
-        val UNSAFE_NAME = Regex("[^A-Za-z0-9_.-]")
     }
 
     private data class UiTestInvocation(
         val testName: String,
         val artifactRoot: Path,
+        val runId: UUID,
     )
 
     /** 让类级 Store 在类上下文关闭时回收会话，包括扩展仅注册在测试方法上的场景。 */

@@ -35,7 +35,7 @@
 | 语言与编辑器集成 | 注册 IntelliJ 集成，并消费上游 PSI、Analysis API 和 code insight 依赖 |
 | 项目与工具链 | 仓颉项目模型、CJPM 集成、工具链配置与工作区集成 |
 | 运行与调试 | 命令/程序运行配置、构建任务集成、DAP 与协议调试模块 |
-| 语言服务 | 基于 LSP4IJ 的 LSP 客户端集成和面向 IDE 的宏集成 |
+| 语言服务 | IntelliJ Platform 原生 LSP 客户端集成和面向 IDE 的宏集成 |
 | 产品 | 插件元数据、扩展 XML、沙箱运行和分发打包 |
 
 精确模块归属见 [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md) 与[host/upstream 职责矩阵](docs/host-upstream-responsibility-matrix.md)。
@@ -83,14 +83,11 @@ settings 构建需要通过 Gradle 属性或环境变量提供 `GITHUB_PACKAGES_
 
 ### 多版本支持
 
-默认 IntelliJ Platform 基线为 253。仓库还保留 242、243、251、252、253 的基线属性文件；可通过 `platformVersion` 选择：
+当前 IntelliJ Platform 基线为 261（IntelliJ IDEA 2026.1），插件使用 2026.1 原生 LSP 客户端 API：
 
 ```bash
-./gradlew build -PplatformVersion=242
-./gradlew build -PplatformVersion=253
+./gradlew build -PplatformVersion=261
 ```
-
-可选基线：242 / 243 / 251 / 252 / 253。
 
 ---
 

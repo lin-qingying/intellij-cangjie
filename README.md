@@ -35,7 +35,7 @@ To create a project, use the **CangJie** template.
 | Language and editor integration | Registers IntelliJ integration and consumes upstream PSI, Analysis API, and code-insight dependencies |
 | Project and toolchain | Cangjie project model, CJPM integration, toolchain configuration, and workspace integration |
 | Run and debug | Command/program configurations, build-task integration, DAP and protocol debugger modules |
-| Language services | LSP client integration through LSP4IJ and IDE-facing macro integration |
+| Language services | IntelliJ Platform native LSP client and IDE-facing macro integration |
 | Product | Plugin metadata, extension XML, sandbox execution, and distribution packaging |
 
 The exact module ownership is documented in [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md) and the [host/upstream responsibility matrix](docs/host-upstream-responsibility-matrix.md).
@@ -81,14 +81,11 @@ The settings build requires `GITHUB_PACKAGES_USERNAME` and `GITHUB_PACKAGES_TOKE
 
 ### Multi-Version Support
 
-The default IntelliJ Platform baseline is 253. The repository also contains baseline property files for 242, 243, 251, 252, and 253. To select a baseline:
+The IntelliJ Platform baseline is 261 (IntelliJ IDEA 2026.1). The plugin uses the 2026.1 native LSP client API.
 
 ```bash
-./gradlew build -PplatformVersion=242
-./gradlew build -PplatformVersion=253
+./gradlew build -PplatformVersion=261
 ```
-
-Available baselines: 242 / 243 / 251 / 252 / 253 (see `gradle-*.properties`).
 
 ---
 

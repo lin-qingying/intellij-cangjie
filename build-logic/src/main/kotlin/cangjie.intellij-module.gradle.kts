@@ -6,9 +6,11 @@ plugins {
     id("org.jetbrains.intellij.platform.module")
 }
 
-val ideToRunType = providers.gradleProperty("ideToRunType")
-    .orElse(providers.gradleProperty("baseIDE"))
-val ideRunVersion = providers.gradleProperty("ideRunVersion")
+val ideToRunType = (project.findProperty("ideToRunType") ?: project.findProperty("baseIDE"))
+    ?.toString()
+    ?: error("Missing Gradle project property 'ideToRunType' or 'baseIDE'")
+val ideRunVersion = project.findProperty("ideRunVersion")?.toString()
+    ?: error("Missing Gradle project property 'ideRunVersion'")
 val ideLocalPath = providers.gradleProperty("ideLocalPath")
 
 dependencies.extensions
@@ -18,11 +20,14 @@ dependencies.extensions
         if (ideLocalPath.isPresent) {
             local(ideLocalPath.get())
         } else {
-            create(IntelliJPlatformType.fromCode(ideToRunType.get()), ideRunVersion.get())
+            create(IntelliJPlatformType.fromCode(ideToRunType), ideRunVersion)
         }
         bundledPlugins(
             "org.toml.lang",
             "com.intellij.copyright",
         )
-        bundledModules("com.intellij.modules.json")
+        bundledModules(
+            "com.intellij.modules.json",
+            "intellij.platform.lsp",
+        )
     }
