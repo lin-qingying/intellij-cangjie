@@ -14,6 +14,20 @@ class MacroCompilerOutputCacheTest {
     lateinit var tempDir: Path
 
     @Test
+    fun stagingTransactionsKeepFullCacheIdentityWithoutRepeatingTheFingerprint() {
+        val fingerprint = "a".repeat(64)
+        val output = tempDir.resolve(".macro-packages/macros-244361ad34eaf305").resolve(fingerprint)
+        val first = MacroCompilerOutputCache.stagingDirectory(output)
+        val second = MacroCompilerOutputCache.stagingDirectory(output)
+
+        assertEquals(output.parent, first.parent)
+        assertNotEquals(first, second)
+        assertEquals(fingerprint, output.fileName.toString())
+        assertFalse(first.fileName.toString().contains(fingerprint))
+        assertTrue(first.fileName.toString().length < 48)
+    }
+
+    @Test
     fun unchangedInputsReuseTheSameFingerprintAndOutputDirectory() {
         val sourceRoot = createSourceRoot()
         val compiler = tempDir.resolve("sdk/bin/cjc.exe")

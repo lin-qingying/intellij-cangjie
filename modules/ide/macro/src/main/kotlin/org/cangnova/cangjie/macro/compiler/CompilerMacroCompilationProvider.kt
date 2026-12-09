@@ -266,9 +266,7 @@ class CompilerMacroCompilationProvider(private val project: Project) {
                     }
 
                     // CJC 将宏产物写入工作目录；`--compile-macro` 不支持 `-o`。
-                    val stagingDirectory = outputDirectory.resolveSibling(
-                        "${outputDirectory.fileName}.compile-${UUID.randomUUID()}",
-                    )
+                    val stagingDirectory = MacroCompilerOutputCache.stagingDirectory(outputDirectory)
                     Files.createDirectories(stagingDirectory)
                     try {
                         val normalizedStage = stagingDirectory.toAbsolutePath().normalize()

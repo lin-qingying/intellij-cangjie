@@ -270,8 +270,8 @@ class MacroExpansionPanel(
         if (macroName != null) {
             row += metaLabel(
                 MacroExpansionStyle.macroIcon,
-                CangJieMacroBundle.message("macro.expansion.panel.macro.label", macroName),
-                tooltip = macroName,
+                CangJieMacroBundle.message("macro.expansion.panel.macro.label", "@$macroName"),
+                tooltip = "@$macroName",
             )
         } else {
             row += metaLabel(

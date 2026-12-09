@@ -41,6 +41,8 @@ import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.lang.ASTNode
 import com.intellij.openapi.Disposable
 import com.intellij.psi.PsiElement
+import com.intellij.psi.SmartPointerManager
+import com.intellij.psi.SmartPsiElementPointer
 import org.cangnova.cangjie.macro.engine.MacroExpansionEngine
 import org.cangnova.cangjie.debugger.macro.MacroDebugSessionLauncher
 import org.cangnova.cangjie.macro.MacroTokenKind
@@ -119,17 +121,20 @@ class LspMacroServerProvider(private val project: Project) :
         offset: Int,
         options: MacroExpansionOptions,
     ): CjResult<MacroExpansionResult, MacroExpansionError> {
-        // LSPMacroServer 当前以文件级展开为基础，从结果中查找最匹配的宏
-        val allResults = expandAllMacrosInFile(project, file, options)
+        val target = ReadAction.compute<SmartPsiElementPointer<CjMacroExpression>?, Exception> {
+            val cjFile = PsiManager.getInstance(project).findFile(file) as? CjFile
+                ?: return@compute null
+            val macro = cjFile.macroExpressionAtOffset(offset) ?: return@compute null
+            SmartPointerManager.getInstance(project).createSmartPsiElementPointer(macro)
+        } ?: return CjResult.Err(MacroExpansionError.MacroNotFound("offset=$offset"))
+        val allResults = expandMacroCallsInFile(project, file, options, target)
         return when (allResults) {
             is CjResult.Ok -> {
                 if (allResults.ok.isEmpty()) {
                     return CjResult.Err(MacroExpansionError.MacroNotFound("offset=$offset"))
                 }
-                val match = allResults.ok.find { r ->
-                    r.startOffset != r.endOffset && offset >= r.startOffset && offset < r.endOffset
-                }
-                CjResult.Ok(match ?: allResults.ok.first())
+                check(allResults.ok.size == 1) { "Single macro request produced unrelated calls" }
+                CjResult.Ok(allResults.ok.single())
             }
 
             is CjResult.Err -> allResults
@@ -140,6 +145,15 @@ class LspMacroServerProvider(private val project: Project) :
         project: Project,
         file: VirtualFile,
         options: MacroExpansionOptions,
+    ): CjResult<List<MacroExpansionResult>, MacroExpansionError> =
+        expandMacroCallsInFile(project, file, options, null)
+
+    /** 文件展开与单调用展开共用协议流程；单调用按真实智能指针限定输入。 */
+    private suspend fun expandMacroCallsInFile(
+        project: Project,
+        file: VirtualFile,
+        options: MacroExpansionOptions,
+        target: SmartPsiElementPointer<CjMacroExpression>?,
     ): CjResult<List<MacroExpansionResult>, MacroExpansionError> {
         val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk()
             ?: return CjResult.Err(MacroExpansionError.SdkNotConfigured())
@@ -177,7 +191,7 @@ class LspMacroServerProvider(private val project: Project) :
                 lspClient.loadLibs(macroLibPaths)
 
                 // Step 4: 使用 MultiMacroCalls 协议展开文件中的所有宏
-                val result = expandViaMultiMacroCalls(project, file, sdk, lspClient, options)
+                val result = expandViaMultiMacroCalls(project, file, sdk, lspClient, options, target = target)
 
                 // Step 5: 重置服务端状态（清空宏声明/调用/诊断），与编译器 SendExitStgTask 行为一致
                 lspClient.resetStage()
@@ -350,9 +364,7 @@ class LspMacroServerProvider(private val project: Project) :
     private fun hasMacroCallAtOffset(file: VirtualFile, offset: Int): Boolean =
         ReadAction.compute<Boolean, RuntimeException> {
             val cjFile = PsiManager.getInstance(project).findFile(file) as? CjFile ?: return@compute false
-            PsiTreeUtil.findChildrenOfType(cjFile, CjMacroExpression::class.java).any { expression ->
-                offset >= expression.textRange.startOffset && offset <= expression.textRange.endOffset
-            }
+            cjFile.macroExpressionAtOffset(offset) != null
         }
 
     // ─── 私有方法 ──────────────────────────────────────────────────────────────
@@ -450,11 +462,18 @@ class LspMacroServerProvider(private val project: Project) :
         options: MacroExpansionOptions,
         macroLibPaths: List<String> = findMacroLibsFromProjectOutput(sdk),
         targetOffset: Int? = null,
+        target: SmartPsiElementPointer<CjMacroExpression>? = null,
     ): CjResult<List<MacroExpansionResult>, MacroExpansionError> {
         // Step 1: PSI 提取（ReadAction 中执行）
         val extractedCalls = try {
             ReadAction.compute<List<ExtractedMacroCall>, Exception> {
-                extractMacroCallsFromPsi(project, file, sdk, macroLibPaths)
+                val currentTarget = if (targetOffset == null) target else {
+                    val cjFile = PsiManager.getInstance(project).findFile(file) as? CjFile
+                        ?: return@compute emptyList()
+                    val macro = cjFile.macroExpressionAtOffset(targetOffset) ?: return@compute emptyList()
+                    SmartPointerManager.getInstance(project).createSmartPsiElementPointer(macro)
+                }
+                extractMacroCallsFromPsi(project, file, sdk, macroLibPaths, currentTarget)
             }
         } catch (e: ProcessCanceledException) {
             throw e
@@ -467,9 +486,7 @@ class LspMacroServerProvider(private val project: Project) :
             )
         }
 
-        val callsToExpand = if (targetOffset == null) extractedCalls else extractedCalls.filter { call ->
-            targetOffset >= call.startOffset && targetOffset <= call.endOffset
-        }
+        val callsToExpand = extractedCalls
         if (callsToExpand.isEmpty()) {
             return CjResult.Ok(emptyList())
         }
@@ -627,12 +644,20 @@ class LspMacroServerProvider(private val project: Project) :
         file: VirtualFile,
         sdk: CjSdk,
         macroLibPaths: List<String>,
+        target: SmartPsiElementPointer<CjMacroExpression>?,
     ): List<ExtractedMacroCall> {
         val psiManager = PsiManager.getInstance(project)
         val cjFile = psiManager.findFile(file) as? CjFile ?: return emptyList()
         val document = PsiDocumentManager.getInstance(project).getDocument(cjFile)
 
-        return PsiTreeUtil.findChildrenOfType(cjFile, CjMacroExpression::class.java)
+        val calls = if (target == null) {
+            PsiTreeUtil.findChildrenOfType(cjFile, CjMacroExpression::class.java)
+        } else {
+            val macro = target.element?.takeIf { it.isValid && it.containingFile === cjFile }
+                ?: return emptyList()
+            listOf(macro)
+        }
+        return calls
             .mapNotNull { macroExpr -> buildExtractedCall(macroExpr, document, macroLibPaths) }
     }
 

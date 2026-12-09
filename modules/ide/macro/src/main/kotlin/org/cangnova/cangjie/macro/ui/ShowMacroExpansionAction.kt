@@ -35,12 +35,12 @@ import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.SmartPointerManager
 import com.intellij.psi.SmartPsiElementPointer
-import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.ui.awt.RelativePoint
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.macro.service.MacroExpansionOptions
 import org.cangnova.cangjie.macro.service.MacroExpansionResult
 import org.cangnova.cangjie.macro.service.MacroExpansionService
+import org.cangnova.cangjie.macro.service.macroExpressionAtOffset
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjMacroExpression
 import org.cangnova.cangjie.result.CjResult
@@ -86,18 +86,13 @@ class ShowMacroExpansionAction : DumbAwareAction() {
         if (psiFile !is CjFile) return
 
         val offset = editor.caretModel.offset
-        val macroExpression = findMacroExpressionAtOffset(psiFile, offset)
+        val macroExpression = psiFile.macroExpressionAtOffset(offset)
 
         if (macroExpression != null) {
             expandAndShowMacro(project, editor, macroExpression)
         } else {
             expandAndShowAllMacros(project, editor, psiFile)
         }
-    }
-
-    private fun findMacroExpressionAtOffset(psiFile: CjFile, offset: Int): CjMacroExpression? {
-        val element = psiFile.findElementAt(offset) ?: return null
-        return PsiTreeUtil.getParentOfType(element, CjMacroExpression::class.java)
     }
 
     private fun expandAndShowMacro(
@@ -144,7 +139,7 @@ class ShowMacroExpansionAction : DumbAwareAction() {
                         project,
                         editor,
                         result.ok,
-                        macroPointer.element ?: sourceContext,
+                        macroPointer.element?.takeIf { it.isValid } ?: return@runMacroExpansionTask,
                     ) { reexpandMacro(project, editor, file, macroPointer) }
 
                     is CjResult.Err -> MacroFailureNotification.report(project, result.err, file) {

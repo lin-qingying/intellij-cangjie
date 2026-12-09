@@ -28,7 +28,12 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiManager
 import com.intellij.util.messages.MessageBusConnection
+import org.cangnova.cangjie.analysis.api.CaPlatformInterface
+import org.cangnova.cangjie.analysis.api.projectStructure.CaModuleProvider
+import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
+import org.cangnova.cangjie.analysis.low.level.api.cfir.LLCfirInternals
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirResolvableModuleSession
+import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionCache
 import org.cangnova.cangjie.psi.CjFile
 import org.jetbrains.annotations.ApiStatus
 import java.util.WeakHashMap
@@ -45,7 +50,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 @ApiStatus.Internal
 @Service(Service.Level.PROJECT)
-class MacroSemanticHighlightingRefreshService(private val project: Project) : Disposable {
+class MacroSemanticHighlightingRefreshService(private val project: Project) : Disposable, MacroSemanticAnalysisStatusProvider {
     private class CompletionState {
         val future = CompletableFuture<Unit>()
         var acceptsRefreshes = true
@@ -71,6 +76,25 @@ class MacroSemanticHighlightingRefreshService(private val project: Project) : Di
     private var waitingForDaemonFinish = false
     private var daemonFinishConnection: MessageBusConnection? = null
     private var disposed = false
+
+    /**
+     * 查询指定仓颉源文件所属模块的宏语义快照发布与高亮刷新状态。
+     */
+    @OptIn(CaPlatformInterface::class, LLCfirInternals::class)
+    override fun queryFileStatus(file: CjFile): MacroSemanticAnalysisStatus {
+        return ReadAction.compute<MacroSemanticAnalysisStatus, RuntimeException> {
+            val module = CaModuleProvider.getModule(project, file, useSiteModule = null) as? CaSourceModule
+                ?: error("No CangJie source module owns the selected editor file: ${file.virtualFile?.path}")
+            val session = LLCfirSessionCache.getInstance(project).getSession(module) as? LLCfirResolvableModuleSession
+                ?: error("The selected CangJie source module has no resolvable LL-CFIR session")
+            val completion = refreshCompletion(session)
+            MacroSemanticAnalysisStatus(
+                snapshotPublished = session.macroSemanticSnapshot != null,
+                refreshCompleted = completion.isDone,
+                refreshFailed = completion.isCompletedExceptionally,
+            )
+        }
+    }
 
     /**
      * 返回 session 宏快照引起的高亮失效屏障。

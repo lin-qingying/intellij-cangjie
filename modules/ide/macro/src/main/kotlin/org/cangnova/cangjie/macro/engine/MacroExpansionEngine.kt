@@ -135,7 +135,7 @@ enum class EngineProtocol(private val key: String) {
      * 通过 LSP（Language Server Protocol）通信
      *
      * 引擎集成在 LSP Server 中，通过 LSP 扩展消息展开宏。
-     * 代表引擎：`LSPServer`（需要 LSP4IJ）
+     * 代表引擎：仓颉语言服务器
      */
     LSP("macro.engine.protocol.lsp");
 

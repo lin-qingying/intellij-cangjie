@@ -22,7 +22,8 @@ import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.macro.server.protocol.MacroMsgCodec
-import org.cangnova.cangjie.macro.server.protocol.PipeTransport
+import org.cangnova.cangjie.macro.process.LspMacroServerProcess
+import org.cangnova.cangjie.macro.process.MacroProcessTransport
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import java.io.Closeable
 import java.util.concurrent.locks.ReentrantLock
@@ -34,7 +35,7 @@ import kotlin.concurrent.withLock
 /**
  * LSPMacroServer 高层客户端
  *
- * 封装进程管理（[LspMacroServerProcess]）和管道通信（[PipeTransport]），
+ * 复用编译器公共 [LspMacroServerProcess] 管理进程与官方帧传输，
  * 提供面向业务的宏展开 API。
  *
  * ## 线程安全
@@ -61,14 +62,14 @@ class LspMacroServerClient(
     @Volatile
     private var serverProcess: LspMacroServerProcess? = null
     @Volatile
-    private var transport: PipeTransport? = null
+    private var transport: MacroProcessTransport? = null
     private val processOutputListeners = CopyOnWriteArrayList<(String) -> Unit>()
 
     /** 服务端当前已加载的宏库路径集合，用于避免重复发送 DefLib */
     private var loadedLibPaths: Set<String> = emptySet()
 
     /** 客户端是否已连接且可用 */
-    val isConnected: Boolean get() = serverProcess?.isAlive == true && transport != null
+    val isConnected: Boolean get() = serverProcess?.isAlive() == true && transport != null
 
     /** 供宏函数调试器附加到实际执行宏代码的服务端进程。 */
     val processId: Long
@@ -82,8 +83,7 @@ class LspMacroServerClient(
     /**
      * 启动 LSPMacroServer 进程并建立管道连接
      *
-     * 内部使用 [LspMacroServerProcess.unifiedInputStream] /
-     * [LspMacroServerProcess.unifiedOutputStream]，自动适配 Windows / Unix。
+     * 公共进程层创建当前 SDK 的真实进程、协议端点和独立标准流。
      *
      * @throws IllegalStateException 已连接
      * @throws java.io.IOException 进程启动失败
@@ -91,17 +91,19 @@ class LspMacroServerClient(
     fun start() = lock.withLock {
         check(!isConnected) { "LSPMacroServer 客户端已连接" }
 
-        val proc = LspMacroServerProcess(sdk, enableParallel) { output ->
+        val proc = LspMacroServerProcess.start(
+            executable = sdk.getExecutable("LSPMacroServer", "tools", "bin").toFile(),
+            sdkHome = sdk.homePath.toString(),
+            processEnvironment = sdk.getEnvironment(),
+            enableParallel = enableParallel,
+            logger = java.util.logging.Logger.getLogger(LspMacroServerClient::class.java.name),
+        ) { output ->
             processOutputListeners.forEach { listener ->
                 runCatching { listener(output) }
                     .onFailure { logger.warn("LSPMacroServer 输出监听器失败: ${it.message}", it) }
             }
         }
-        proc.start()
-
-        // unifiedInputStream / unifiedOutputStream 在 Windows 下使用 JNA HANDLE 包装流，
-        // 在 Unix 下直接使用子进程 stdin/stdout，PipeTransport 无需感知平台差异
-        transport = PipeTransport(proc.unifiedInputStream, proc.unifiedOutputStream)
+        transport = proc.transport
         serverProcess = proc
         logger.info("LSPMacroServer 客户端已就绪")
     }
@@ -178,7 +180,7 @@ class LspMacroServerClient(
                 if (reason != null && termination.compareAndSet(null, reason)) {
                     // 此路径不能获取客户端锁：expandMacros 持有该锁，可能正阻塞在管道读取上。
                     runCatching { requestTransport.close() }
-                    runCatching { requestProcess?.forceStop() }
+                    runCatching { requestProcess?.terminate() }
                     return@Thread
                 }
                 try {
@@ -239,17 +241,19 @@ class LspMacroServerClient(
     override fun close() {
         lock.withLock {
             val t = transport ?: return@withLock
-            runCatching {
+            serverProcess?.beginClose()
+            val sent = runCatching {
                 t.send(MacroMsgCodec.buildExitTask())
             }.onFailure { e ->
                 logger.warn("发送 ExitTask 失败: ${e.message}")
-            }
+            }.isSuccess
+            serverProcess?.finishCloseRequest(sent)
             t.close()
             transport = null
             loadedLibPaths = emptySet()
         }
 
-        serverProcess?.stopGracefully()
+        serverProcess?.close()
         serverProcess = null
         logger.info("LSPMacroServer 客户端已关闭")
     }
@@ -261,13 +265,13 @@ class LspMacroServerClient(
             transport = null
             loadedLibPaths = emptySet()
         }
-        serverProcess?.forceStop()
+        serverProcess?.terminate()
         serverProcess = null
     }
 
     private fun checkConnected() {
         if (!isConnected) {
-            if (serverProcess?.isAlive == false) {
+            if (serverProcess?.isAlive() == false) {
                 throw LspMacroServerException(
                     CangJieMacroBundle.message("macro.lsp.error.process.exited")
                 )

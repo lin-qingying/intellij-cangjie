@@ -1,16 +1,17 @@
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 import org.jetbrains.intellij.platform.gradle.extensions.IntelliJPlatformDependenciesExtension
-
 plugins {
     id("cangjie.intellij-module")
 }
 
 dependencies.extensions
     .getByType(IntelliJPlatformDependenciesExtension::class.java)
-    .apply {
-        testFramework(TestFrameworkType.Platform)
-        plugin("com.redhat.devtools.lsp4ij:${providers.gradleProperty("lsp4ijPluginVersion").get()}")
-    }
+    .testFramework(TestFrameworkType.Platform)
+
+val testHostPluginDescriptorFiles = configurations.create("testHostPluginDescriptorFiles") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
 
 dependencies {
     implementation(project(":modules:foundation"))
@@ -31,13 +32,15 @@ dependencies {
     compileOnly(libs.cangjieAnalysisApiCfirForIde)
     compileOnly(libs.cangjieCfirForIde)
     // 语义 construction 复用协议 executor；预览 MacroExpansionProvider 不承担 CFIR expansion。
+    // 编译期 JNA API 与 foundation 模块保持 5.14.0 一致；运行期使用 IntelliJ 261 宿主类加载器提供的 JNA。
+    compileOnly("net.java.dev.jna:jna:5.14.0")
+    compileOnly("net.java.dev.jna:jna-platform:5.14.0")
     implementation(libs.cangjieMacroProcess) {
-        // IntelliJ 已在宿主类加载器初始化 JNA；插件再次打包 jna 核心会在 Windows 命名管道初始化时
-        // 由隔离的插件类加载器重复加载 jnidispatch.dll，导致 JNA 报无法定位本机支持库。
-        exclude(group = "net.java.dev.jna", module = "jna")
+        // standalone macro-process 使用 JNA 5.17；IDE 插件不携带该版本的 core/platform，
+        // 避免插件类加载器与 IntelliJ 主机拆分 Native、Win32 API 和 jnidispatch.dll。
+        exclude(group = "net.java.dev.jna")
     }
-    // 合法 Tokens 转义由 PSI 上下文 annotator 应用共享高亮 key。
-    compileOnly(libs.cangjieCodeInsightHighlightingForIde)
+    // 合法 Tokens 转义由 PSI 上下文 annotator 应用共享高亮 key；
     // 宏诊断 K2 quick-fix registrar 依赖 quick-fix 框架 API 与 factory 协议（P2 双轨收敛）。
     compileOnly(libs.cangjieCodeInsightForIde)
     implementation(libs.flatbuffers.java)
@@ -48,5 +51,12 @@ dependencies {
     // 单测是纯逻辑的（失败分类、编译器输出解析、`.macrocall` 锚点对齐），但被测代码会经
     // `CangJieMacroBundle` 取文案，最终落到平台的 `DynamicBundle`——因此测试运行期仍需平台类。
     testImplementation(kotlin("test"))
+    // PSI 光标测试归本模块，用共享平台 fixture，保持生产目标选择器的内部边界。
+    testImplementation(testFixtures(project(":modules:test-support")))
+    // 在平台索引初始化前装配生产 stub/type/service 注册，与 IDE base 的模块测试宿主一致。
+    add(testHostPluginDescriptorFiles.name,
+        project(path = ":modules:test-support", configuration = "testHostPluginDescriptor"))
+    testRuntimeOnly(files(testHostPluginDescriptorFiles))
+    testRuntimeOnly(libs.cangjieCodeInsightForIde)
     testImplementation(libs.junit4)
 }

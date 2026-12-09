@@ -107,6 +107,10 @@ internal object MacroCompilerOutputCache {
             .resolve(fingerprint)
     }
 
+    /** 暂存事务使用独立短名称；正式缓存仍由完整指纹定位，避免 CJC 工作目录超过 Windows 路径限制。 */
+    fun stagingDirectory(outputDirectory: Path): Path =
+        outputDirectory.resolveSibling(".compile-${java.util.UUID.randomUUID()}")
+
     fun lockFor(outputDirectory: Path): Mutex =
         outputDirectoryLocks.computeIfAbsent(outputDirectory.toAbsolutePath().normalize()) { Mutex() }
 
