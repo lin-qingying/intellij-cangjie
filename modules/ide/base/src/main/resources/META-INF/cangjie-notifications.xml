@@ -13,5 +13,9 @@
                            displayType="TOOL_WINDOW"
                            bundle="messages.CangJieCompilerBundle"
                            key="notification.group.title.cannot.start.compiler"/>
+        <notificationGroup id="CangJie LSP"
+                           displayType="BALLOON"
+                           bundle="messages.CangJieUiBundle"
+                           key="cangJie.languageServer.notification.group"/>
     </extensions>
 </idea-plugin>

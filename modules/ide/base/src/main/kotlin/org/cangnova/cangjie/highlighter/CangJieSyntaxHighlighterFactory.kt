@@ -25,22 +25,35 @@
 package org.cangnova.cangjie.highlighter
 
 import com.intellij.openapi.fileTypes.FileType
-import com.intellij.openapi.fileTypes.SingleLazyInstanceSyntaxHighlighterFactory
+import com.intellij.openapi.fileTypes.SyntaxHighlighterFactory
 import com.intellij.openapi.fileTypes.SyntaxHighlighter
 import com.intellij.openapi.fileTypes.SyntaxHighlighterProvider
+import com.intellij.openapi.editor.colors.TextAttributesKey
+import com.intellij.psi.tree.IElementType
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine
+import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService
 
 internal class CangJieSyntaxHighlighterFactory :
-    SingleLazyInstanceSyntaxHighlighterFactory(),
+    SyntaxHighlighterFactory(),
     SyntaxHighlighterProvider {
-    override fun createHighlighter(): SyntaxHighlighter = CangJieHighlighter()
-
-
-
-
-    override fun create(fileType: FileType, project: Project?, file: VirtualFile?): SyntaxHighlighter? =
-        when (fileType) {
-            else -> null
+    override fun getSyntaxHighlighter(project: Project?, virtualFile: VirtualFile?): SyntaxHighlighter =
+        if (project != null &&
+            CangJieSemanticEngineService.getInstance(project).engine == CangJieSemanticEngine.LSP
+        ) {
+            LspModeSyntaxHighlighter
+        } else {
+            CangJieHighlighter()
         }
+
+    override fun create(fileType: FileType, project: Project?, file: VirtualFile?): SyntaxHighlighter =
+        getSyntaxHighlighter(project, file)
+
+    /** LSP owns all visible tokens in LSP mode; keep the lexer for PSI tokenization. */
+    private object LspModeSyntaxHighlighter : SyntaxHighlighter {
+        override fun getHighlightingLexer() = CangJieHighlighter().highlightingLexer
+
+        override fun getTokenHighlights(tokenType: IElementType): Array<TextAttributesKey> = emptyArray()
+    }
 }

@@ -7,21 +7,16 @@
                 id="language.cangjie.languageServer"
                 bundle="messages.CangJieBundle"
                 key="CangJie.languageServer"/>
-        <projectConfigurable
-                instance="org.cangnova.cangjie.configurable.CangJieLspConfigurable"
-                parentId="language.cangjie.languageServer"
-                groupId="language.cangjie"
-                id="language.cangjie.languageServer.lsp"
-                bundle="messages.CangJieBundle"
-                key="CangJie.languageServer.lsp"/>
-        <projectConfigurable
-                instance="org.cangnova.cangjie.configurable.CangJieAstAnalyzerConfigurable"
-                parentId="language.cangjie.languageServer"
-                groupId="language.cangjie"
-                id="language.cangjie.languageServer.astanalyzer"
-                bundle="messages.CangJieBundle"
-                key="CangJie.languageServer.astanalyzer"/>
     </extensions>
 
-    <xi:include href="/org.cangnova.cangjie.lsp4ij.xml"/>
+    <extensions defaultExtensionNs="com.intellij.platform.lsp">
+        <integrationProvider
+                implementation="org.cangnova.cangjie.lsp.CangJieLspIntegrationProvider"/>
+    </extensions>
+
+    <projectListeners>
+        <listener
+                class="org.cangnova.cangjie.lsp.CjProjectSyncListener"
+                topic="org.cangnova.cangjie.project.event.CjProjectListener"/>
+    </projectListeners>
 </idea-plugin>

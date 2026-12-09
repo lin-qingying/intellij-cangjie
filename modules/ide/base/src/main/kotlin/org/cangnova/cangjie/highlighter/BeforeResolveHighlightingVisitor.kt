@@ -32,6 +32,8 @@ import org.cangnova.cangjie.lexer.cdoc.parser.CDocKnownTag
 import org.cangnova.cangjie.lexer.cdoc.psi.impl.CDocLink
 import org.cangnova.cangjie.lexer.cdoc.psi.impl.CDocTag
 import org.cangnova.cangjie.codeinsight.highlighting.CangJieHighlightingStructuralRules
+import org.cangnova.cangjie.codeinsight.highlighting.CangJieSemanticHighlightingRules
+import org.cangnova.cangjie.codeinsight.highlighting.toHighlightInfoType
 import com.intellij.codeHighlighting.RainbowHighlighter
 import com.intellij.codeInsight.daemon.impl.analysis.HighlightInfoHolder
 import com.intellij.openapi.editor.colors.EditorColorsManager
@@ -59,6 +61,9 @@ class BeforeResolveHighlightingVisitor(holder: HighlightInfoHolder) : AbstractHi
     override fun visitElement(element: PsiElement) {
         val elementType = element.node.elementType
         val attributes = when {
+            CangJieSemanticHighlightingRules.isSafeAccessToken(element) ->
+                CangJieHighlightInfoTypeSemanticNames.SAFE_ACCESS
+
             element is CDocLink && !willApplyRainbowHighlight(element) -> CangJieHighlightInfoTypeSemanticNames.CDOC_LINK
 
             elementType in CjTokens.SOFT_KEYWORDS -> {
@@ -88,28 +93,6 @@ class BeforeResolveHighlightingVisitor(holder: HighlightInfoHolder) : AbstractHi
     }
 
 
-    override fun visitExpressionWithLabel(expression: CjExpressionWithLabel) {
-        val targetLabel = expression.getTargetLabel()
-        if (targetLabel != null) {
-            highlightName(targetLabel, CangJieHighlightInfoTypeSemanticNames.LABEL)
-        }
-    }
-
-    override fun visitSuperTypeCallEntry(call: CjSuperTypeCallEntry) {
-        val calleeExpression = call.calleeExpression
-        val typeElement = calleeExpression.typeReference?.typeElement
-        if (typeElement is CjUserType) {
-            typeElement.referenceExpression?.let {
-                highlightName(
-                    it,
-                    CangJieHighlightInfoTypeSemanticNames.CONSTRUCTOR_CALL
-                )
-            }
-        }
-        super.visitSuperTypeCallEntry(call)
-    }
-
-
     override fun visitTypeParameter(parameter: CjTypeParameter) {
         highlightNamedDeclaration(parameter, CangJieHighlightingStructuralRules.highlightInfoTypeForTypeDeclaration(parameter)!!)
         super.visitTypeParameter(parameter)
@@ -120,6 +103,30 @@ class BeforeResolveHighlightingVisitor(holder: HighlightInfoHolder) : AbstractHi
         super.visitNamedFunction(function)
     }
 
+    /** 宏声明名可以在解析前由 PSI 语法形态确定。 */
+    override fun visitMacroDeclaration(function: CjMacroDeclaration) {
+        val classification = CangJieSemanticHighlightingRules.macroDeclaration()
+        function.nameIdentifier?.let { highlightName(it, classification.kind.toHighlightInfoType()) }
+        super.visitMacroDeclaration(function)
+    }
+
+    /** Lambda 左括号与 `=>` 具有独立于普通括号/箭头的可编辑样式。 */
+    override fun visitLambdaExpression(expression: CjLambdaExpression) {
+        val attributes = CangJieHighlightInfoTypeSemanticNames.FUNCTION_LITERAL_BRACES_AND_ARROW
+        val literal = expression.functionLiteral
+        highlightName(literal.lBrace, attributes)
+        literal.rBrace?.let { highlightName(it, attributes) }
+        literal.node.findChildByType(CjTokens.DOUBLE_ARROW)?.psi?.let { highlightName(it, attributes) }
+        super.visitLambdaExpression(expression)
+    }
+
+    /** Tokens 转义只在宏输入的 PSI token 容器中启用专属样式。 */
+    override fun visitMacroExpression(expression: CjMacroExpression) {
+        CangJieSemanticHighlightingRules.macroEscapeTokenElements(expression).forEach { token ->
+            highlightName(token, CangJieHighlightInfoTypeSemanticNames.MACRO_ESCAPE)
+        }
+        super.visitMacroExpression(expression)
+    }
 
     override fun visitEnum(cenum: CjEnum) {
         highlightNamedDeclaration(cenum, CangJieHighlightInfoTypeSemanticNames.ENUM)
@@ -134,44 +141,37 @@ class BeforeResolveHighlightingVisitor(holder: HighlightInfoHolder) : AbstractHi
     }
 
     override fun visitVariable(variable: CjVariable<*>) {
-        highlightVariableDeclaration(variable, CangJieHighlightingStructuralRules.highlightInfoTypeForVariableDeclaration(variable))
+        highlightVariableDeclarationWithMutability(variable)
         super.visitVariable(variable)
     }
 
     override fun visitPatternVariable(variable: CjPatternVariable) {
-        highlightVariableDeclaration(variable, CangJieHighlightingStructuralRules.highlightInfoTypeForVariableDeclaration(variable))
+        highlightVariableDeclarationWithMutability(variable)
         super.visitPatternVariable(variable)
     }
 
     override fun visitFieldVariable(field: CjFieldVariable) {
-        highlightVariableDeclaration(field, CangJieHighlightingStructuralRules.highlightInfoTypeForVariableDeclaration(field))
+        highlightVariableDeclarationWithMutability(field)
         super.visitFieldVariable(field)
     }
 
     override fun visitProperty(property: CjProperty) {
-        highlightNamedDeclaration(property, CangJieHighlightingStructuralRules.highlightInfoTypeForPropertyDeclaration(property))
+        val attributes = CangJieHighlightingStructuralRules.highlightInfoTypeForPropertyDeclaration(property)
+        if (attributes != null) {
+            highlightNamedDeclaration(property, attributes)
+            if (property.isVar) {
+                highlightNamedDeclaration(property, CangJieHighlightInfoTypeSemanticNames.MUTABLE_PROPERTY)
+            }
+        }
         super.visitProperty(property)
     }
 
     override fun visitParameter(parameter: CjParameter) {
         highlightNamedDeclaration(parameter, CangJieHighlightingStructuralRules.highlightInfoTypeForParameterDeclaration(parameter))
-        super.visitParameter(parameter)
-    }
-
-    override fun visitTypeReference(typeReference: CjTypeReference) {
-
-        val typeElement = typeReference.typeElement
-        if (typeElement is CjUserType) {
-            typeElement.referenceExpression?.let {
-
-                highlightName(
-                    it,
-                    CangJieHighlightInfoTypeSemanticNames.TYPE_REFERENCE
-                )
-
-            }
+        if (parameter.letOrVarKeyword != null && parameter.isMutable) {
+            highlightNamedDeclaration(parameter, CangJieHighlightInfoTypeSemanticNames.MUTABLE_PROPERTY)
         }
-        super.visitTypeReference(typeReference)
+        super.visitParameter(parameter)
     }
 
     override fun visitTypeAlias(typeAlias: CjTypeAlias) {
@@ -193,5 +193,12 @@ class BeforeResolveHighlightingVisitor(holder: HighlightInfoHolder) : AbstractHi
     override fun visitInterface(cinterface: CjInterface) {
         highlightNamedDeclaration(cinterface, CangJieHighlightingStructuralRules.highlightInfoTypeForClass(cinterface))
         super.visitInterface(cinterface)
+    }
+
+    private fun highlightVariableDeclarationWithMutability(variable: CjVariable<*>) {
+        highlightVariableDeclaration(variable, CangJieHighlightingStructuralRules.highlightInfoTypeForVariableDeclaration(variable))
+        if (variable.isVar) {
+            highlightVariableDeclaration(variable, CangJieHighlightInfoTypeSemanticNames.MUTABLE_VARIABLE)
+        }
     }
 }

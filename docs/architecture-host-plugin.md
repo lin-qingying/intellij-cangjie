@@ -48,4 +48,4 @@ The settings build requires `GITHUB_PACKAGES_USERNAME` and `GITHUB_PACKAGES_TOKE
 .\gradlew.bat test
 ```
 
-`platformVersion=253` is the default IntelliJ Platform baseline. See [the project structure](../PROJECT_STRUCTURE.md) for all included modules and [the responsibility matrix](host-upstream-responsibility-matrix.md) for ownership rules.
+`platformVersion=261` is the current IntelliJ Platform baseline. See [the project structure](../PROJECT_STRUCTURE.md) for the target configuration and [the responsibility matrix](host-upstream-responsibility-matrix.md) for ownership rules.

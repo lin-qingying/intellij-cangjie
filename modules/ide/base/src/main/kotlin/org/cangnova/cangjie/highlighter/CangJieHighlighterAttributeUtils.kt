@@ -42,7 +42,7 @@ fun textAttributesKeyForCjElement(element: PsiElement): HighlightInfoType? =
 fun textAttributesForCjVariableDeclaration(variable: CjVariable<*>): HighlightInfoType =
     org.cangnova.cangjie.codeinsight.highlighting.textAttributesForCjVariableDeclaration(variable)
 
-fun textAttributesForCjPropertyDeclaration(property: CjProperty): HighlightInfoType =
+fun textAttributesForCjPropertyDeclaration(property: CjProperty): HighlightInfoType? =
     org.cangnova.cangjie.codeinsight.highlighting.textAttributesForCjPropertyDeclaration(property)
 
 fun textAttributesForCjParameterDeclaration(parameter: CjParameter): HighlightInfoType =

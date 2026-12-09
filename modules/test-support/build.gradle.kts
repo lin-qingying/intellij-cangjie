@@ -61,10 +61,4 @@ dependencies {
     // 被聚合的 `ide/base` 描述符引用了 code-insight 实现类，`ide/base` 对这些模块是 compileOnly，
     // 不显式声明就 `NoClassDefFoundError: CangJieCodeStyleSettings`。
     testRuntimeOnly(libs.cangjieCodeInsightForIde)
-    testRuntimeOnly(libs.cangjieCodeInsightCompletionForIde)
-    testRuntimeOnly(libs.cangjieCodeInsightFormattingForIde)
-    testRuntimeOnly(libs.cangjieCodeInsightFoldingForIde)
-    testRuntimeOnly(libs.cangjieCodeInsightHintsForIde)
-    testRuntimeOnly(libs.cangjieCodeInsightHighlightingForIde)
-    testRuntimeOnly(libs.cangjieCodeInsightRefactoringForIde)
 }

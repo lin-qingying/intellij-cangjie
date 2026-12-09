@@ -38,6 +38,11 @@
             serviceImplementation="org.cangnova.cangjie.ide.navigation.CangJieDeclarationNavigationPolicyImpl"/>
     </extensions>
 
+    <extensions defaultExtensionNs="org.cangnova.cangjie">
+        <beforeResolveHighlightingVisitor
+            implementation="org.cangnova.cangjie.highlighter.visitor.CangJieParameterNamesHighlightingExtension"/>
+    </extensions>
+
     <extensionPoints>
         <extensionPoint
             qualifiedName="org.cangnova.cangjie.beforeResolveHighlightingVisitor"

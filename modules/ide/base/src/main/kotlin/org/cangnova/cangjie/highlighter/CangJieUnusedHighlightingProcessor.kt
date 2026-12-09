@@ -52,15 +52,24 @@ import com.intellij.util.Processor
 import org.jetbrains.annotations.Nls
 import org.cangnova.cangjie.analysis.api.CaSession
 import org.cangnova.cangjie.analysis.api.analyze
+import org.cangnova.cangjie.analysis.api.resolution.CaCall
+import org.cangnova.cangjie.analysis.api.resolution.CaCallableMemberCall
+import org.cangnova.cangjie.analysis.api.resolution.CaFunctionValueCall
+import org.cangnova.cangjie.analysis.api.resolution.successfulCallOrNull
 import org.cangnova.cangjie.analysis.api.symbols.CaClassLikeSymbol
 import org.cangnova.cangjie.analysis.api.symbols.CaConstructorSymbol
 import org.cangnova.cangjie.analysis.api.symbols.CaDeclarationSymbol
+import org.cangnova.cangjie.analysis.api.symbols.CaEnumConstructorSymbol
+import org.cangnova.cangjie.analysis.api.symbols.CaFieldSymbol
 import org.cangnova.cangjie.analysis.api.symbols.CaLocalVariableSymbol
 import org.cangnova.cangjie.analysis.api.symbols.CaParameterSymbol
 import org.cangnova.cangjie.analysis.api.symbols.CaPropertySymbol
+import org.cangnova.cangjie.analysis.api.symbols.CaTypeParameterSymbol
+import org.cangnova.cangjie.codeinsight.highlighting.CangJieSemanticHighlightingRules
 import org.cangnova.cangjie.lexer.CjTokens
 import org.cangnova.cangjie.messages.CangJieBundle
 import org.cangnova.cangjie.psi.*
+import org.cangnova.cangjie.psi.psiUtil.getStrictParentOfType
 
 /**
  * 基于仓颉 analysis-api 的未使用声明高亮处理器。
@@ -102,16 +111,24 @@ class CangJieUnusedHighlightingProcessor(private val cjFile: CjFile)  {
     private fun registerLocalReferences(session: CaSession, elements: List<PsiElement>){
         val registerDeclarationAccessVisitor = object : CjVisitorUnit() {
             override fun visitSimpleNameExpression(expression: CjSimpleNameExpression) {
-                if (expression.parent is CjValueArgumentName) {
-                    return
-                }
+                if (expression.parent is CjValueArgumentName) return
+                if (expression !is CjNameReferenceExpression && expression !is CjNameBasicReferenceExpression) return
 
-                val resolvedSymbol = with(session) { expression.resolveToSymbol() }
+                val resolvedSymbol = when (val parent = expression.parent) {
+                    is CjUserType -> {
+                        if (parent.referenceExpression !== expression) return
+                        val typeReference = parent.getStrictParentOfType<CjTypeReference>() ?: return
+                        CangJieSemanticHighlightingRules.resolveSuccessfulSymbol(session, typeReference)
+                    }
+
+                    else -> CangJieSemanticHighlightingRules.resolveSuccessfulSymbol(session, expression)
+                }
 
                 when (resolvedSymbol) {
                     is CaLocalVariableSymbol,
                     is CaParameterSymbol,
-                    is CaPropertySymbol -> refHolder.registerLocalRef((resolvedSymbol as CaDeclarationSymbol).psi)
+                    is CaPropertySymbol,
+                    is CaFieldSymbol -> registerSymbolReference(resolvedSymbol)
                 }
 
                 if (expression.parent is CjThisExpression || expression.parent is CjSuperExpression) {
@@ -119,22 +136,34 @@ class CangJieUnusedHighlightingProcessor(private val cjFile: CjFile)  {
                 }
 
                 when (resolvedSymbol) {
-                    is CaConstructorSymbol -> refHolder.registerLocalRef(resolvedSymbol.psi)
-                    is CaClassLikeSymbol -> refHolder.registerLocalRef((resolvedSymbol as? CaDeclarationSymbol)?.psi)
+                    is CaConstructorSymbol,
+                    is CaEnumConstructorSymbol,
+                    is CaClassLikeSymbol,
+                    is CaTypeParameterSymbol -> registerSymbolReference(resolvedSymbol)
                 }
             }
 
             override fun visitBinaryExpression(expression: CjBinaryExpression) {
-                val resolvedSymbol = with(session) { expression.operationReference.resolveToSymbol() } ?: return
-                refHolder.registerLocalRef((resolvedSymbol as? CaDeclarationSymbol)?.psi)
+                val resolvedSymbol = CangJieSemanticHighlightingRules.resolveSuccessfulSymbol(
+                    session,
+                    expression,
+                ) ?: return
+                registerSymbolReference(resolvedSymbol)
             }
 
             override fun visitCallExpression(expression: CjCallExpression) {
                 val callee = expression.calleeExpression ?: return
                 if (callee is CjLambdaExpression || callee is CjCallExpression) return
 
-                val resolvedSymbol = with(session) { expression.resolveToSymbol() } ?: return
-                refHolder.registerLocalRef((resolvedSymbol as? CaDeclarationSymbol)?.psi)
+                val call = with(session) {
+                    expression.resolveToCall()?.successfulCallOrNull<CaCall>()
+                } ?: return
+                val resolvedSymbol = when (call) {
+                    is CaFunctionValueCall -> call.calleeSymbol
+                    is CaCallableMemberCall<*, *> -> call.partiallyAppliedSymbol.signature.symbol
+                    else -> null
+                } ?: return
+                registerSymbolReference(resolvedSymbol)
             }
 
             override fun visitArrayAccessExpression(expression: CjArrayAccessExpression) {
@@ -149,11 +178,22 @@ class CangJieUnusedHighlightingProcessor(private val cjFile: CjFile)  {
         }
     }
 
+    private fun registerSymbolReference(symbol: org.cangnova.cangjie.analysis.api.symbols.CaSymbol) {
+        val declaration = symbol as? CaDeclarationSymbol ?: return
+        val declarationPsi = declaration.psi ?: return
+        refHolder.registerLocalRef(declarationPsi)
+        // 模式绑定符号的 PSI 指向绑定节点；未使用分析则以外层模式变量作为声明单元。
+        declarationPsi.getStrictParentOfType<CjPatternVariable>()?.let(refHolder::registerLocalRef)
+        if (declarationPsi is CjConstructor<*>) {
+            refHolder.registerLocalRef(declarationPsi.getContainingTypeStatement())
+        }
+    }
+
     private fun collectAndHighlightNamedElements(psiElements: List<PsiElement>, holder: HighlightInfoHolder) {
         val namedElements: MutableList<CjElement> = mutableListOf()
         val namedElementVisitor = object : CjVisitorUnit() {
             override fun visitNamedDeclaration(declaration: CjNamedDeclaration) {
-                namedElements.add(declaration)
+                if (isApplicableByPsi(declaration)) namedElements.add(declaration)
             }
 
             override fun visitPrimaryConstructor(constructor: CjPrimaryConstructor) {
@@ -174,12 +214,8 @@ class CangJieUnusedHighlightingProcessor(private val cjFile: CjFile)  {
         }
 
         JobLauncher.getInstance().invokeConcurrentlyUnderProgress(namedElements, ProgressManager.getGlobalProgressIndicator()) { declaration ->
-            try {
-                analyze(declaration) {
-                    handleDeclaration(declaration, deadCodeInspection!!, deadCodeInfoType!!, deadCodeKey!!, holder)
-                }
-            } catch (_: StackOverflowError) {
-                return@invokeConcurrentlyUnderProgress true
+            analyze(declaration) {
+                handleDeclaration(declaration, deadCodeInspection!!, deadCodeInfoType!!, deadCodeKey!!, holder)
             }
             true
         }
@@ -188,19 +224,15 @@ class CangJieUnusedHighlightingProcessor(private val cjFile: CjFile)  {
     internal fun collectHighlights(holder: HighlightInfoHolder){
         if (!enabled) return
         Divider.divideInsideAndOutsideAllRoots(cjFile, cjFile.textRange, holder.annotationSession.priorityRange, Predicates.alwaysTrue()) { dividedElements ->
-            try {
-                analyze(cjFile) {
-                    val session = this
-                    registerLocalReferences(session, dividedElements.inside())
-                    registerLocalReferences(session, dividedElements.outside())
-                }
-
-                // highlight visible symbols first
-                collectAndHighlightNamedElements(dividedElements.inside(), holder)
-                collectAndHighlightNamedElements(dividedElements.outside(), holder)
-            } catch (_: StackOverflowError) {
-                // analysis-api 在项目结构尚未稳定时可能递归计算依赖；unused 高亮在此场景下直接跳过，避免污染主编辑链路。
+            analyze(cjFile) {
+                val session = this
+                registerLocalReferences(session, dividedElements.inside())
+                registerLocalReferences(session, dividedElements.outside())
             }
+
+            // highlight visible symbols first
+            collectAndHighlightNamedElements(dividedElements.inside(), holder)
+            collectAndHighlightNamedElements(dividedElements.outside(), holder)
             true
         }
     }
@@ -233,9 +265,12 @@ class CangJieUnusedHighlightingProcessor(private val cjFile: CjFile)  {
         holder.add(builder.create())
     }
 
-    private fun isApplicableByPsi(declaration: CjElement): Boolean = when (declaration) {
+    internal fun isApplicableByPsi(declaration: CjElement): Boolean = when (declaration) {
         is CjMainFunction -> false
-        is CjParameter -> !declaration.isFunctionTypeParameter() && !declaration.isIgnoredByName()
+        is CjExtend -> false
+        is CjParameter -> !declaration.isFunctionTypeParameter() &&
+            !declaration.isIgnoredByName() &&
+            !declaration.isOperatorFunctionParameter()
         is CjNamedDeclaration -> !declaration.isIgnoredByName() && !declaration.hasModifier(CjTokens.OVERRIDE_KEYWORD)
         is CjPrimaryConstructor, is CjSecondaryConstructor, is CjEnumConstructor -> true
         else -> false
@@ -275,7 +310,7 @@ class CangJieUnusedHighlightingProcessor(private val cjFile: CjFile)  {
         return false
     }
 
-    private fun getProblemPsiElement(declaration: CjElement): PsiElement? = when (declaration) {
+    internal fun getProblemPsiElement(declaration: CjElement): PsiElement? = when (declaration) {
         is CjNamedDeclaration -> declaration.nameIdentifier ?: declaration
         is CjPrimaryConstructor -> declaration.getConstructorKeyword() ?: declaration
         is CjSecondaryConstructor -> declaration.nameIdentifier ?: declaration.getConstructorKeyword() ?: declaration
@@ -319,6 +354,9 @@ class CangJieUnusedHighlightingProcessor(private val cjFile: CjFile)  {
     }
 
     private fun CjNamedDeclaration.isIgnoredByName(): Boolean = nameIdentifier?.text == "_"
+
+    private fun CjParameter.isOperatorFunctionParameter(): Boolean =
+        getStrictParentOfType<CjNamedFunction>()?.hasModifier(CjTokens.OPERATOR_KEYWORD) == true
 }
 
 class CangJieRefsHolder(private val containingFile: CjFile) {
@@ -333,11 +371,6 @@ class CangJieRefsHolder(private val containingFile: CjFile) {
     fun isUsedLocally(declaration: CjElement): Boolean {
         if (localRefs.contains(declaration)) {
             return true
-        }
-
-        if (declaration is CjClass) {
-            return declaration.primaryConstructor?.let(localRefs::contains) == true ||
-                declaration.secondaryConstructors.any(localRefs::contains)
         }
 
         return false

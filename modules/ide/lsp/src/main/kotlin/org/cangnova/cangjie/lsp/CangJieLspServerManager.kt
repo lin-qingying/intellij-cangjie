@@ -25,10 +25,12 @@
 package org.cangnova.cangjie.lsp
 
 import com.intellij.execution.configurations.GeneralCommandLine
+import com.intellij.execution.ExecutionException
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfo
-import java.io.File
 import com.intellij.util.io.systemIndependentPath
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
 import java.nio.file.Files
@@ -43,53 +45,14 @@ import java.nio.file.Paths
 class CangJieLspServerManager(private val project: Project) {
 
     companion object {
-        private const val LSP_DIR: String = ".cangjie/lsp"
-        private const val LSP_SERVER_NAME: String = "LSPServer"
+        private const val OFFICIAL_LSP_SERVER_NAME: String = "LSPServer"
+        private const val SDK_LSP_DIRECTORY: String = "tools/bin"
         private const val LOG_DIR: String = ".idea/log"
-        private const val SDK_LSP_PATH: String = "tools/bin/LSPServer"
+        private const val NOTIFICATION_GROUP: String = "CangJie LSP"
 
         fun getInstance(project: Project): CangJieLspServerManager {
             return project.getService(CangJieLspServerManager::class.java)
         }
-    }
-
-    /**
-     * 获取 LSP 服务器的完整路径
-     * 优先使用项目 SDK 中的 LSP 服务器
-     *
-     * @return LSP 服务器可执行文件的路径
-     * @throws IllegalStateException 如果未配置项目 SDK 或找不到 LSP 服务器
-     */
-    private fun getLspServerPath(): String {
-        val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk()
-            ?: throw IllegalStateException("项目未配置 SDK,请先配置仓颉 SDK")
-
-        val sdkLspPath = Paths.get(sdk.homePath.systemIndependentPath, SDK_LSP_PATH)
-        val systemSpecificPath = sdkLspPath.toSystemSpecificPath()
-
-        return if (Files.exists(systemSpecificPath)) {
-            systemSpecificPath.toString()
-        } else {
-            // 回退到用户目录下的 LSP 服务器
-            val fallbackPath = getUserHomeLspPath()
-            if (Files.exists(fallbackPath)) {
-                fallbackPath.toString()
-            } else {
-                throw IllegalStateException(
-                    "找不到 LSP 服务器。已检查:\n" +
-                            "1. SDK 路径: $systemSpecificPath\n" +
-                            "2. 用户目录: $fallbackPath"
-                )
-            }
-        }
-    }
-
-    /**
-     * 获取用户目录下的 LSP 服务器路径
-     */
-    private fun getUserHomeLspPath(): Path {
-        val fileName = if (SystemInfo.isWindows) "$LSP_SERVER_NAME.exe" else LSP_SERVER_NAME
-        return Paths.get(System.getProperty("user.home"), LSP_DIR, fileName)
     }
 
     /**
@@ -103,133 +66,50 @@ class CangJieLspServerManager(private val project: Project) {
         return logPath
     }
 
-    /**
-     * 获取工作目录
-     * 优先使用 SDK 主目录,否则使用 LSP 服务器所在目录
-     */
-    private fun getWorkingDirectory(): String {
+    /** 官方服务器随仓颉 SDK 发布，并依赖 SDK 中的工具和运行时库。 */
+    private fun getOfficialLspServerPath(): Path {
         val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk()
-        return sdk?.homePath?.systemIndependentPath
-            ?: getUserHomeLspPath().parent.toAbsolutePath().toString()
+            ?: throw IllegalStateException("项目未配置仓颉 SDK")
+        val executableName = if (SystemInfo.isWindows) "$OFFICIAL_LSP_SERVER_NAME.exe" else OFFICIAL_LSP_SERVER_NAME
+        val serverPath = Paths.get(sdk.homePath.systemIndependentPath, SDK_LSP_DIRECTORY, executableName)
+        check(Files.isRegularFile(serverPath)) {
+            "仓颉 SDK 中缺少官方语言服务器：$serverPath"
+        }
+        return serverPath
     }
 
-    /**
-     * 构建 LSP 服务器命令行
-     *
-     * @return 配置好的命令行对象
-     */
+    /** 启动 SDK 内的官方仓颉 LSPServer，并保留其所需的 SDK 环境。 */
     fun getCommandLine(): GeneralCommandLine {
-        val logPath = ensureLogDirectory()
-        val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk()
+        return try {
+            val logPath = ensureLogDirectory()
+            val sdk = checkNotNull(CjProjectSdkConfig.getInstance(project).getProjectSdk())
+            val serverPath = getOfficialLspServerPath()
 
-        return GeneralCommandLine().apply {
-            withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
-            withCharset(Charsets.UTF_8)
-
-            // 设置可执行文件路径
-            exePath = getLspServerPath()
-
-            // 设置工作目录
-            setWorkDirectory(this@CangJieLspServerManager.getWorkingDirectory())
-
-            // 添加 SDK 环境变量
-            sdk?.let { withEnvironment(it.getEnvironment()) }
-
-            // 配置参数
-            addParameter("src")
-            addParameter("--enable-log=true")
-            addParameter("--log-path=${logPath.toAbsolutePath()}")
+            GeneralCommandLine().apply {
+                withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
+                withCharset(Charsets.UTF_8)
+                exePath = serverPath.toString()
+                addParameter("--enable-log=true")
+                addParameter("--log-path=${logPath.toAbsolutePath()}")
+                setWorkDirectory(sdk.homePath.systemIndependentPath)
+                withEnvironment(sdk.getEnvironment())
+            }
+        } catch (failure: Exception) {
+            reportStartupFailure("官方仓颉 LSPServer 无法启动。", failure)
+            throw ExecutionException("官方仓颉 LSPServer 无法启动。", failure)
         }
     }
 
-    /**
-     * 获取 IDE 运行时的 java 可执行文件路径（通常为 JBR）
-     */
-    fun getJavaExecutableFromIde(): String {
-        val javaHome = System.getProperty("java.home")
-        val javaBin = if (SystemInfo.isWindows) "java.exe" else "java"
-        return File(javaHome, "bin${File.separator}$javaBin").absolutePath
-    }
-
-    /**
-     * 获取项目 SDK 中的 java 可执行文件路径（如果项目配置了 SDK）
-     */
-    fun getJavaExecutableFromProjectSdk(): String? {
-        val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk() ?: return null
-        val javaBin = if (SystemInfo.isWindows) "java.exe" else "java"
-        return Paths.get(sdk.homePath.systemIndependentPath, "bin", javaBin).toString()
-    }
-
-    /**
-     * 基于安装目录中的 jar 包直接启动 LSP
-     * 使用 IDE 运行时的 java 启动
-     * 设置 UTF-8 编码，classpath 和主类
-     */
-    fun getCommandLineForJar(): GeneralCommandLine {
-        val logPath = ensureLogDirectory()
-
-        // 使用 IDE 运行时的 java
-        val javaExe = getJavaExecutableFromIde()
-
-        // 固定的安装目录 lib 路径
-        val libDir = "D:\\code\\intellij\\cangjie\\lsp\\build\\install\\lsp\\lib\\*"
-
-        // 获取项目 SDK 以添加环境变量
-        val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk()
-
-        return GeneralCommandLine().apply {
-            withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
-            withCharset(Charsets.UTF_8)
-
-            exePath = javaExe
-
-            // 设置系统属性
-            addParameter("-Dfile.encoding=UTF-8")
-            addParameter("-Dstdout.encoding=UTF-8")
-            addParameter("-Dstderr.encoding=UTF-8")
-
-            // 设置 classpath
-            addParameter("-cp")
-            addParameter(libDir)
-
-            // 主类
-            addParameter("org.cangnova.cangjie.lsp.CangjieLspServerLauncherKt")
-
-            // 程序参数
-            addParameter("--enable-log=true")
-            addParameter("--log-path=${logPath.toAbsolutePath()}")
-
-            // 工作目录
-            setWorkDirectory(this@CangJieLspServerManager.getWorkingDirectory())
-
-            // 设置 JAVA_HOME 环境变量为 IDE 运行时
-            withEnvironment("JAVA_HOME", System.getProperty("java.home"))
-
-            // 添加项目 SDK 的环境变量
-            sdk?.let { withEnvironment(it.getEnvironment()) }
-        }
-    }
-}
-
-/**
- * 扩展函数:将路径转换为系统特定格式
- */
-private fun Path.toSystemSpecificPath(): Path {
-    return if (SystemInfo.isWindows) {
-        Paths.get(this.toString().replace("/", "\\") + ".exe")
-    } else {
-        this
-    }
-}
-
-/**
- * 扩展函数:将字符串路径转换为系统特定格式
- */
-fun String.toSystemPath(): String {
-    return if (SystemInfo.isWindows) {
-        this.replace("/", "\\") + ".exe"
-    } else {
-        this
+    /** 启动失败时保留 LSP 选择，并向用户显示具体原因。 */
+    fun reportStartupFailure(message: String, cause: Throwable? = null) {
+        NotificationGroupManager.getInstance()
+            .getNotificationGroup(NOTIFICATION_GROUP)
+            .createNotification(
+                "仓颉 LSP 启动失败",
+                cause?.message?.takeIf(String::isNotBlank) ?: message,
+                NotificationType.ERROR,
+            )
+            .notify(project)
     }
 }
 
