@@ -309,6 +309,22 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
         assertContains(text, "inline greeting text")
     }
 
+    fun testLocalVariableQuickDocKeepsLocalModifierColored() {
+        val html = configureAndRender(
+            """
+            func localDemo(): Int64 {
+                let localValue = 1
+                return local<caret>Value
+            }
+            """.trimIndent(),
+        )
+
+        assertNotNull(html)
+        assertContains(html!!, "localValue")
+        // `local` 前缀必须带语义标注（span），不能是裸文本。
+        assertContains(html, "local</span>")
+    }
+
     private fun configureAndRender(text: String, isDeclarationFile: Boolean = false): String? {
         if (isDeclarationFile) {
             myFixture.configureByText(CangJieDeclarationFileType, text)

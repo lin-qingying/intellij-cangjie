@@ -20,8 +20,10 @@ import org.cangnova.cangjie.psi.CjBasicType
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjNameReferenceExpression
 import org.cangnova.cangjie.psi.CjNamedDeclaration
+import org.cangnova.cangjie.psi.CjParameter
 import org.cangnova.cangjie.psi.CjTypeStatement
 import org.cangnova.cangjie.psi.CjTypeReference
+import org.cangnova.cangjie.idea.references.mainReference
 import org.cangnova.cangjie.test.CANGJIE_WITH_STDLIB
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
 import org.cangnova.cangjie.test.ProjectDescriptorKind
@@ -92,6 +94,41 @@ class CangJieReferenceBindingTest : CangJieLightCodeInsightFixtureTestCase() {
         assertContains(plainText, "Returns greeting.")
     }
 
+    fun testNamedArgumentLabelProvidesParameterNavigationAndDocumentation() {
+        myFixture.configureByText(
+            "namedArgumentBinding.cj",
+            """
+            package sample.binding
+
+            func a(repeat!: Int64) {}
+
+            func useA() {
+                a(<caret>repeat: 0)
+            }
+            """.trimIndent(),
+        )
+
+        val caretElement = requireNotNull(myFixture.file.findElementAt(myFixture.editor.caretModel.offset))
+        val argumentName = caretElement.parentsWithSelf()
+            .filterIsInstance<CjNameReferenceExpression>()
+            .firstOrNull { it.referencedName == "repeat" }
+            ?: error("Cannot find the `repeat` named-argument reference at the caret.")
+        val resolution = ApplicationManager.getApplication().executeOnPooledThread(
+            Callable {
+                project.runReadActionInSmartMode {
+                    val target = argumentName.mainReference.resolve()
+                    target to (target as? CjParameter)?.name
+                }
+            },
+        ).get()
+        assertTrue(resolution.first is CjParameter, "`repeat:` 必须解析到函数形参；target=${resolution.first}")
+        assertEquals("repeat", resolution.second)
+
+        val html = renderDocumentationAtCaret()
+        assertNotNull(html, "命名实参标签必须提供形参 Quick Documentation。")
+        assertContains(documentationPlainText(html!!), "repeat !: Int64")
+    }
+
     @ProjectDescriptorKind(CANGJIE_WITH_STDLIB)
     fun testSourceReferenceToCjoProvidesTargetAndDocumentation() {
         myFixture.configureByText(
@@ -118,7 +155,7 @@ class CangJieReferenceBindingTest : CangJieLightCodeInsightFixtureTestCase() {
     }
 
     @ProjectDescriptorKind(CANGJIE_WITH_STDLIB)
-    fun testFieldBasicTypeReferenceDoesNotProvideTargetOrDocumentation() {
+    fun testFieldBasicTypeProvidesDocumentationWithoutReferenceTarget() {
         myFixture.configureByText(
             "fieldBasicTypeBinding.cj",
             """
@@ -133,7 +170,10 @@ class CangJieReferenceBindingTest : CangJieLightCodeInsightFixtureTestCase() {
         assertTrue(referenceSymbolsAtCaret().isEmpty(), "基本类型不是可导航声明，不能暴露 reference symbol target。 ${referenceDebugSnapshotAtCaret()}")
 
         val html = renderDocumentationAtCaret()
-        assertTrue(html == null, "基本类型没有可导航声明，不应生成 Quick Documentation target。 ${referenceDebugSnapshotAtCaret()}")
+        assertNotNull(html, "基本类型虽没有可导航引用，仍必须显示 Quick Documentation。 ${referenceDebugSnapshotAtCaret()}")
+        val plainText = documentationPlainText(html)
+        assertContains(plainText, "Int64")
+        assertContains(plainText, "Signed 64-bit integer")
     }
 
     fun testInterfaceMemberTypeParameterReferenceRemainsResolvable() {
