@@ -32,46 +32,6 @@ plugins {
     id("org.jetbrains.intellij.platform.settings") version "2.19.0"
     id("org.gradle.toolchains.foojay-resolver-convention") version "0.5.0"
 }
-// 工作树通过显式路径接入上游；普通 checkout 保留相邻主仓库的默认布局。
-val cangjieUpstreamRoot = file(
-    providers.gradleProperty("cangjie.upstream.root")
-        .orElse(providers.environmentVariable("CANGJIE_UPSTREAM_ROOT"))
-        .orElse("..")
-        .get()
-).canonicalFile
-if (!cangjieUpstreamRoot.resolve("settings.gradle.kts").isFile) {
-    throw GradleException(
-        "Cangjie upstream settings.gradle.kts not found in $cangjieUpstreamRoot. " +
-            "Set -Pcangjie.upstream.root=<upstream-checkout> or CANGJIE_UPSTREAM_ROOT."
-    )
-}
-
-includeBuild(cangjieUpstreamRoot) {
-    dependencySubstitution {
-        // flatbuffers 生成物：宏 LSP 协议（MacroMsgFormat）的 Kotlin 源码由上游
-        // `:flatbuffers-gen` 从 .fbs 生成并入库，宿主侧只消费，不复制。
-        substitute(module("org.cangnova.cangjie:flatbuffers-gen"))
-            .using(project(":flatbuffers-gen"))
-        // 宏语义构造直接复用上游协议执行器；从同一 composite build 解析，避免 IDE 插件
-        // 为该一方模块依赖私有 Maven 仓库凭据。
-        substitute(module("org.cangnova.cangjie:macro-process"))
-            .using(project(":macro:macro-process"))
-        substitute(module("org.cangnova.cangjie:cangjie-frontend-common-for-ide"))
-            .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-common-for-ide-module"))
-        substitute(module("org.cangnova.cangjie:cangjie-frontend-psi-for-ide"))
-            .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-psi-for-ide-module"))
-        substitute(module("org.cangnova.cangjie:cangjie-frontend-code-insight-for-ide"))
-            .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-code-insight-for-ide-module"))
-        substitute(module("org.cangnova.cangjie:cangjie-frontend-cfir-for-ide"))
-            .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-cfir-for-ide-module"))
-        substitute(module("org.cangnova.cangjie:cangjie-frontend-analysis-api-for-ide"))
-            .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-analysis-api-for-ide-module"))
-        substitute(module("org.cangnova.cangjie:cangjie-frontend-analysis-api-cfir-for-ide"))
-            .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-analysis-api-cfir-for-ide-module"))
-        substitute(module("org.cangnova.cangjie:cangjie-frontend-analysis-api-standalone-for-ide"))
-            .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-analysis-api-standalone-for-ide-module"))
-    }
-}
 rootProject.name = "intellij-cangjie"
 
 buildCache {
@@ -110,13 +70,6 @@ dependencyResolutionManagement {
     repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
 
     repositories {
-        // 优先解析本地发布产物，支持与主仓库联调：
-        // 1. 所选上游的 build/repo 是 cangjie 根工程默认 publish 落盘的位置
-        // 2. mavenLocal() 兼容显式执行 publishToMavenLocal 的场景
-        maven {
-            url = uri(cangjieUpstreamRoot.resolve("build/repo"))
-        }
-        mavenLocal()
         mavenCentral()
         maven { url = uri("https://maven.pkg.jetbrains.space/kotlin/p/kotlin/kotlin-dependencies") }
         maven {
@@ -145,6 +98,9 @@ dependencyResolutionManagement {
         maven {
             name = "CangJieGitHubPackages"
             url = uri(githubPackagesRepoUrl)
+            content {
+                includeGroup("org.cangnova.cangjie")
+            }
             credentials {
                 username = resolvedGitHubPackagesUsername
                 password = resolvedGitHubPackagesToken

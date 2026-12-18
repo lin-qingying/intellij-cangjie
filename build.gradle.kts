@@ -18,6 +18,13 @@ subprojects {
     version = rootProject.version
 }
 
+allprojects {
+    configurations.configureEach {
+        // dev-SNAPSHOT 是移动发布通道；每次构建都检查 Packages 中的新快照。
+        resolutionStrategy.cacheChangingModulesFor(0, "seconds")
+    }
+}
+
 val intellijPlatformDependencies = dependencies.extensions
     .getByType(IntelliJPlatformDependenciesExtension::class.java)
 val pluginModulePaths = listOf(
@@ -54,6 +61,7 @@ dependencies {
     runtimeOnly(libs.cangjieAnalysisApiForIde)
     runtimeOnly(libs.cangjieAnalysisApiCfirForIde)
     runtimeOnly(libs.cangjieAnalysisApiStandaloneForIde)
+    runtimeOnly(libs.cangjieMacroForIde)
     runtimeOnly(libs.bundles.jackson)
     runtimeOnly(libs.toml4j)
     runtimeOnly(libs.jansi)
@@ -76,7 +84,7 @@ dependencies {
     testImplementation(libs.cangjieAnalysisApiCfirForIde)
     testImplementation(libs.cangjieAnalysisApiStandaloneForIde)
     // 宿主插件的宏语义集成测试注入协议级 MacroExecutor，而不是调用外部 server。
-    testImplementation(libs.cangjieMacroProcess)
+    testImplementation(libs.cangjieMacroForIde)
 }
 
 

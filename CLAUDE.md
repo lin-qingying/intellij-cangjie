@@ -24,7 +24,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## 项目概述
 
 这是基于 IntelliJ Platform Gradle Plugin 2.x 的仓颉语言 **host plugin**（IDE 宿主插件）。
-仓库**不再承载本地 PSI / Parser / Analysis 实现**——这些能力由相邻主仓库 `../` 的一方模块提供，本仓库通过 `includeBuild("../")` 与 dependency substitution 接入，只负责 IDE 集成壳、产品装配、扩展点接线。
+仓库**不承载本地 PSI / Parser / Analysis 实现**——这些能力由主仓库构建并发布为 Maven 工件，本仓库只从 GitHub Packages 消费发布版本，负责 IDE 集成壳、产品装配和扩展点接线。构建不依赖相邻主仓库 checkout。
 
 **关键技术栈**：
 
@@ -73,16 +73,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **构建逻辑**
 - `build-logic/` — Gradle convention plugins（独立 included build）
 
-## 主仓库接入
+## 主仓库发布工件
 
-`settings.gradle.kts` 通过 `includeBuild("../")` 把主仓库源码接入，并对若干工件做 dependency substitution：
+`settings.gradle.kts` 通过 GitHub Packages 解析主仓库 Maven 工件；开发版本由 `gradle/libs.versions.toml` 中的 `cangjie = "dev-SNAPSHOT"` 指定。当前依赖包括 common、PSI、code insight、CFIR、Analysis API 和 macro IDE 门面工件。
 
-- `org.cangnova.cangjie:cangjie-frontend-common-for-ide` → `:prepare:ide-plugin-dependencies-module:cangjie-frontend-common-for-ide-module`
-- `cangjie-frontend-psi-for-ide` → 对应的 `-module` 工件
-- `cangjie-frontend-cfir-for-ide` → 对应的 `-module` 工件
-- `cangjie-frontend-analysis-api-for-ide` / `cangjie-frontend-analysis-api-cfir-for-ide` / `cangjie-frontend-analysis-api-standalone-for-ide` → 对应的 `-module` 工件
-
-这意味着：**修改主仓库 PSI / CFIR / Analysis API 代码后，不需要先发布工件，本仓库 Gradle 同步会直接拿到最新源码产物**。
+本仓库不做源码替换。主仓库接口变更须先完成主仓库验证并发布新工件，再由此仓库消费该发布版本。
 
 ## 常用开发命令
 
@@ -119,12 +114,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 CI=true ./gradlew test                                  # CI 模式（启用失败重试）
 ```
 
-### 上游联动
+### 上游工件更新
 
-由于 `includeBuild("../")`，主仓库的 Kotlin 修改会被 Gradle 同步自动捕获。如果遇到符号找不到 / API 未更新：
+如果主仓库刚发布的快照没有被解析：
 
-1. 先在主仓库定向编译相关模块：`./gradlew :cfir:cfir-tree:compileKotlin`（在主仓库根目录执行）
-2. 再回本仓库 Gradle 同步或重新 `runIde`
+1. 确认主仓库 `publish-dev` 成功，并且版本目录使用 `dev-SNAPSHOT`。
+2. 在本仓库执行 `./gradlew --refresh-dependencies` 后重新同步或运行 `runIde`。
 
 ## 插件配置系统
 
@@ -196,7 +191,7 @@ val message = CangJieBundle.message("key.in.properties")
 - **IntelliJ Platform LSP API**：2025.3 起统一 IntelliJ IDEA 免费层可用；官方开源构建不含该模块
 - **Jackson**：TOML / JSON 解析
 
-主仓库工件通过 dependency substitution 接入（见上文）。
+主仓库 IDE 依赖通过 GitHub Packages 发布工件接入（见上文）。
 
 ## 调试
 
@@ -217,12 +212,13 @@ val message = CangJieBundle.message("key.in.properties")
 
 - 删除 `.gradle/` 和 `build/` 重新导入
 - 检查 `gradle.properties` 中 `platformVersion` 是否与 `gradle-<version>.properties` 匹配
-- GitHub Packages 凭据缺失：`GITHUB_PACKAGES_USERNAME` / `GITHUB_PACKAGES_TOKEN` 需要在 `~/.gradle/gradle.properties` 或环境变量中提供（用于解析上游发布工件）
+- GitHub Packages 凭据缺失：`GITHUB_PACKAGES_USERNAME` / `GITHUB_PACKAGES_TOKEN` 需要在 `~/.gradle/gradle.properties` 或环境变量中提供
 
-### 主仓库变更未生效
+### 主仓库工件未更新
 
-- 在主仓库根目录定向编译相关模块
-- 本仓库 Gradle 同步
+- 确认主仓库发布工作流成功
+- 确认 `gradle/libs.versions.toml` 指向要消费的版本
+- 运行 `./gradlew --refresh-dependencies` 后重新同步
 
 ### 插件无法加载
 

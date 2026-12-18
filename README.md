@@ -2,7 +2,7 @@
 
 [中文文档](README.zh-CN.md)
 
-A Cangjie language host plugin for IntelliJ-based IDEs. It packages IntelliJ extension wiring, project and toolchain integration, run/debug support, and editor-facing integration while consuming the Cangjie frontend from the adjacent main repository.
+A Cangjie language host plugin for IntelliJ-based IDEs. It packages IntelliJ extension wiring, project and toolchain integration, run/debug support, and editor-facing integration while consuming published Cangjie frontend artifacts from GitHub Packages.
 
 [Get it from JetBrains Marketplace](https://plugins.jetbrains.com/plugin/26907-cangjie)
 
@@ -54,9 +54,11 @@ For detailed project structure, see [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md)
 
 ## Development Guide
 
+The main repository publishes the IDE dependency facades. This checkout consumes their latest development snapshots through `dev-SNAPSHOT` and does not require a main-repository source checkout.
+
 ### Building the Project
 
-The settings build requires `GITHUB_PACKAGES_USERNAME` and `GITHUB_PACKAGES_TOKEN` as Gradle properties or environment variables. The project includes the adjacent main repository and substitutes its IDE-facing frontend modules from source.
+The settings build requires `GITHUB_PACKAGES_USERNAME` and `GITHUB_PACKAGES_TOKEN` as Gradle properties or environment variables. Cangjie dependencies resolve from GitHub Packages at the `dev-SNAPSHOT` coordinate configured in `gradle/libs.versions.toml`; this checkout builds independently of the main repository.
 
 ```bash
 # Full build

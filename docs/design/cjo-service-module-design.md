@@ -1,6 +1,6 @@
 # CJO service integration
 
-`.cjo` is a main-repository format and service boundary. The IntelliJ host plugin must consume CJO-facing contracts from the substituted frontend dependencies instead of maintaining a parallel metadata registry or deserializer.
+`.cjo` is a main-repository format and service boundary. The IntelliJ host plugin must consume CJO-facing contracts from the published IDE facade artifacts instead of maintaining a parallel metadata registry or deserializer.
 
 ## Ownership
 
@@ -15,7 +15,7 @@ The host can cache IntelliJ presentation objects in accordance with IntelliJ Pla
 
 ## Integration rules
 
-- Depend on the IDE-facing frontend artifacts declared in the version catalog and substituted in `settings.gradle.kts`.
+- Depend on the published IDE-facing frontend artifacts declared in the version catalog.
 - Route binary-format and symbol-resolution changes to the main repository first.
 - Keep IntelliJ services focused on project lifecycle, navigation, editors, and extension registration.
 
@@ -23,4 +23,4 @@ The host can cache IntelliJ presentation objects in accordance with IntelliJ Pla
 
 - [Binary stub integration](binary-stub-building-design.md)
 - [Host / upstream responsibility matrix](../host-upstream-responsibility-matrix.md)
-- [Main-repository architecture](../../../docs/project-architecture-diagram.md)
+- [Main-repository architecture](https://github.com/lin-qingying/cangjie/blob/main/docs/guide/project-architecture-diagram.md)
