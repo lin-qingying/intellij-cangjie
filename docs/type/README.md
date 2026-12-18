@@ -1,8 +1,8 @@
 # 类型系统参考
 
-`intellij-ide` 是 IntelliJ Platform host plugin，不在本子项目中实现仓颉类型解析或推断。类型模型、CFIR resolve 和 Analysis API 由相邻主仓库通过 `includeBuild("../")` 提供。
+`intellij-ide` 是 IntelliJ Platform host plugin，不在本仓库中实现仓颉类型解析或推断。类型模型、CFIR resolve 和 Analysis API 由主仓库实现并作为 GitHub Packages Maven 工件发布。
 
-本目录保留的页面用于阅读官方仓颉编译器类型系统与设计术语；它们不描述本子项目的本地实现状态，也不能替代主仓库的[编译阶段](../../../docs/cjfir-compiler-stages.md)、[模块目录](../../../docs/module-catalog.md)或官方语言资料。
+本目录保留的页面用于阅读官方仓颉编译器类型系统与设计术语；它们不描述本子项目的本地实现状态，也不能替代主仓库的[编译阶段](https://github.com/lin-qingying/cangjie/blob/main/docs/guide/cjfir-compiler-stages.md)、[模块目录](https://github.com/lin-qingying/cangjie/blob/main/docs/architecture/module-catalog.md)或官方语言资料。
 
 ## 文档结构
 

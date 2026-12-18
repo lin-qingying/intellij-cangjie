@@ -14,7 +14,7 @@ dependencies {
     testFixturesImplementation(project(":modules:ide:base"))
     testFixturesImplementation(project(":modules:domain:project-model"))
     testFixturesImplementation(project(":modules:domain:toolchain"))
-    testFixturesApi("org.cangnova.cangjie:cangjie-frontend-test-infrastructure:${providers.gradleProperty("cangjieVersion").get()}")
+    testFixturesApi(libs.cangjieFrontendTestInfrastructure)
     testFixturesImplementation(libs.cangjieCommonForIde)
     testFixturesImplementation(libs.cangjiePsiForIde)
     testFixturesImplementation(libs.cangjieCfirForIde)

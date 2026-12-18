@@ -35,24 +35,17 @@ dependencies {
     // 编译期 JNA API 与 foundation 模块保持 5.14.0 一致；运行期使用 IntelliJ 261 宿主类加载器提供的 JNA。
     compileOnly("net.java.dev.jna:jna:5.14.0")
     compileOnly("net.java.dev.jna:jna-platform:5.14.0")
-    implementation(libs.cangjieMacroProcess) {
-        // standalone macro-process 使用 JNA 5.17；IDE 插件不携带该版本的 core/platform，
-        // 避免插件类加载器与 IntelliJ 主机拆分 Native、Win32 API 和 jnidispatch.dll。
-        exclude(group = "net.java.dev.jna")
-    }
+    // 宏协议、执行器与 FlatBuffers 生成类型来自主仓库独立发布的 IDE 门面工件。
+    compileOnly(libs.cangjieMacroForIde)
     // 合法 Tokens 转义由 PSI 上下文 annotator 应用共享高亮 key；
     // 宏诊断 K2 quick-fix registrar 依赖 quick-fix 框架 API 与 factory 协议（P2 双轨收敛）。
     compileOnly(libs.cangjieCodeInsightForIde)
-    implementation(libs.flatbuffers.java)
-    // 宏 LSP 协议消息体（`MacroMsgFormat.*`）来自上游 flatbuffers 生成工程，
-    // 由 settings.gradle.kts 的 substitution 指到 `:flatbuffers-gen`。
-    implementation(libs.cangjieFlatbuffersGen)
-
     // 单测是纯逻辑的（失败分类、编译器输出解析、`.macrocall` 锚点对齐），但被测代码会经
     // `CangJieMacroBundle` 取文案，最终落到平台的 `DynamicBundle`——因此测试运行期仍需平台类。
     testImplementation(kotlin("test"))
     // PSI 光标测试归本模块，用共享平台 fixture，保持生产目标选择器的内部边界。
     testImplementation(testFixtures(project(":modules:test-support")))
+    testImplementation(libs.cangjieMacroForIde)
     // 在平台索引初始化前装配生产 stub/type/service 注册，与 IDE base 的模块测试宿主一致。
     add(testHostPluginDescriptorFiles.name,
         project(path = ":modules:test-support", configuration = "testHostPluginDescriptor"))

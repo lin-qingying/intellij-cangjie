@@ -11,14 +11,14 @@ Binary stub construction is implemented by the main repository's Analysis and CJ
 | Stub model and indices | Main repository `:analysis:stubs` |
 | IntelliJ extension registration and product integration | `intellij-ide/` |
 
-Host-side code should depend on the published IDE dependency modules substituted by `settings.gradle.kts`. A feature that needs missing binary metadata must extend the upstream contract rather than add an incompatible host-only binary reader.
+Host-side code should depend on the published IDE dependency artifacts declared in the version catalog. A feature that needs missing binary metadata must extend the upstream contract rather than add an incompatible host-only binary reader.
 
 ## Verification
 
 ```powershell
-# Main repository
-..\gradlew.bat :cfir:cfir-serialization:test
-..\gradlew.bat :analysis:decompiled:test
+# Main repository (run from a separate Cangjie checkout)
+.\gradlew-queue.bat :cfir:cfir-serialization:test
+.\gradlew-queue.bat :analysis:decompiled:test
 
 # IntelliJ host project
 .\gradlew.bat :modules:ide:base:test
@@ -28,4 +28,4 @@ Host-side code should depend on the published IDE dependency modules substituted
 
 - [CJO service integration](cjo-service-module-design.md)
 - [Host architecture](../architecture-host-plugin.md)
-- [Main-repository module catalog](../../../docs/module-catalog.md)
+- [Main-repository module catalog](https://github.com/lin-qingying/cangjie/blob/main/docs/architecture/module-catalog.md)

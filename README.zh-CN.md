@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-适用于 IntelliJ 平台的仓颉语言 host plugin。它负责 IntelliJ 扩展点接线、项目与工具链集成、运行/调试和编辑器侧集成，并从相邻主仓库消费仓颉前端能力。
+适用于 IntelliJ 平台的仓颉语言 host plugin。它负责 IntelliJ 扩展点接线、项目与工具链集成、运行/调试和编辑器侧集成，并从 GitHub Packages 消费已发布的仓颉前端工件。
 
 [从 JetBrains Marketplace 获取](https://plugins.jetbrains.com/plugin/26907-cangjie)
 
@@ -54,9 +54,11 @@
 
 ## 开发指南
 
+主仓库 IDE 门面工件由主仓库的发布工作流维护。本仓库通过 `dev-SNAPSHOT` 坐标消费最新开发版；构建和开发不需要主仓库源码 checkout。
+
 ### 构建项目
 
-settings 构建需要通过 Gradle 属性或环境变量提供 `GITHUB_PACKAGES_USERNAME` 与 `GITHUB_PACKAGES_TOKEN`。项目会 include 相邻主仓库，并从源码替换面向 IDE 的前端依赖。
+settings 构建需要通过 Gradle 属性或环境变量提供 `GITHUB_PACKAGES_USERNAME` 与 `GITHUB_PACKAGES_TOKEN`。仓颉依赖通过 `gradle/libs.versions.toml` 中配置的 `dev-SNAPSHOT` 坐标从 GitHub Packages 解析；本仓库可独立于主仓库构建。
 
 ```bash
 # 完整构建

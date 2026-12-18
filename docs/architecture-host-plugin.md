@@ -14,13 +14,13 @@
 
 ## Upstream boundary
 
-The root Cangjie repository is included as a composite build. Ordinary checkouts default to the adjacent parent directory (`..`). Worktrees can select an upstream checkout with `-Pcangjie.upstream.root=<path>` or `CANGJIE_UPSTREAM_ROOT`; the Gradle property takes precedence, and relative paths are resolved against this host checkout. Settings fail early if the selected directory has no `settings.gradle.kts`. The local Maven repository follows the same upstream root (`build/repo`). No developer-machine path is embedded in the build.
+The host plugin is an independent repository and resolves Cangjie dependencies only from the published GitHub Packages Maven repository. It does not include a neighboring Cangjie checkout, `build/repo`, or Maven Local. The development coordinate is `dev-SNAPSHOT`, configured once through the version catalog; Gradle rechecks changing modules on each build.
 
-Its `:prepare:ide-plugin-dependencies-module:*` projects substitute the frontend artifacts used by the host plugin: common, PSI, code insight, CFIR, and Analysis API dependencies.
+The host consumes the published IDE facades for common, PSI, code insight, CFIR, Analysis API, and macro protocol/execution. These facades are versioned and published by the main repository, so an upstream API change reaches this build only after the publication workflow succeeds.
 
 ### Completion capability: no upstream-change exception
 
-Native CangJie completion is consumed like the other code-insight capabilities: `:modules:ide:base` includes the upstream descriptor `META-INF/code-insight/cangjie-code-insight-completion.xml`, the root plugin declares the artifact as `runtimeOnly`, and the settings substitution resolves it to the `-module` project in source mode. The contributor itself is registered **by the upstream descriptor**, not by this repository.
+Native CangJie completion is consumed like the other code-insight capabilities: `:modules:ide:base` includes the published code-insight descriptor `META-INF/code-insight/cangjie-code-insight-completion.xml`, and the root plugin declares the artifact as `runtimeOnly`. The contributor itself is registered **by the upstream descriptor**, not by this repository.
 
 ### Default completion path and kill switch
 
@@ -39,7 +39,7 @@ The host plugin consumes those capabilities. It must not reintroduce local imple
 
 ## Build boundary
 
-The settings build requires `GITHUB_PACKAGES_USERNAME` and `GITHUB_PACKAGES_TOKEN` through Gradle properties or environment variables. It resolves the composite build first and also configures the local main-repository Maven output, Maven Local, JetBrains repositories, and GitHub Packages.
+The settings build requires `GITHUB_PACKAGES_USERNAME` and `GITHUB_PACKAGES_TOKEN` through Gradle properties or environment variables. It resolves Cangjie artifacts from GitHub Packages and the platform/tool dependencies from their configured repositories.
 
 ```powershell
 # Run from intellij-ide/

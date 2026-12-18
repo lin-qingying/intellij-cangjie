@@ -6,7 +6,7 @@
 
 `intellij-cangjie` 是基于 IntelliJ Platform Gradle Plugin 2.x 的仓颉语言 **host plugin**，为仓颉语言提供 IDE 集成壳（语法高亮、补全、调试、LSP、项目管理、运行配置等）。
 
-仓库**不承载本地 PSI / Parser / Analysis 实现**——这些上游能力由主仓库（`../`，根 `cangjie` 工程）通过 `includeBuild` 与 dependency substitution 提供。
+仓库**不承载本地 PSI / Parser / Analysis 实现**。这些能力由主仓库构建并发布为 Maven 工件，host plugin 只从 GitHub Packages 消费发布版本。
 
 详见 [`docs/architecture-host-plugin.md`](docs/architecture-host-plugin.md)（架构原则）和 [`docs/host-upstream-responsibility-matrix.md`](docs/host-upstream-responsibility-matrix.md)（职责边界）。
 
@@ -105,21 +105,11 @@ intellij-ide/
 
 `build-logic/` 是独立的 included build，承载 Gradle convention plugins，统一所有模块的 Kotlin / Java / IntelliJ Platform 配置。
 
-## 主仓库（上游）接入
+## 主仓库发布工件
 
-`settings.gradle.kts` 通过：
+`settings.gradle.kts` 将 `org.cangnova.cangjie` 工件解析到 GitHub Packages，并配置 IntelliJ Platform 与第三方仓库；不依赖相邻主仓库 checkout、`build/repo` 或 Maven Local。依赖版本集中在 `gradle/libs.versions.toml` 的 `cangjie` 项，开发版使用固定 `dev-SNAPSHOT` 坐标。
 
-```kotlin
-includeBuild("../") {
-    dependencySubstitution {
-        substitute(module("org.cangnova.cangjie:cangjie-frontend-common-for-ide"))
-            .using(project(":prepare:ide-plugin-dependencies-module:cangjie-frontend-common-for-ide-module"))
-        // … psi / cfir / analysis-api / analysis-api-cfir / analysis-api-standalone 同理
-    }
-}
-```
-
-把主仓库 `prepare:ide-plugin-dependencies-module:*` 模块源码直接接入构建。当前替换的工件按以下职责分组：
+host plugin 消费以下主仓库 IDE 门面工件：
 
 - `cangjie-frontend-common-for-ide`
 - `cangjie-frontend-psi-for-ide`
@@ -127,9 +117,10 @@ includeBuild("../") {
 - `cangjie-frontend-analysis-api-for-ide`
 - `cangjie-frontend-analysis-api-cfir-for-ide`
 - `cangjie-frontend-analysis-api-standalone-for-ide`
-- `cangjie-frontend-code-insight-for-ide` 及 formatting、folding、highlighting、refactoring 工件
+- `cangjie-frontend-code-insight-for-ide`
+- `cangjie-frontend-macro-for-ide`
 
-修改主仓库源码后，Gradle 同步即可生效，**无需先发布工件**。
+主仓库 API 修改只有在主仓库通过测试并发布新工件后才会进入本仓库构建。开发版解析为 `dev-SNAPSHOT`；Gradle 对快照依赖使用零秒缓存，让后续构建检查新发布内容。
 
 ## 平台版本支持
 
