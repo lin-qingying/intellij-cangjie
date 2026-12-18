@@ -18,13 +18,6 @@ subprojects {
     version = rootProject.version
 }
 
-allprojects {
-    configurations.configureEach {
-        // dev-SNAPSHOT 是移动发布通道；每次构建都检查 Packages 中的新快照。
-        resolutionStrategy.cacheChangingModulesFor(0, "seconds")
-    }
-}
-
 val intellijPlatformDependencies = dependencies.extensions
     .getByType(IntelliJPlatformDependenciesExtension::class.java)
 val pluginModulePaths = listOf(
