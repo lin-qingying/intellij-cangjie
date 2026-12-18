@@ -134,3 +134,10 @@ include(":modules:ide:debugger-proto")
 include(":modules:ide:macro")
 include(":modules:ide:ux")
 include(":modules:test-support")
+
+// 在每个项目应用插件之前注册快照缓存策略，确保每次构建都检查最新 dev-SNAPSHOT。
+gradle.lifecycle.beforeProject {
+    configurations.configureEach {
+        resolutionStrategy.cacheChangingModulesFor(0, "seconds")
+    }
+}
