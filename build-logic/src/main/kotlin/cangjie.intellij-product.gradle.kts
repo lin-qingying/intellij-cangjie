@@ -9,9 +9,10 @@ import org.gradle.api.artifacts.VersionCatalogsExtension
 import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.bundling.Zip
 import org.gradle.api.tasks.testing.Test
-import org.cangnova.build.intellij.PrepareRunIdeDumpDirectoryTask
-import org.cangnova.build.intellij.CleanIdeUiSandboxesTask
 import org.cangnova.build.intellij.BindIdeUiPathAction
+import org.cangnova.build.intellij.ChangelogRenderer
+import org.cangnova.build.intellij.CleanIdeUiSandboxesTask
+import org.cangnova.build.intellij.PrepareRunIdeDumpDirectoryTask
 import org.cangnova.build.intellij.PrepareUiTestScreenshotPolicyTask
 
 plugins {
@@ -71,6 +72,14 @@ val devPlugins = listOf(
     project.findProperty("psiViewerPlugin")?.toString(),
     project.findProperty("indexViewPlugin")?.toString(),
 ).filterNotNull()
+val resolvedPluginVersion = providers.gradleProperty("pluginVersion")
+    .zip(providers.gradleProperty("versionSuffix").orElse("")) { pluginVersion, versionSuffix ->
+        "$pluginVersion$versionSuffix"
+    }
+    .orElse("0.0.0")
+val changelogMarkdown = providers.fileContents(
+    layout.projectDirectory.file("CHANGELOG.md"),
+).asText.orElse("")
 
 intellijPlatform {
     // 253 平台在 sandbox 启动早期为 dynamic plugin 目录建立 VFS 监听时会触发 LoadingState 违规；
@@ -85,6 +94,11 @@ intellijPlatform {
             project.layout.projectDirectory.file("product/idea-plugin/description.html")
                 .asFile.readText(Charsets.UTF_8).trim()
         }
+        changeNotes.set(
+            changelogMarkdown.zip(resolvedPluginVersion) { markdown, currentVersion ->
+                ChangelogRenderer.renderHtml(markdown, currentVersion)
+            },
+        )
         vendor {
             name = "Lin_Qing_Ying"
             email = "lin17624294976@outlook.com"
@@ -94,6 +108,43 @@ intellijPlatform {
             sinceBuild.set(sinceBuildProp)
             untilBuild.set(untilBuildProp)
         }
+    }
+
+    // 插件签名凭据由环境变量按需注入；未配置时 SignPluginTask 会自动跳过，不阻断发布。
+    signing {
+        certificateChain.set(
+            providers.environmentVariable("CERTIFICATE_CHAIN").filter { it.isNotBlank() },
+        )
+        privateKey.set(
+            providers.environmentVariable("PRIVATE_KEY").filter { it.isNotBlank() },
+        )
+        password.set(
+            providers.environmentVariable("PRIVATE_KEY_PASSWORD").filter { it.isNotBlank() },
+        )
+    }
+
+    // 发布配置统一收口在根宿主插件（:publishPlugin）：
+    // 优先使用 PUBLISH_TOKEN，同时兼容历史环境变量 JETBRAINS_MARKETPLACE_TOKEN；
+    // 发布渠道由 -Pchannel 控制（支持逗号分隔多渠道），未传时默认回退至 default。
+    publishing {
+        token.set(
+            providers.environmentVariable("PUBLISH_TOKEN")
+                .filter { it.isNotBlank() }
+                .orElse(
+                    providers.environmentVariable("JETBRAINS_MARKETPLACE_TOKEN")
+                        .filter { it.isNotBlank() },
+                ),
+        )
+        channels.set(
+            providers.gradleProperty("channel")
+                .orElse("default")
+                .map { raw ->
+                    raw.split(',')
+                        .map(String::trim)
+                        .filter(String::isNotEmpty)
+                        .ifEmpty { listOf("default") }
+                },
+        )
     }
 
     // 对最终分发制品运行 JetBrains Plugin Verifier，供插件兼容性核验使用。
