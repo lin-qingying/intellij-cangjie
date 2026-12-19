@@ -31,6 +31,9 @@ dependencies {
     testImplementation(project(":modules:domain:project-model"))
     testImplementation(project(":modules:domain:package-manager"))
     testImplementation(project(":modules:domain:toolchain"))
+    // test 与 testFixtures 是独立源集；反编译及源码诊断测试直接使用 common / PSI 公共类型。
+    testImplementation(libs.cangjieCommonForIde)
+    testImplementation(libs.cangjiePsiForIde)
     testImplementation(libs.cangjieAnalysisApiForIde)
     // `.cjo` 反编译链（BuiltinsVirtualFileProvider / CjDecompiledFile）随 analysis-api-cfir 分发，
     // testFixtures 已有该依赖，但 test 源集要独立声明，否则反编译相关测试编译不过。

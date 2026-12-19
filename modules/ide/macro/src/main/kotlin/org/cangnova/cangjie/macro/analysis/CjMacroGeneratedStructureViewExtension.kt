@@ -15,11 +15,13 @@ import com.intellij.psi.PsiElement
 import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirResolvableModuleSession
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionCache
-import org.cangnova.cangjie.cfir.declarations.CfirClassLikeDeclaration
+import org.cangnova.cangjie.cfir.declarations.CfirClassDeclaration
 import org.cangnova.cangjie.cfir.declarations.CfirDeclaration
+import org.cangnova.cangjie.cfir.declarations.CfirExtend
 import org.cangnova.cangjie.cfir.psi
 import org.cangnova.cangjie.psi.CjClassLikeDeclaration
 import org.cangnova.cangjie.psi.CjElement
+import org.cangnova.cangjie.psi.CjExtend
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.source.psiOrNull
 
@@ -39,7 +41,8 @@ internal class CjMacroGeneratedStructureViewExtension : StructureViewExtension {
         val snapshot = macroSnapshot(file) ?: return null
         val declarations = when (parent) {
             is CjFile -> snapshot.fileForSource(file)?.declarations.orEmpty()
-            is CjClassLikeDeclaration -> snapshot.classifiersForSource(parent).flatMap { it.declarations }
+            is CjExtend -> snapshot.declarationsForSource(parent).flatMap { it.structureViewDeclarations() }
+            is CjClassLikeDeclaration -> snapshot.classifiersForSource(parent).flatMap { it.structureViewDeclarations() }
 
             else -> return null
         }
@@ -71,6 +74,16 @@ internal class CjMacroGeneratedStructureViewExtension : StructureViewExtension {
     }
 }
 
+/**
+ * 按 CFIR 声明的真实容器能力读取大纲子节点。
+ * class/interface/struct/enum 与 extend 拥有子声明，typealias 等声明是叶子节点。
+ */
+private fun CfirDeclaration.structureViewDeclarations(): List<CfirDeclaration> = when (this) {
+    is CfirClassDeclaration -> declarations
+    is CfirExtend -> declarations
+    else -> emptyList()
+}
+
 /** 展示宏生成声明的结构树项；点击时跳回生成来源的宏调用。 */
 private class CjMacroGeneratedStructureTreeElement(
     private val declaration: CfirDeclaration,
@@ -92,7 +105,7 @@ private class CjMacroGeneratedStructureTreeElement(
     }
 
     override fun getChildren(): Array<TreeElement> =
-        ((declaration as? CfirClassLikeDeclaration)?.declarations.orEmpty())
+        declaration.structureViewDeclarations()
             .mapNotNull { child -> child.toGeneratedTreeElement(registry) }
             .toTypedArray()
 

@@ -1,3 +1,4 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
@@ -18,7 +19,7 @@ val isCI = System.getenv("CI") != null
 
 tasks.withType<KotlinCompile>().configureEach {
     compilerOptions {
-        freeCompilerArgs.add("-Xjvm-default=all")
+        jvmDefault.set(JvmDefaultMode.NO_COMPATIBILITY)
         freeCompilerArgs.add("-Xcontext-parameters")
         // 上游 for-ide 依赖包含 prerelease Kotlin 元数据，统一放开检查以保证整仓可编译。
         freeCompilerArgs.add("-Xskip-prerelease-check")
