@@ -44,6 +44,7 @@ class CangJieDecompiledRenderingTest : CangJieLightCodeInsightFixtureTestCase() 
             fqName = null,
             hasBlockBody = true,
             hasBody = true,
+            hasEmptyBlockBody = false,
             hasTypeParameterListBeforeFunctionName = false,
             origin = null,
         )

@@ -50,4 +50,6 @@ dependencies {
     testImplementation(libs.cangjieAnalysisApiForIde)
     testImplementation(libs.cangjieAnalysisApiCfirForIde)
     testImplementation(libs.cangjieAnalysisApiStandaloneForIde)
+    // 宏高亮测试直接实现宏语义引擎 SPI；该合同由独立宏门面提供。
+    testImplementation(libs.cangjieMacroForIde)
 }
