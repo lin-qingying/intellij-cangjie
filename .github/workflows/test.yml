@@ -3,10 +3,10 @@ name: Tests
 on:
   push:
     branches:
-      - cfir-new
+      - main
   pull_request:
     branches:
-      - cfir-new
+      - main
   workflow_dispatch:
 
 concurrency:
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   test:
-    # 将此检查项（Run Tests）配置为 cfir-new 分支保护规则中的 Required Status Check，作为 PR 合并前提。
+    # 将此检查项（Run Tests）配置为 main 分支保护规则中的 Required Status Check，作为 PR 合并前提。
     name: Run Tests
     runs-on: ubuntu-latest
     timeout-minutes: 60
