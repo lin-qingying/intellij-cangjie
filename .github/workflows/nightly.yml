@@ -1,76 +1,158 @@
-# GitHub Actions Workflow created for handling the release process based on the draft release prepared with the Build workflow.
-# Running the publishPlugin task requires all following secrets to be provided: PUBLISH_TOKEN, PRIVATE_KEY, PRIVATE_KEY_PASSWORD, CERTIFICATE_CHAIN.
-# See https://plugins.jetbrains.com/docs/intellij/plugin-signing.html for more information.
+# 夜间发布工作流：
+# - 定时触发（每日 UTC 01:00 / 北京时间 09:00）自动检测默认分支是否有新提交，有变更时构建并发布至 nightly 渠道。
+#   注意：GitHub Actions 的 schedule 仅在仓库默认分支生效，请确保默认分支为 cfir-new（或已同步本工作流）。
+# - 也支持手动触发（workflow_dispatch）进行补发或演练。
+# - 发布至 JetBrains Marketplace 需要配置 Secret：JETBRAINS_MARKETPLACE_TOKEN（或 PUBLISH_TOKEN）。
+# - 如需开启插件签名，可按需额外配置 Secrets：CERTIFICATE_CHAIN、PRIVATE_KEY、PRIVATE_KEY_PASSWORD。
 
-name: Publish Nightly Build
+name: Nightly Release
+
 on:
   schedule:
     - cron: '0 1 * * *'
   workflow_dispatch:
     inputs:
-      publishToMarketPlace:
-        description: 'Publish to JetBrains Marketplace ?'
+      publishToMarketplace:
+        description: '是否发布到 JetBrains Marketplace（nightly 渠道）'
         required: true
-        type: choice
-        options:
-          - 'true'
-          - 'false'
-        default: 'false'
+        type: boolean
+        default: true
+
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
 
 jobs:
   should-build-change:
+    name: Check New Commits
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
-      repo-cache-hit: ${{ steps.cache-last-commit.outputs.cache-hit }}
+      should-run: ${{ steps.decide.outputs.should-run }}
+
     steps:
-      - name: Fetch Sources
-        uses: actions/checkout@v4
-      - run: |
-          git rev-parse HEAD >> lastCommit
-      - name: Check New Changes
+      - name: Check last published commit cache
         id: cache-last-commit
-        uses: actions/cache@v4
+        if: ${{ github.event_name == 'schedule' }}
+        uses: actions/cache/restore@v4
         with:
-          path: lastCommit
-          key: lastCommit-${{ hashFiles('lastCommit') }}
+          path: .nightly-last-commit
+          key: nightly-last-commit-${{ github.sha }}
 
-  # Prepare and publish the plugin to JetBrains Marketplace repository
-  pre-release:
+      - name: Decide whether to run nightly build
+        id: decide
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CACHE_HIT: ${{ steps.cache-last-commit.outputs.cache-hit }}
+        run: |
+          if [[ "$EVENT_NAME" != "schedule" || "$CACHE_HIT" != "true" ]]; then
+            echo "should-run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should-run=false" >> "$GITHUB_OUTPUT"
+            echo "Skip nightly release: commit ${GITHUB_SHA} has already been published." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  nightly-release:
+    name: Build & Publish Nightly
     needs: should-build-change
-    if: ${{ needs.should-build-change.outputs.repo-cache-hit != 'true' || github.event_name != 'schedule' }}
-    name: Publish Plugin
+    if: ${{ needs.should-build-change.outputs.should-run == 'true' }}
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-      packages: read
+    timeout-minutes: 60
+
     steps:
-      # Check out current repository
-      - name: Fetch Sources
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Set up Java environment for the next steps
-      - name: Setup Java
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: 17
-          cache: 'gradle'
+          java-version: '21'
 
-      # Setup Gradle
-      - name: Setup Gradle
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Grant execute permission for scripts
-        run: |
-          chmod +x ./gradlew
-          chmod +x ./get_timestamp_version.sh
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./gradlew
 
-      - name: Publish Plugin
-        env:
-          PUBLISH_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}
-          GITHUB_PACKAGES_USERNAME: ${{ github.actor }}
-          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve nightly plugin version
+        id: version
+        shell: bash
         run: |
-          PLUGIN_VERSION=$(./get_timestamp_version.sh)
-          ./gradlew :plugin:publishPlugin -Pchannel=nightly -PpluginVersion=${PLUGIN_VERSION}
+          raw_version=$(grep -E '^[[:space:]]*pluginVersion[[:space:]]*=' gradle.properties | head -n 1 | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]\r]*$//')
+          base_version="${raw_version%%-*}"
+          if [[ -z "$base_version" ]]; then
+            echo "::error::Failed to parse pluginVersion from gradle.properties"
+            exit 1
+          fi
+          timestamp=$(date -u +'%Y%m%d-%H%M%S')
+          nightly_version="${base_version}-${timestamp}"
+          echo "version=${nightly_version}" >> "$GITHUB_OUTPUT"
+          echo "Resolved nightly plugin version: ${nightly_version}"
+
+      - name: Verify structure and build plugin
+        env:
+          PLUGIN_VERSION: ${{ steps.version.outputs.version }}
+          GITHUB_PACKAGES_USERNAME: ${{ github.actor }}
+          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          ORG_GRADLE_JVMARGS: -Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8
+        run: ./gradlew :verifyPluginStructure :buildPlugin -PplatformVersion=261 -PpluginVersion="$PLUGIN_VERSION" -PversionSuffix= --stacktrace
+
+      - name: Upload nightly plugin archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: intellij-cangjie-nightly-${{ steps.version.outputs.version }}
+          path: build/distributions/*.zip
+          retention-days: 14
+
+      - name: Publish plugin to JetBrains Marketplace (nightly)
+        if: ${{ github.event_name == 'schedule' || inputs.publishToMarketplace }}
+        env:
+          PLUGIN_VERSION: ${{ steps.version.outputs.version }}
+          PUBLISH_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN || secrets.PUBLISH_TOKEN }}
+          CERTIFICATE_CHAIN: ${{ secrets.CERTIFICATE_CHAIN }}
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+          PRIVATE_KEY_PASSWORD: ${{ secrets.PRIVATE_KEY_PASSWORD }}
+          GITHUB_PACKAGES_USERNAME: ${{ github.actor }}
+          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          ORG_GRADLE_JVMARGS: -Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8
+        shell: bash
+        run: |
+          if [[ -z "$PUBLISH_TOKEN" ]]; then
+            echo "::error::Missing JetBrains Marketplace token. Configure secret JETBRAINS_MARKETPLACE_TOKEN (or PUBLISH_TOKEN)."
+            exit 1
+          fi
+          ./gradlew :publishPlugin -PplatformVersion=261 -Pchannel=nightly -PpluginVersion="$PLUGIN_VERSION" -PversionSuffix= --stacktrace
+
+      - name: Prepare published commit marker
+        if: ${{ success() && (github.event_name == 'schedule' || inputs.publishToMarketplace) }}
+        shell: bash
+        run: echo "${GITHUB_SHA}" > .nightly-last-commit
+
+      - name: Save published commit cache
+        if: ${{ success() && (github.event_name == 'schedule' || inputs.publishToMarketplace) }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .nightly-last-commit
+          key: nightly-last-commit-${{ github.sha }}
+
+      - name: Write nightly summary
+        if: always()
+        shell: bash
+        env:
+          PLUGIN_VERSION: ${{ steps.version.outputs.version }}
+          SHOULD_PUBLISH: ${{ github.event_name == 'schedule' || inputs.publishToMarketplace }}
+        run: |
+          {
+            echo "### Nightly Release Summary"
+            echo "- **Version**: \`${PLUGIN_VERSION}\`"
+            echo "- **Ref**: \`${GITHUB_REF}\`"
+            echo "- **Commit**: \`${GITHUB_SHA}\`"
+            echo "- **Publish to Marketplace**: \`${SHOULD_PUBLISH}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
