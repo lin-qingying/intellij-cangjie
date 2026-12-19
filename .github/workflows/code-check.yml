@@ -3,10 +3,10 @@ name: Code Check
 on:
   push:
     branches:
-      - cfir-new
+      - main
   pull_request:
     branches:
-      - cfir-new
+      - main
   workflow_dispatch:
 
 concurrency:

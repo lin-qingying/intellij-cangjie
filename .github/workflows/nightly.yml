@@ -1,6 +1,6 @@
 # 夜间发布工作流：
 # - 定时触发（每日 UTC 01:00 / 北京时间 09:00）自动检测默认分支是否有新提交，有变更时构建并发布至 nightly 渠道。
-#   注意：GitHub Actions 的 schedule 仅在仓库默认分支生效，请确保默认分支为 cfir-new（或已同步本工作流）。
+#   注意：GitHub Actions 的 schedule 仅在仓库默认分支生效，请确保默认分支为 main（或已同步本工作流）。
 # - 也支持手动触发（workflow_dispatch）进行补发或演练。
 # - 发布至 JetBrains Marketplace 需要配置 Secret：JETBRAINS_MARKETPLACE_TOKEN（或 PUBLISH_TOKEN）。
 # - 如需开启插件签名，可按需额外配置 Secrets：CERTIFICATE_CHAIN、PRIVATE_KEY、PRIVATE_KEY_PASSWORD。
