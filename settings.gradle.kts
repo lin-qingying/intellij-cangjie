@@ -71,7 +71,23 @@ dependencyResolutionManagement {
 
     repositories {
         mavenCentral()
-        maven { url = uri("https://maven.pkg.jetbrains.space/kotlin/p/kotlin/kotlin-dependencies") }
+        // 开发工具插件由 JetBrains Marketplace 发布，使用其 Maven 接口解析插件元数据和分发包。
+        maven {
+            url = uri("https://plugins.jetbrains.com/maven")
+            content {
+                includeGroup("com.jetbrains.plugins")
+            }
+        }
+        // Kotlin 专用依赖走官方 redirector，并限制坐标组，避免 Marketplace 插件误命中此仓库。
+        maven {
+            url = uri("https://redirector.kotlinlang.org/maven/kotlin-dependencies")
+            content {
+                includeGroup("org.jetbrains.kotlin")
+                includeGroup("org.jetbrains.kotlinx")
+                includeGroup("org.jetbrains.kotlinx.benchmark")
+                includeGroup("org.spdx")
+            }
+        }
         maven {
             url = uri("https://packages.jetbrains.team/maven/p/ij/intellij-dependencies")
             content {
