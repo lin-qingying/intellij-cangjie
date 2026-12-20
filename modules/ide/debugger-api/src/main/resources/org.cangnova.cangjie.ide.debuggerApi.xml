@@ -7,7 +7,6 @@
     <extensions defaultExtensionNs="com.intellij">
         <projectConfigurable instance="org.cangnova.cangjie.debugger.configurable.DebuggerConfigurable"
                              parentId="language.cangjie"
-                             groupId="language.cangjie"
                              id="language.cangjie.debugger"
                              bundle="messages.DebuggerBundle"
                              key="debugger.configurable.title"/>

@@ -78,7 +78,11 @@ class CangJieDecompiledDescriptorParityTest {
         assertEquals(main.extensionPoints, ide.extensionPoints, "extension point declarations must stay identical")
 
         val mainRegistrations = main.registrations.map(::normalize).toSet()
-        val ideRegistrations = ide.registrations.filterNot { it.tag in IDE_ONLY_TAGS }.map(::normalize).toSet()
+        val ideRegistrations = ide.registrations
+            .filterNot { it.tag in IDE_ONLY_TAGS }
+            .filterNot { registration -> registrationKey(registration) in IDE_ONLY_DECOMPILED_REGISTRATIONS }
+            .map(::normalize)
+            .toSet()
         assertEquals(
             mainRegistrations,
             ideRegistrations,
@@ -119,14 +123,18 @@ class CangJieDecompiledDescriptorParityTest {
         val mainRegistrations = main.registrations.map(::registrationKey).toSet()
         val ideRegistrations = ide.registrations.map(::registrationKey).toSet()
 
-        val onlyInMain = mainRegistrations - ideRegistrations
+        val normalizedIdeRegistrations = ideRegistrations.map { key ->
+            IDE_ANALYSIS_CFIR_WRAPPER_EQUIVALENTS[key] ?: key
+        }.toSet()
+
+        val onlyInMain = mainRegistrations - normalizedIdeRegistrations
         assertTrue(
             onlyInMain.isEmpty(),
             "IDE Analysis API 描述符漏注册了主仓能力，沙箱会静默缺功能：" +
                 onlyInMain.joinToString(separator = "\n  ", prefix = "\n  "),
         )
 
-        val onlyInIde = ideRegistrations - mainRegistrations
+        val onlyInIde = normalizedIdeRegistrations - mainRegistrations
         val unexpectedIdeOnly = onlyInIde.filterNot { key -> key in IDE_ONLY_ANALYSIS_CFIR_REGISTRATIONS }
         assertTrue(
             unexpectedIdeOnly.isEmpty(),
@@ -324,11 +332,31 @@ class CangJieDecompiledDescriptorParityTest {
             "org.cangnova.cangjie.ide.base.analysisApiPlatform.CaIdeStatisticsStartupActivity",
         )
 
+        /**
+         * IDE 侧按语义引擎开关（CFIR / LSP）包装主仓 reference provider 的等价映射：
+         * 包装实现在 CFIR 引擎开启时直接委托主仓 provider，语义等价于主仓对应注册项。
+         */
+        val IDE_ANALYSIS_CFIR_WRAPPER_EQUIVALENTS = mapOf(
+            "org.cangnova.cangjie.ide.base.analysisApiPlatform.CangJieEngineAwareCfirSimpleNameReferenceProvider" to
+                "org.cangnova.cangjie.analysis.api.cfir.references.CaCfirSimpleNameReference\$Provider",
+            "org.cangnova.cangjie.ide.base.analysisApiPlatform.CangJieEngineAwareCfirCDocReferenceProvider" to
+                "org.cangnova.cangjie.analysis.api.cfir.references.CaCfirCDocReference\$Provider",
+        )
+
+        /**
+         * IDE 宿主在 `cangjie-decompiled.xml` 中额外承载的 Stub 索引写入/查询服务：
+         * 属于 IDE 符号索引子系统，headless 主仓 decompiled 描述符不注册这些服务。
+         */
+        val IDE_ONLY_DECOMPILED_REGISTRATIONS = setOf(
+            "org.cangnova.cangjie.psi.stubs.elements.StubIndexService",
+            "org.cangnova.cangjie.analysis.api.platform.index.CaSymbolIndexQueryService",
+        )
+
         /** 测试宿主插件描述符；IDE 侧描述符集合从这里引用的生产描述符出发。 */
         const val TEST_HOST_DESCRIPTOR = "META-INF/plugin.xml"
 
         /** 只允许 IDE 侧多出的注册项。 */
-        val IDE_ONLY_TAGS = setOf("stubElementTypeHolder")
+        val IDE_ONLY_TAGS = setOf("stubElementTypeHolder", "stubIndex")
 
         /** builtins provider 的服务接口。 */
         const val BUILTINS_PROVIDER_INTERFACE = "org.cangnova.cangjie.analysis.decompiled.psi.BuiltinsVirtualFileProvider"

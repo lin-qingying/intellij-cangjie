@@ -48,7 +48,6 @@
         <!-- 宏展开设置页面（顶层 Configurable） -->
         <projectConfigurable instance="org.cangnova.cangjie.macro.configurable.CangJieMacroConfigurable"
                              parentId="language.cangjie"
-                             groupId="language.cangjie"
                              id="language.cangjie.macro"
                              bundle="messages.CangJieMacroBundle" key="macro.configurable.title"/>
 

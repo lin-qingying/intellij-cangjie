@@ -104,7 +104,6 @@
 
         <projectConfigurable instance="org.cangnova.cangjie.debugger.protobuf.settings.ProtoDebuggerConfigurable"
                              parentId="language.cangjie.debugger"
-                             groupId="language.cangjie.debugger"
                              id="language.cangjie.debugger.protobuf"
                              bundle="messages.ProtoDebuggerBundle" key="proto.debug.title"/>
 

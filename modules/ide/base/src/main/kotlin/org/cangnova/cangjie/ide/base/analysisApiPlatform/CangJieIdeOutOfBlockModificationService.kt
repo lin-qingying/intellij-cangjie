@@ -28,6 +28,7 @@ import org.cangnova.cangjie.analysis.api.platform.modification.CaSourceModificat
 import org.cangnova.cangjie.analysis.api.platform.modification.publishGlobalSourceOutOfBlockModificationEvent
 import org.cangnova.cangjie.analysis.api.util.withPsiEntry
 import org.cangnova.cangjie.psi.CjCodeFragment
+import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.utils.exceptions.errorWithAttachment
 import java.util.WeakHashMap
 
@@ -107,10 +108,25 @@ class CangJieIdeOutOfBlockModificationService(private val project: Project) : Di
     private fun preprocessEvent(event: PsiTreeChangeEventImpl, context: TreeChangeHandlingContext): Boolean {
         val eventCode = event.code
         if (!PsiModificationTrackerImpl.canAffectPsi(event) ||
-            event.isGenericChange ||
             eventCode == PsiEventType.BEFORE_CHILD_ADDITION
         ) {
             return true
+        }
+
+        if (event.isGenericChange) {
+            // 整文件 reparse / Paste / Undo 有时只发出 generic CHILDREN_CHANGED 而无具体子事件。
+            // 若当前写动作尚未处理过该 CjFile，必须放行以免 file.modificationStamp/AST 已换代却漏发失效事件，
+            // 导致缓存中的 LLCfirFileSourceGeneration 持续触发 CjPsiSourceView.requireCurrent() 崩溃。
+            val genericCjFile = (event.file ?: event.parent?.containingFile) as? CjFile
+            val accepting = context.state as? TreeChangeProcessingState.Accepting
+            val unhandledGenericFileChange =
+                eventCode == PsiEventType.CHILDREN_CHANGED &&
+                    genericCjFile != null &&
+                    accepting != null &&
+                    genericCjFile !in accepting.fileStates
+            if (!unhandledGenericFileChange) {
+                return true
+            }
         }
 
         if (event.isGlobalChange()) {
