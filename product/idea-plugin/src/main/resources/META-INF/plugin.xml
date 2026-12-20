@@ -6,6 +6,7 @@
     <depends>com.intellij.modules.lsp</depends>
     <depends>org.toml.lang</depends>
     <depends>com.intellij.copyright</depends>
+    <resource-bundle>messages.CangJieBundle</resource-bundle>
 
     <xi:include href="/org.cangnova.cangjie.domain.toolchain.xml"/>
     <xi:include href="/org.cangnova.cangjie.domain.projectModel.xml"/>

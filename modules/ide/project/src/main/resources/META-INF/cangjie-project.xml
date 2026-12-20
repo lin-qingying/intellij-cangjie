@@ -1,27 +1,22 @@
 <idea-plugin>
     <extensionPoints>
         <extensionPoint
-                name="projectProvider"
                 qualifiedName="org.cangnova.cangjie.project.projectProvider"
                 interface="org.cangnova.cangjie.project.extension.CjProjectProvider"
                 dynamic="true"/>
         <extensionPoint
-                name="configParser"
                 qualifiedName="org.cangnova.cangjie.project.configParser"
                 interface="org.cangnova.cangjie.project.extension.CjProjectConfigParser"
                 dynamic="true"/>
         <extensionPoint
-                name="commandProvider"
                 qualifiedName="org.cangnova.cangjie.commandProvider"
                 interface="org.cangnova.cangjie.project.ui.actions.CjCommandProvider"
                 dynamic="true"/>
         <extensionPoint
-                name="moduleBuilderProvider"
                 qualifiedName="org.cangnova.cangjie.project.moduleBuilderProvider"
                 interface="org.cangnova.cangjie.project.extension.CjModuleBuilderProvider"
                 dynamic="true"/>
         <extensionPoint
-                name="buildSystemId"
                 qualifiedName="org.cangnova.cangjie.project.buildSystemId"
                 interface="org.cangnova.cangjie.project.extension.ProjectBuildSystemId"
                 dynamic="true"/>

@@ -671,6 +671,10 @@ internal class CangJieLspInitializationOptions(private val project: Project) {
             runBlocking {
                 dependencyService.resolveSingle(dependency).getOrNull()
             }
+        } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+            throw e
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             // 解析失败时返回 null，这样 LSP 会跳过这个 Git 依赖
             null

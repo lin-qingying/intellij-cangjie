@@ -43,6 +43,11 @@ class MacroContextAnnotator : Annotator {
 
     override fun annotate(element: PsiElement, holder: AnnotationHolder) {
         val expression = element as? CjMacroExpression ?: return
+        if (org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService.getInstance(expression.project).engine ==
+            org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine.LSP
+        ) {
+            return
+        }
         if (DumbService.isDumb(expression.project)) return
 
         val expectedArity = if (expression.attr == null) PLAIN_MACRO_ARITY else ATTRIBUTE_MACRO_ARITY

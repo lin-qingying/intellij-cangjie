@@ -18,6 +18,7 @@ package org.cangnova.cangjie.macro.compiler
 
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.CapturingProcessHandler
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.util.SystemInfo
 import org.cangnova.cangjie.frontend.pipeline.MacroCompilerCommand
 import org.cangnova.cangjie.frontend.pipeline.MacroCompilerCommandResult
@@ -42,13 +43,21 @@ internal object IntelliJMacroCompilerCommandRunner : MacroCompilerCommandRunner 
             charset = StandardCharsets.UTF_8
             environment.putAll(command.environment)
         }
-        val output = CapturingProcessHandler(commandLine).runProcess()
+        val handler = CapturingProcessHandler(commandLine)
+        val indicator = ProgressManager.getGlobalProgressIndicator()
+        val output = if (indicator != null) {
+            handler.runProcessWithProgressIndicator(indicator, DEFAULT_TIMEOUT_MS)
+        } else {
+            handler.runProcess(DEFAULT_TIMEOUT_MS)
+        }
         return MacroCompilerCommandResult(
             exitCode = output.exitCode,
             stdout = output.stdout,
             stderr = output.stderr,
         )
     }
+
+    private const val DEFAULT_TIMEOUT_MS = 120_000
 
     /** Windows 长路径：超过 240 字符的工作目录加 `\\?\` 前缀，避开 MAX_PATH。 */
     private fun longPathAware(path: File): File {

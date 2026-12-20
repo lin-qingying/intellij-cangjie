@@ -84,7 +84,7 @@ internal class IntelliJMacroSemanticExpansionEnvironment(private val project: Pr
 
     override fun readAccess(): MacroConstructionReadAccess = IntelliJMacroConstructionReadAccess
 
-    override fun barrier(): MacroExpansionBarrier = IntelliJMacroExpansionBarrier
+    override fun barrier(): MacroExpansionBarrier = IntelliJMacroExpansionBarrier(project)
 
     override fun compilerConfiguration(
         module: CaSourceModule,
@@ -210,11 +210,13 @@ internal class IntelliJMacroSemanticExpansionEnvironment(private val project: Pr
     private val engine: MacroSemanticExpansionEngine by lazy { FrontendMacroSemanticExpansionEngine() }
 
     /** IDE 写屏障：等待已有分析读者退出后，在写访问内原子切换语义视图与关联缓存。 */
-    private object IntelliJMacroExpansionBarrier : MacroExpansionBarrier {
+    private class IntelliJMacroExpansionBarrier(private val project: Project) : MacroExpansionBarrier {
         override fun <T> publish(block: () -> T): T? {
+            if (project.isDisposed) return null
             var result: T? = null
             ApplicationManager.getApplication().invokeAndWait(
                 Runnable {
+                    if (project.isDisposed) return@Runnable
                     result = WriteAction.compute<T?, RuntimeException> { block() }
                 },
                 ModalityState.defaultModalityState(),

@@ -61,6 +61,7 @@ internal object MacroDeclarationIndex {
         val scope = GlobalSearchScope.allScope(project)
         return index.getAllKeys(CangJieStubIndexKeys.TOP_LEVEL_MACRO, project)
             .flatMap { name ->
+                com.intellij.openapi.progress.ProgressManager.checkCanceled()
                 StubIndex.getElements(
                     CangJieStubIndexKeys.TOP_LEVEL_MACRO,
                     name,
@@ -94,15 +95,20 @@ internal object MacroDeclarationIndex {
     private fun buildVisibleDeclarations(project: Project): List<VisibleMacroDeclaration> {
         val visibleByFqName = linkedMapOf<MacroVisibleName, MutableList<CjMacroDeclaration>>()
         for (declaration in all(project)) {
+            com.intellij.openapi.progress.ProgressManager.checkCanceled()
             if (!declaration.isPublicMacroPackageDeclaration()) continue
             val fqName = declaration.fqName ?: continue
             val organizationName = declaration.containingCjFile.packageDirective?.organizationName
             visibleByFqName.getOrPut(MacroVisibleName(fqName, organizationName)) { mutableListOf() }.add(declaration)
         }
 
+        // 若项目与库中不存在任何公开宏声明，则不可能存在宏重导出，直接短路避免遍历 allScope 的全部 .cj 文件。
+        if (visibleByFqName.isEmpty()) return emptyList()
+
         val psiManager = PsiManager.getInstance(project)
         val reexports = FileTypeIndex.getFiles(CangJieFileType.INSTANCE, GlobalSearchScope.allScope(project))
             .asSequence()
+            .onEach { com.intellij.openapi.progress.ProgressManager.checkCanceled() }
             .mapNotNull { psiManager.findFile(it) as? CjFile }
             .filter { it.packageDirective?.isMacroPackage == true }
             .flatMap { file ->

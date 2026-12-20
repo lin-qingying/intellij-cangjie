@@ -47,7 +47,7 @@ class MissingToolchainNotificationProvider(project: Project) : CjNotificationPro
     override val VirtualFile.disablingKey: String get() = NOTIFICATION_STATUS_KEY
 
     init {
-        project.messageBus.connect().apply {
+        project.messageBus.connect(project).apply {
             subscribe(
                 CANGJIE_SETTINGS_TOPIC,
                 object : CjSettingsListener {

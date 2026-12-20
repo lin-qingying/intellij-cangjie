@@ -52,10 +52,12 @@
         <fileType
                 name="CangJieMemoryHexdump"
                 implementationClass="org.cangnova.cangjie.debugger.protobuf.memory.vfs.HexdumpFileType"
+                fieldName="INSTANCE"
                 extensions="cj-hex"/>
         <fileType
                 name="CangJieMemoryDisassembly"
                 implementationClass="org.cangnova.cangjie.debugger.protobuf.memory.vfs.DisasmFileType"
+                fieldName="INSTANCE"
                 extensions="cj-disasm"/>
 
         <!-- 语言支持 -->
@@ -87,6 +89,7 @@
         <fileType
                 name="CangJieDebugProtoLLDB"
                 implementationClass="org.cangnova.cangjie.debugger.protobuf.console.CangJieProtoLLDBFileType"
+                fieldName="INSTANCE"
                 language="CangJieDebugProtoLLDB"
                 extensions="lldb"/>
 
@@ -142,8 +145,7 @@
                 description="Disassemble function at selected address"
                 icon="AllIcons.Debugger.Console">
             <!-- 添加到调试器栈帧上下文菜单 -->
-            <add-to-group group-id="XDebugger.Frames.TopToolbar" anchor="after"
-                          relative-to-action="XDebugger.Frames.TopToolbar"/>
+            <add-to-group group-id="XDebugger.Frames.TopToolbar" anchor="last"/>
             <!-- 添加到编辑器右键菜单（调试时可用） -->
             <add-to-group group-id="EditorPopupMenu" anchor="after"
                           relative-to-action="CangJie.Debug.Proto.MemoryView.CopyAddress"/>

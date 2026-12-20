@@ -32,6 +32,11 @@ class MacroPackageConstraintAnnotator : Annotator {
 
     override fun annotate(element: PsiElement, holder: AnnotationHolder) {
         val expression = element as? CjMacroExpression ?: return
+        if (org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService.getInstance(expression.project).engine ==
+            org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine.LSP
+        ) {
+            return
+        }
         if (expression.hasDeclarationInput || DumbService.isDumb(expression.project)) return
 
         val declarations = expression.referenceExpression?.mainReference?.multiResolve(false)

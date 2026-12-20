@@ -261,7 +261,7 @@ class MacroSemanticHighlightingRefreshService(private val project: Project) : Di
         }
         if (!shouldSubscribe) return
 
-        val connection = project.messageBus.connect()
+        val connection = project.messageBus.connect(this)
         val terminalEventHandled = AtomicBoolean()
         fun onDaemonFinished() {
             if (!terminalEventHandled.compareAndSet(false, true)) return
@@ -288,8 +288,6 @@ class MacroSemanticHighlightingRefreshService(private val project: Project) : Di
                 override fun daemonFinished(fileEditors: Collection<out FileEditor>) = onDaemonFinished()
 
                 override fun daemonCanceled(reason: String, fileEditors: Collection<out FileEditor>) = onDaemonFinished()
-
-                override fun daemonCancelEventOccurred(reason: String) = onDaemonFinished()
             },
         )
         val retainedConnection = synchronized(lock) {
@@ -309,8 +307,9 @@ class MacroSemanticHighlightingRefreshService(private val project: Project) : Di
         if (!daemonCodeAnalyzer.isRunning) onDaemonFinished()
     }
 
-    /** 在再次调度前保留完整请求和原 completion 屏障。 */
+    /** 在再次调度前保留完整请求和原 completion 屏障，合并时链式传递完成状态避免等待方永久挂起。 */
     private fun requeue(requests: List<RefreshRequest>) {
+        val chainedCompletions = mutableListOf<Pair<CompletionState, CompletionState>>()
         synchronized(lock) {
             if (disposed || project.isDisposed) return
             requests.forEach { request ->
@@ -319,9 +318,21 @@ class MacroSemanticHighlightingRefreshService(private val project: Project) : Di
                     pendingRequests[request.session] = request
                 } else {
                     existing.files += request.files
+                    if (existing.completion !== request.completion) {
+                        chainedCompletions += existing.completion to request.completion
+                    }
                 }
             }
             if (pendingRequests.isNotEmpty()) drainPosted = true
+        }
+        chainedCompletions.forEach { (primary, merged) ->
+            primary.future.whenComplete { _, failure ->
+                if (failure == null) {
+                    merged.future.complete(Unit)
+                } else {
+                    merged.future.completeExceptionally(failure)
+                }
+            }
         }
     }
 

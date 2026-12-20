@@ -56,6 +56,8 @@ internal class FullProjectMacroDeclarationLocator : MacroDeclarationLocator {
             ReadAction.compute<List<String>, Exception> {
                 findAllMacroPackageDirsImpl(project)
             }
+        } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+            throw e
         } catch (e: Exception) {
             LOG.warn("全量宏包定位失败", e)
             null
@@ -68,6 +70,7 @@ internal class FullProjectMacroDeclarationLocator : MacroDeclarationLocator {
 
         return FileTypeIndex.getFiles(CangJieFileType.INSTANCE, scope)
             .mapNotNull { virtualFile ->
+                com.intellij.openapi.progress.ProgressManager.checkCanceled()
                 val cjFile = psiManager.findFile(virtualFile) as? CjFile ?: return@mapNotNull null
                 val packageDirective = cjFile.packageDirective ?: return@mapNotNull null
                 if (packageDirective.isMacroPackage) virtualFile.parent?.path else null

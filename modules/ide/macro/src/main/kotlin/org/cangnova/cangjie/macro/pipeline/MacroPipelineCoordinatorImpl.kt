@@ -48,10 +48,9 @@ import org.cangnova.cangjie.result.CjResult
  * 展开依赖编译：如果启用了展开但未启用编译，展开仍会执行（LspMacroServer 可独立工作），
  * 但 cjc 引擎需要的动态库可能缺失。
  */
-@Service(Service.Level.PROJECT)
 internal class MacroPipelineCoordinatorImpl(
     private val project: Project
-) : MacroPipelineCoordinator {
+) : MacroPipelineCoordinator, com.intellij.openapi.Disposable {
 
     companion object {
         private val LOG = Logger.getInstance(MacroPipelineCoordinatorImpl::class.java)
@@ -96,8 +95,11 @@ internal class MacroPipelineCoordinatorImpl(
             fullPipelineJob = scope.launch {
                 LOG.info("全量管线启动: 编译=${autoCompile}, 展开=${expansionAnalysis}")
 
-                // 等待索引完成，避免 Stub 访问时出现 Outdated stub 异常
-                DumbService.getInstance(project).waitForSmartMode()
+                // 等待索引完成，避免 Stub 访问时出现 Outdated stub 异常（阻塞调用切到 IO 线程池，不占用 Default 计算线程）
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    DumbService.getInstance(project).waitForSmartMode()
+                }
+                if (project.isDisposed) return@launch
 
                 // 编译阶段
                 if (autoCompile) {
@@ -134,8 +136,11 @@ internal class MacroPipelineCoordinatorImpl(
         scope.launch {
             LOG.info("增量管线启动: ${changedFiles.size} 个文件变更, 编译=${autoCompile}, 展开=${expansionAnalysis}")
 
-            // 等待索引完成，避免 Stub 访问时出现 Outdated stub 异常
-            DumbService.getInstance(project).waitForSmartMode()
+            // 等待索引完成，避免 Stub 访问时出现 Outdated stub 异常（阻塞调用切到 IO 线程池）
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                DumbService.getInstance(project).waitForSmartMode()
+            }
+            if (project.isDisposed) return@launch
 
             // 区分宏源文件和普通文件
             val macroPackageDirs = getMacroPackageDirs()
@@ -220,9 +225,16 @@ internal class MacroPipelineCoordinatorImpl(
                         true
                     }
                     is CjResult.Err -> {
-                        LOG.warn("宏编译失败: ${result.err.message}")
-                        notifyCompilationFailed(result.err)
-                        false
+                        val error = result.err
+                        if (error is MacroCompilationError.NoMacrosFound) {
+                            // 项目中不存在宏定义属于正常情况，不应作为失败警告或弹窗打扰用户。
+                            LOG.debug("项目未包含宏定义，跳过宏编译: ${error.filePath}")
+                            true
+                        } else {
+                            LOG.warn("宏编译失败: ${error.message}")
+                            notifyCompilationFailed(error)
+                            false
+                        }
                     }
                 }
 
@@ -334,5 +346,9 @@ internal class MacroPipelineCoordinatorImpl(
         } catch (e: Exception) {
             LOG.warn("无法发送宏编译失败通知", e)
         }
+    }
+
+    override fun dispose() {
+        scope.cancel()
     }
 }

@@ -30,7 +30,7 @@ class CaIdeModuleDependentsProvider(
      * 而不是把 project service 本身塞进依赖列表。
      */
     private val projectStructureModificationTracker = ModificationTracker {
-        projectStructureState.modificationCount
+        projectStructureState.structureModificationCount
     }
 
     override fun getDirectDependents(module: CaModule): Set<CaModule> {

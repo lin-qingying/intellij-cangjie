@@ -174,6 +174,7 @@ class CangJieUnusedHighlightingProcessor(private val cjFile: CjFile)  {
         }
 
         for (declaration in elements) {
+            ProgressManager.checkCanceled()
             declaration.accept(registerDeclarationAccessVisitor)
         }
     }
@@ -213,11 +214,14 @@ class CangJieUnusedHighlightingProcessor(private val cjFile: CjFile)  {
             declaration.accept(namedElementVisitor)
         }
 
+        val collected = java.util.Collections.synchronizedList(mutableListOf<HighlightInfo>())
         JobLauncher.getInstance().invokeConcurrentlyUnderProgress(namedElements, ProgressManager.getGlobalProgressIndicator()) { declaration ->
-            analyze(declaration) {
-                handleDeclaration(declaration, deadCodeInspection!!, deadCodeInfoType!!, deadCodeKey!!, holder)
-            }
+            ProgressManager.checkCanceled()
+            handleDeclaration(declaration, deadCodeInspection!!, deadCodeInfoType!!, deadCodeKey!!)?.let(collected::add)
             true
+        }
+        for (info in collected) {
+            holder.add(info)
         }
     }
 
@@ -237,22 +241,20 @@ class CangJieUnusedHighlightingProcessor(private val cjFile: CjFile)  {
         }
     }
 
-    context(_: CaSession)
     private fun handleDeclaration(
         declaration: CjElement,
         deadCodeInspection: LocalInspectionTool,
         deadCodeInfoType: HighlightInfoType.HighlightInfoTypeImpl,
         deadCodeKey: HighlightDisplayKey,
-        holder: HighlightInfoHolder
-    ) {
-        if (!isApplicableByPsi(declaration)) return
-        if (refHolder.isUsedLocally(declaration)) return
-        if (SuppressionUtil.inspectionResultSuppressed(declaration, deadCodeInspection)) return
-        if (isEntryPoint(declaration)) return
-        if (hasNonTrivialUsages(declaration, mustBeLocallyReferenced(declaration))) return
+    ): HighlightInfo? {
+        if (!isApplicableByPsi(declaration)) return null
+        if (refHolder.isUsedLocally(declaration)) return null
+        if (SuppressionUtil.inspectionResultSuppressed(declaration, deadCodeInspection)) return null
+        if (isEntryPoint(declaration)) return null
+        if (hasNonTrivialUsages(declaration, mustBeLocallyReferenced(declaration))) return null
 
-        val problemPsiElement = getProblemPsiElement(declaration) ?: return
-        val displayName = declarationDisplayName(declaration) ?: return
+        val problemPsiElement = getProblemPsiElement(declaration) ?: return null
+        val displayName = declarationDisplayName(declaration) ?: return null
         val message = CangJieBundle.message("0.1.is.never.used", declarationKindText(declaration), displayName)
         val builder = HighlightInfo.newHighlightInfo(deadCodeInfoType)
             .range(problemPsiElement)
@@ -262,7 +264,7 @@ class CangJieUnusedHighlightingProcessor(private val cjFile: CjFile)  {
             builder.registerFix(fix, null, null, null, deadCodeKey)
         }
 
-        holder.add(builder.create())
+        return builder.create()
     }
 
     internal fun isApplicableByPsi(declaration: CjElement): Boolean = when (declaration) {
@@ -288,6 +290,16 @@ class CangJieUnusedHighlightingProcessor(private val cjFile: CjFile)  {
 
         val searchHelper = PsiSearchHelper.getInstance(cjFile.project)
         val useScope = searchHelper.getUseScope(declaration)
+        if (useScope is com.intellij.psi.search.GlobalSearchScope) {
+            val name = declarationDisplayName(declaration)
+            if (!name.isNullOrEmpty()) {
+                when (searchHelper.isCheapEnoughToSearch(name, useScope, cjFile)) {
+                    PsiSearchHelper.SearchCostResult.ZERO_OCCURRENCES -> return false
+                    PsiSearchHelper.SearchCostResult.TOO_MANY_OCCURRENCES -> return true
+                    PsiSearchHelper.SearchCostResult.FEW_OCCURRENCES -> Unit
+                }
+            }
+        }
         return referenceExists(declaration, useScope) { reference ->
             !isTrivialReference(reference, declaration)
         }

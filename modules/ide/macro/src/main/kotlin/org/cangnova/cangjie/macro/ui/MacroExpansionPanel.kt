@@ -663,7 +663,9 @@ class MacroExpansionPanel(
 
     private fun writeTextSafely(target: VirtualFile, text: String, failureTitle: String, failureMessage: String) {
         try {
-            VfsUtil.saveText(target, text)
+            com.intellij.openapi.application.WriteAction.run<IOException> {
+                VfsUtil.saveText(target, text)
+            }
         } catch (e: IOException) {
             Messages.showErrorDialog(
                 project,

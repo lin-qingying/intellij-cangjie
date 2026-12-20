@@ -30,6 +30,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.editor.Document
@@ -96,9 +97,10 @@ class LspMacroServerProvider(private val project: Project) :
         private const val MAX_NESTING_DEPTH = 5
     }
 
-    // 懒初始化：首次展开时启动
+    // 懒初始化：首次展开时启动；通过 serverMutex 串行化访问，避免并发展开互相 resetClient 杀死进程。
     @Volatile
     private var client: LspMacroServerClient? = null
+    private val serverMutex = kotlinx.coroutines.sync.Mutex()
 
     /** 调试专用连接与普通预览隔离，并由 DAP session 停止事件释放。 */
     private val debugClient = AtomicReference<LspMacroServerClient?>()
@@ -162,65 +164,78 @@ class LspMacroServerProvider(private val project: Project) :
             return CjResult.Err(MacroExpansionError.CompilerUnavailable(CangJieMacroBundle.message("macro.error.sdk.invalid")))
         }
 
+        // 先在读动作中检查文件是否包含任何宏调用；无宏文件直接返回，避免无谓启动/关闭 LSPMacroServer 与扫描 DLL。
+        if (target == null) {
+            val hasMacroCalls = ReadAction.compute<Boolean, Exception> {
+                val cjFile = PsiManager.getInstance(project).findFile(file) as? CjFile ?: return@compute false
+                com.intellij.psi.util.PsiTreeUtil.findChildOfType(cjFile, CjMacroExpression::class.java) != null
+            }
+            if (!hasMacroCalls) {
+                return CjResult.Ok(emptyList())
+            }
+        }
+
         return withContext(Dispatchers.IO) {
-            try {
-                // Step 1: 按需编译宏包
-                // Windows 下 LSPMacroServer 加载 DLL 后会持有文件锁，导致链接器无法覆写输出文件。
-                // 重新编译前必须先关闭服务端以释放所有已加载的宏动态库文件锁。
-                val compiledMacroLibPaths = if (options.autoCompileMacros) {
+            serverMutex.withLock {
+                try {
+                    // Step 1: 按需编译宏包
+                    // Windows 下 LSPMacroServer 加载 DLL 后会持有文件锁，导致链接器无法覆写输出文件。
+                    // 重新编译前必须先关闭服务端以释放所有已加载的宏动态库文件锁。
+                    val compiledMacroLibPaths = if (options.autoCompileMacros) {
+                        resetClient()
+                        compileMacros(options, file)
+                    } else {
+                        emptyList()
+                    }
+
+                    // Step 2: 确保服务端已启动
+                    val lspClient = ensureClientStarted(sdk, options)
+                        ?: return@withLock CjResult.Err(
+                            MacroExpansionError.CompilerUnavailable(CangJieMacroBundle.message("macro.error.lsp.server.start.failed"))
+                        )
+
+                    // Step 3: 加载宏动态库（必须成功才能进行展开）
+                    // 直接扫描项目输出目录查找已编译的宏库，与 cjc 引擎保持一致
+                    val macroLibPaths = (compiledMacroLibPaths + findMacroLibsFromProjectOutput(sdk)).distinct()
+                    if (macroLibPaths.isEmpty()) {
+                        return@withLock CjResult.Err(
+                            MacroExpansionError.CompilerUnavailable(CangJieMacroBundle.message("macro.error.no.macro.libs"))
+                        )
+                    }
+                    lspClient.loadLibs(macroLibPaths)
+
+                    // Step 4: 使用 MultiMacroCalls 协议展开文件中的所有宏
+                    val result = expandViaMultiMacroCalls(project, file, sdk, lspClient, options, target = target)
+
+                    // Step 5: 重置服务端状态（清空宏声明/调用/诊断），与编译器 SendExitStgTask 行为一致
+                    lspClient.resetStage()
+
+                    return@withLock result
+
+                } catch (e: LspMacroServerRequestTimeoutException) {
+                    CjResult.Err(MacroExpansionError.Timeout(e.timeoutMs))
+                } catch (e: ProcessCanceledException) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: LspMacroServerException) {
+                    logger.warn("LSPMacroServer 通信异常: ${e.message}")
+                    CjResult.Err(
+                        MacroExpansionError.InternalError(
+                            e.message ?: CangJieMacroBundle.message("macro.error.lsp.communication.failed"), e
+                        )
+                    )
+                } catch (e: Exception) {
+                    CjResult.Err(
+                        MacroExpansionError.InternalError(
+                            e.message ?: CangJieMacroBundle.message("macro.error.unknown"), e
+                        )
+                    )
+                } finally {
+                    // 无论成功、失败还是提前返回，都关闭服务端进程，
+                    // 避免残留进程占用 DLL 文件锁或系统资源
                     resetClient()
-                    compileMacros(options, file)
-                } else {
-                    emptyList()
                 }
-
-                // Step 2: 确保服务端已启动
-                val lspClient = ensureClientStarted(sdk, options)
-                    ?: return@withContext CjResult.Err(
-                        MacroExpansionError.CompilerUnavailable(CangJieMacroBundle.message("macro.error.lsp.server.start.failed"))
-                    )
-
-                // Step 3: 加载宏动态库（必须成功才能进行展开）
-                // 直接扫描项目输出目录查找已编译的宏库，与 cjc 引擎保持一致
-                val macroLibPaths = (compiledMacroLibPaths + findMacroLibsFromProjectOutput(sdk)).distinct()
-                if (macroLibPaths.isEmpty()) {
-                    return@withContext CjResult.Err(
-                        MacroExpansionError.CompilerUnavailable(CangJieMacroBundle.message("macro.error.no.macro.libs"))
-                    )
-                }
-                lspClient.loadLibs(macroLibPaths)
-
-                // Step 4: 使用 MultiMacroCalls 协议展开文件中的所有宏
-                val result = expandViaMultiMacroCalls(project, file, sdk, lspClient, options, target = target)
-
-                // Step 5: 重置服务端状态（清空宏声明/调用/诊断），与编译器 SendExitStgTask 行为一致
-                lspClient.resetStage()
-
-                return@withContext result
-
-            } catch (e: LspMacroServerRequestTimeoutException) {
-                CjResult.Err(MacroExpansionError.Timeout(e.timeoutMs))
-            } catch (e: ProcessCanceledException) {
-                throw e
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: LspMacroServerException) {
-                logger.warn("LSPMacroServer 通信异常: ${e.message}")
-                CjResult.Err(
-                    MacroExpansionError.InternalError(
-                        e.message ?: CangJieMacroBundle.message("macro.error.lsp.communication.failed"), e
-                    )
-                )
-            } catch (e: Exception) {
-                CjResult.Err(
-                    MacroExpansionError.InternalError(
-                        e.message ?: CangJieMacroBundle.message("macro.error.unknown"), e
-                    )
-                )
-            } finally {
-                // 无论成功、失败还是提前返回，都关闭服务端进程，
-                // 避免残留进程占用 DLL 文件锁或系统资源
-                resetClient()
             }
         }
     }

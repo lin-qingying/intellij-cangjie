@@ -38,7 +38,6 @@ import java.nio.file.Path
  * 通过编译器 `cjc-frontend --compile-macro` 实现宏声明的编译。
  * 宏展开前需要先编译宏声明，生成 `.cjo` 文件。
  */
-@Service(Service.Level.PROJECT)
 internal class MacroCompilationServiceImpl(private val project: Project) : MacroCompilationService {
 
     private val logger = Logger.getInstance(MacroCompilationServiceImpl::class.java)

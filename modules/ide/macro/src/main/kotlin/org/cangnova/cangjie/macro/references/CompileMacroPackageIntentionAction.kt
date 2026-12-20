@@ -69,29 +69,49 @@ internal class CompileMacroPackageIntentionAction private constructor(
         val declaration = declarationPointer.element ?: return
         val sourceFile = declaration.containingFile.virtualFile ?: return
         val compilationService = MacroCompilationService.getInstance(project)
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            val result = runCatching {
-                compilationService.compileMacros(sourceFile, MacroCompilationOptions(forceRecompile = true))
-            }.getOrElse { throwable ->
-                withContext(Dispatchers.Main) {
-                    notify(project, CangJieMacroBundle.message("macro.quickfix.compile.failed", throwable.message.orEmpty()))
-                }
-                return@launch
-            }
+        com.intellij.openapi.progress.ProgressManager.getInstance().run(
+            object : com.intellij.openapi.progress.Task.Backgroundable(
+                project,
+                text,
+                true,
+            ) {
+                override fun run(indicator: com.intellij.openapi.progress.ProgressIndicator) {
+                    val result = try {
+                        kotlinx.coroutines.runBlocking {
+                            compilationService.compileMacros(sourceFile, MacroCompilationOptions(forceRecompile = true))
+                        }
+                    } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+                        throw e
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (throwable: Throwable) {
+                        notifyOnEdt(
+                            project,
+                            CangJieMacroBundle.message("macro.quickfix.compile.failed", throwable.message.orEmpty()),
+                        )
+                        return
+                    }
 
-            withContext(Dispatchers.Main) {
-                if (result is CjResult.Ok) {
-                    MacroExpansionService.getInstance(project).clearCache()
-                    notify(project, CangJieMacroBundle.message("macro.quickfix.compile.succeeded", packageName))
-                } else {
-                    notify(
-                        project,
+                    if (project.isDisposed) return
+                    val message = if (result is CjResult.Ok) {
+                        MacroExpansionService.getInstance(project).clearCache()
+                        CangJieMacroBundle.message("macro.quickfix.compile.succeeded", packageName)
+                    } else {
                         CangJieMacroBundle.message(
                             "macro.quickfix.compile.failed",
                             (result as CjResult.Err).err.message,
-                        ),
-                    )
+                        )
+                    }
+                    notifyOnEdt(project, message)
                 }
+            },
+        )
+    }
+
+    private fun notifyOnEdt(project: Project, message: String) {
+        com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
+            if (!project.isDisposed) {
+                notify(project, message)
             }
         }
     }

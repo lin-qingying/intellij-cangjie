@@ -77,7 +77,7 @@ class CjProjectToolWindow(private val project: Project) {
 
     init {
         // 订阅项目变更事件
-        with(project.messageBus.connect()) {
+        with(project.messageBus.connect(project)) {
             subscribe(CjProjectListener.TOPIC, object : CjProjectListener {
                 override fun projectCreated(event: CjProjectEvent) = updateTree(event)
                 override fun projectUpdated(event: CjProjectEvent) = updateTree(event)
@@ -87,7 +87,9 @@ class CjProjectToolWindow(private val project: Project) {
                 private fun updateTree(event: CjProjectEvent) {
                     // 直接使用事件中的项目对象，避免时序问题
                     invokeLater {
-                        projectTree.updateProjects(event.project)
+                        if (!project.isDisposed) {
+                            projectTree.updateProjects(event.project)
+                        }
                     }
                 }
             })
@@ -97,7 +99,9 @@ class CjProjectToolWindow(private val project: Project) {
         val projectsService = project.getService(CjProjectsService::class.java)
         if (projectsService != null) {
             invokeLater {
-                projectTree.updateProjects(projectsService.cjProject )
+                if (!project.isDisposed) {
+                    projectTree.updateProjects(projectsService.cjProject)
+                }
             }
         }
     }

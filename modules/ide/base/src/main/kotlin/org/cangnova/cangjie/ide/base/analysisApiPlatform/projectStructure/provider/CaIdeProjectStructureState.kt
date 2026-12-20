@@ -16,10 +16,12 @@ import com.intellij.openapi.roots.ModuleOrderEntry
 import com.intellij.openapi.roots.OrderRootType
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.roots.ProjectRootManager
+import com.intellij.openapi.roots.ProjectRootModificationTracker
 import com.intellij.openapi.roots.libraries.Library
 import com.intellij.openapi.roots.libraries.LibraryTablesRegistrar
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.platform.backend.workspace.virtualFile
 import com.intellij.platform.backend.workspace.workspaceModel
 import com.intellij.platform.workspace.jps.entities.DependencyScope
@@ -129,6 +131,17 @@ class CaIdeProjectStructureState(
 
     val modificationCount: Long
         get() = PsiModificationTracker.getInstance(project).modificationCount + explicitGlobalInvalidationCount.get()
+
+    /**
+     * 仅跟踪项目结构（模块/依赖/根/VFS 结构/显式结构失效）的修改计数。
+     *
+     * 与 [modificationCount] 解耦：普通源码编辑只推进 `PsiModificationTracker`，
+     * 不应触发整张模块图快照、`cachedCaModule` 与反向依赖索引的重建。
+     */
+    val structureModificationCount: Long
+        get() = ProjectRootModificationTracker.getInstance(project).modificationCount +
+            VirtualFileManager.VFS_STRUCTURE_MODIFICATIONS.modificationCount +
+            explicitGlobalInvalidationCount.get()
 
     fun getImplementingModules(module: CaModule): List<CaModule> {
         return snapshot.allModules.filter { module in it.directDependsOnDependencies }
@@ -249,7 +262,8 @@ class CaIdeProjectStructureState(
     }
 
     fun getModuleModificationCount(module: CaModule): Long {
-        return explicitModuleInvalidationCounts[module]?.get() ?: modificationCount
+        // 单调递增且持续叠加全局/PSI 计数，避免首次 invalidate(module) 后计数回跳并永久脱离后续变更。
+        return modificationCount + (explicitModuleInvalidationCounts[module]?.get() ?: 0L)
     }
 
     fun getResolutionScope(module: CaModule): CaResolutionScope {
@@ -299,7 +313,11 @@ class CaIdeProjectStructureState(
      * 避免不同属性访问时各自重建出不一致的中间结果。
      */
     private fun buildSnapshot(): CaProjectStructureSnapshot {
-        cache.removeInvalidEntries(project.workspaceModel.currentSnapshot)
+        val workspaceSnapshot = project.workspaceModel.currentSnapshot
+        cache.removeInvalidEntries(workspaceSnapshot)
+        compiledArtifactCache.keys.removeIf { libraryId -> libraryId.resolve(workspaceSnapshot) == null }
+        danglingFileModulesByPath.entries.removeIf { (_, module) -> !module.isValid }
+        outsideContentModulesByPath.entries.removeIf { (_, module) -> !module.item.isValid }
 
         val snapshotStamp = currentSnapshotStamp()
         val sourceEntries = sourceModuleEntries()
@@ -380,11 +398,18 @@ class CaIdeProjectStructureState(
         }
     }
 
-    override fun dispose() = Unit
+    override fun dispose() {
+        cachedSnapshotState = null
+        explicitModuleInvalidationCounts.clear()
+        danglingFileModulesByPath.clear()
+        outsideContentModulesByPath.clear()
+        compiledArtifactCache.clear()
+    }
 
     private fun currentSnapshotStamp(): SnapshotStamp {
         return SnapshotStamp(
-            psiModificationCount = PsiModificationTracker.getInstance(project).modificationCount,
+            projectRootModificationCount = ProjectRootModificationTracker.getInstance(project).modificationCount,
+            vfsStructureModificationCount = VirtualFileManager.VFS_STRUCTURE_MODIFICATIONS.modificationCount,
             explicitInvalidationCount = explicitGlobalInvalidationCount.get(),
         )
     }
@@ -484,7 +509,8 @@ class CaIdeProjectStructureState(
         val virtualFile = file.viewProvider.virtualFile
         val pathKey = virtualFile.path.ifBlank { virtualFile.url }
         val contextModule = danglingFileContextModuleFor(file)
-        return danglingFileModulesByPath.compute(pathKey) { _, existingModule ->
+        var changed = false
+        val resolved = danglingFileModulesByPath.compute(pathKey) { _, existingModule ->
             if (
                 existingModule != null &&
                 existingModule.isValid &&
@@ -494,6 +520,7 @@ class CaIdeProjectStructureState(
             ) {
                 existingModule
             } else {
+                changed = true
                 CaDanglingFileModuleImpl(
                     files = listOf(file),
                     contextModule = contextModule,
@@ -501,19 +528,29 @@ class CaIdeProjectStructureState(
                 )
             }
         } ?: error("无法为 `${file.name}` 构建 dangling file module。")
+        if (changed) {
+            explicitGlobalInvalidationCount.incrementAndGet()
+        }
+        return resolved
     }
 
     private fun outsideContentModuleFor(item: PsiFileSystemItem): CaIdeNotUnderContentRootModule {
         val virtualFile = item.virtualFile
             ?: error("无法为不在 content root 下的 PSI 构建模块：缺少 VirtualFile。")
-        return outsideContentModulesByPath.computeIfAbsent(virtualFile.path) {
+        var created = false
+        val module = outsideContentModulesByPath.computeIfAbsent(virtualFile.path) {
+            created = true
             CaIdeNotUnderContentRootModule(
                 project = project,
                 item = item,
                 pathKey = virtualFile.path,
             )
-        }.also { module ->
-            refreshOutsideContentDependencies(module)
+        }
+        if (created) {
+            explicitGlobalInvalidationCount.incrementAndGet()
+        }
+        return module.also {
+            refreshOutsideContentDependencies(it)
         }
     }
 
@@ -1075,7 +1112,8 @@ private fun emptyOutsideContentRootModule(project: Project): CaIdeNotUnderConten
 }
 
 internal data class SnapshotStamp(
-    val psiModificationCount: Long,
+    val projectRootModificationCount: Long,
+    val vfsStructureModificationCount: Long,
     val explicitInvalidationCount: Long,
 )
 

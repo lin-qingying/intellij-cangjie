@@ -74,6 +74,11 @@ class MacroCallSiteAnnotator : Annotator {
     override fun annotate(element: PsiElement, holder: AnnotationHolder) {
         val macroExpression = element as? CjMacroExpression ?: return
         val project = macroExpression.project ?: return
+        if (org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService.getInstance(project).engine ==
+            org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine.LSP
+        ) {
+            return
+        }
 
         val result = MacroPsiExpansionService.getInstance(project).getExpansionResult(macroExpression)
             ?: return
@@ -84,7 +89,7 @@ class MacroCallSiteAnnotator : Annotator {
         val document = PsiDocumentManager.getInstance(project).getDocument(macroExpression.containingFile)
 
         for (diagnostic in result.diagnostics) {
-            val relatedCalls = relatedCalls(macroExpression, result, diagnostic, expansionService)
+            val relatedCalls = relatedCalls(macroExpression, result, diagnostic, expansionService, holder)
             if (relatedCalls.size > 1 && relatedCalls.first() !== macroExpression) continue
 
             val range = resolveRange(macroExpression, diagnostic, document)
@@ -156,31 +161,47 @@ class MacroCallSiteAnnotator : Annotator {
 
     private fun messageOf(diagnostic: MacroDiagnostic): String = diagnostic.message
 
-    /** 相同宏和相同诊断只标注在首次调用点，其余位置汇入同一条提示。 */
+    /** 相同宏和相同诊断只标注在首次调用点，其余位置汇入同一条提示；按 AnnotationSession 复用文件级宏调用索引。 */
     private fun relatedCalls(
         currentExpression: CjMacroExpression,
         currentResult: MacroExpansionResult,
         diagnostic: MacroDiagnostic,
         expansionService: MacroPsiExpansionService,
+        holder: AnnotationHolder,
     ): List<CjMacroExpression> {
         val file = currentExpression.containingFile as? CjFile
             ?: return listOf(currentExpression)
         val macroIdentity = currentResult.macroName ?: currentExpression.shortName?.asString()
             ?: return listOf(currentExpression)
-        val resultsByRange = expansionService.getExpansionResults(file)
-            .associateBy { it.startOffset to it.endOffset }
-        return PsiTreeUtil.findChildrenOfType(file, CjMacroExpression::class.java)
+        val session = holder.currentAnnotationSession
+        val fileCache = session.getUserData(FILE_MACRO_CALLS_CACHE_KEY)
+            ?: FileMacroCallsCache(
+                resultsByRange = expansionService.getExpansionResults(file)
+                    .associateBy { it.startOffset to it.endOffset },
+                macroExpressions = PsiTreeUtil.findChildrenOfType(file, CjMacroExpression::class.java)
+                    .distinctBy { it.textRange.startOffset }
+                    .sortedBy { it.textRange.startOffset },
+            ).also { session.putUserData(FILE_MACRO_CALLS_CACHE_KEY, it) }
+        return fileCache.macroExpressions
             .asSequence()
             .filter { call ->
-                val result = resultsByRange[call.textRange.startOffset to call.textRange.endOffset]
+                val result = fileCache.resultsByRange[call.textRange.startOffset to call.textRange.endOffset]
                     ?: return@filter false
                 val callIdentity = result.macroName ?: call.shortName?.asString()
                 callIdentity == macroIdentity && result.diagnostics.any { sameCause(it, diagnostic) }
             }
-            .distinctBy { it.textRange.startOffset }
-            .sortedBy { it.textRange.startOffset }
             .toList()
             .ifEmpty { listOf(currentExpression) }
+    }
+
+    private class FileMacroCallsCache(
+        val resultsByRange: Map<Pair<Int, Int>, MacroExpansionResult>,
+        val macroExpressions: List<CjMacroExpression>,
+    )
+
+    private companion object {
+        val FILE_MACRO_CALLS_CACHE_KEY =
+            com.intellij.openapi.util.Key.create<FileMacroCallsCache>("cangjie.macro.callSite.fileCache")
     }
 
     private fun sameCause(left: MacroDiagnostic, right: MacroDiagnostic): Boolean =

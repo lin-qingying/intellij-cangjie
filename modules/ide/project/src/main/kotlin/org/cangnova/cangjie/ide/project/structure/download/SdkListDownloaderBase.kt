@@ -368,6 +368,8 @@ private object HuaweiCloudSdkScanner {
             HttpRequests.request("$archiveUrl.sha256")
                 .productNameAsUserAgent()
                 .readString()
+        } catch (t: ProcessCanceledException) {
+            throw t
         } catch (t: Throwable) {
             thisLogger().warn("Failed to read sha256 for $archiveUrl. ${t.message}")
             return ""
