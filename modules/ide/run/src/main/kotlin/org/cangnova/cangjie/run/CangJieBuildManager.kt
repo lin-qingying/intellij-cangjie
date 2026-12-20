@@ -99,9 +99,10 @@ object CangJieBuildManager {
                     configuration
                 } else {
                     // Create a build configuration for other commands
+                    val factory = configuration.factory ?: return null
                     val buildConfig = CangJieCommandRunConfiguration(
                         configuration.project,
-                        configuration.factory!!,
+                        factory,
                         "Build ${configuration.name}"
                     )
                     buildConfig.command = "build"
@@ -115,9 +116,10 @@ object CangJieBuildManager {
             is CangJieProgramRunConfiguration -> {
 
                 // Create a build configuration for the program
+                val factory = configuration.factory ?: return null
                 val buildConfig = CangJieCommandRunConfiguration(
                     configuration.project,
-                    configuration.factory!!,
+                    factory,
                     "Build ${configuration.name}"
                 )
                 buildConfig.command = "build"
@@ -216,12 +218,11 @@ object CangJieBuildManager {
             append("Duration: ${formatDuration(duration)}")
         }
 
-        try {
-            NotificationGroupManager.getInstance()
-                .getNotificationGroup(NOTIFICATION_GROUP_ID)
-                .createNotification(content, notificationType)
-                .notify(project)
-        } catch (e: Exception) {
+        val group = NotificationGroupManager.getInstance()
+            .getNotificationGroup(NOTIFICATION_GROUP_ID)
+        if (group != null) {
+            group.createNotification(content, notificationType).notify(project)
+        } else {
             // Fallback if notification group is not registered
             com.intellij.notification.Notifications.Bus.notify(
                 com.intellij.notification.Notification(

@@ -37,6 +37,7 @@ import org.cangnova.cangjie.debugger.dap.server.DefaultServerLifecycleManager
 import org.cangnova.cangjie.debugger.dap.server.ServerLifecycleManager
 import org.cangnova.cangjie.debugger.dap.server.ServerProcess
 import java.util.*
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * 默认调试会话协调器（单服务器模式）
@@ -58,9 +59,11 @@ class DefaultDebugSessionCoordinator(
     }
 
     // 单服务器模式：只维护一个会话
+    @Volatile
     private var currentSession: ManagedDebugSession? = null
+    @Volatile
     private var currentSessionId: String? = null
-    private val listeners = mutableListOf<SessionLifecycleListener>()
+    private val listeners = CopyOnWriteArrayList<SessionLifecycleListener>()
 
     private val serverManager: ServerLifecycleManager by lazy {
         DefaultServerLifecycleManager.getInstance(project)
@@ -283,6 +286,8 @@ class DefaultDebugSessionCoordinator(
                     destroySession(sessionId)
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             LOG.error("Error monitoring session $sessionId state", e)
         }

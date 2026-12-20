@@ -24,6 +24,7 @@
 
 package org.cangnova.cangjie.debugger.protobuf.event
 
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.AnActionResult
@@ -39,7 +40,7 @@ import java.util.function.BiConsumer
 
 
 @Service
-class ChromeTracingEventTracer {
+class ChromeTracingEventTracer : Disposable {
     companion object {
         private val LOG: Logger = Logger.getInstance("#cidr.util")
 
@@ -52,6 +53,7 @@ class ChromeTracingEventTracer {
 
     private var connection: MessageBusConnection? = null
 
+    @Volatile
     var impl: EventTracer = NoopEventTracer()
 
     fun begin(
@@ -111,6 +113,10 @@ class ChromeTracingEventTracer {
 
     fun write(out: Writer) {
         impl.write(out)
+    }
+
+    override fun dispose() {
+        stopTracing()
     }
 }
 

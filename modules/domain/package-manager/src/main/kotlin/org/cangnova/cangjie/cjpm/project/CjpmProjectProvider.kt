@@ -26,7 +26,9 @@ package org.cangnova.cangjie.cjpm.project
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.runWriteAction
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.ProgressManager
+import java.util.concurrent.CancellationException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import org.cangnova.cangjie.CjConstants
@@ -71,6 +73,10 @@ class CjpmProjectProvider : CjProjectProvider {
                 intellijProject = project,
                 manifestFile = manifestFile
             )
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }

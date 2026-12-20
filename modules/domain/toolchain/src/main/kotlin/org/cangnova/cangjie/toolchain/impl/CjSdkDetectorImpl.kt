@@ -24,6 +24,7 @@
 
 package org.cangnova.cangjie.toolchain.impl
 
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.util.SystemInfo
 import org.cangnova.cangjie.toolchain.CangJieSdkVersion
 import org.cangnova.cangjie.toolchain.api.CjSdk
@@ -31,6 +32,8 @@ import org.cangnova.cangjie.toolchain.api.CjSdkDetector
 import org.cangnova.cangjie.toolchain.utils.SdkVersionParser
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
@@ -63,24 +66,36 @@ internal class CjSdkDetectorImpl : CjSdkDetector {
         val cjcExecutable = getExecutablePath(homePath, "cjc")
         if (!Files.isExecutable(cjcExecutable)) return null
 
+        var process: Process? = null
         return try {
-            // 执行 cjc --version
-            val process = ProcessBuilder(cjcExecutable.toString(), "--version")
+            // 执行 cjc --version：先异步消费输出流再 waitFor，防止子进程挂起导致 readLines 永久阻塞
+            val started = ProcessBuilder(cjcExecutable.toString(), "--version")
                 .redirectErrorStream(true)
                 .start()
+            process = started
 
-            val output = process.inputStream.bufferedReader().readLines()
-            val completed = process.waitFor(5, TimeUnit.SECONDS)
+            val outputFuture = CompletableFuture.supplyAsync {
+                started.inputStream.bufferedReader().use { it.readLines() }
+            }
+            val completed = started.waitFor(5, TimeUnit.SECONDS)
 
             if (!completed) {
-                process.destroyForcibly()
+                started.destroyForcibly()
+                outputFuture.cancel(true)
                 return null
             }
 
+            val output = outputFuture.get(1, TimeUnit.SECONDS)
             // 解析版本信息
             SdkVersionParser.parseVersionFromOutput(output)
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
+        } finally {
+            process?.let { if (it.isAlive) it.destroyForcibly() }
         }
     }
 

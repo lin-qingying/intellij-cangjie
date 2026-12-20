@@ -25,6 +25,7 @@ import com.intellij.codeInsight.hints.declarative.SharedBypassCollector
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import org.cangnova.cangjie.analysis.api.analyze
@@ -33,6 +34,7 @@ import org.cangnova.cangjie.codeinsight.hints.CangJieInlayHintCollector
 import org.cangnova.cangjie.codeinsight.hints.CangJieInlayHintOptions
 import org.cangnova.cangjie.codeinsight.hints.CangJieInlayHintTarget
 import org.cangnova.cangjie.psi.CjFile
+import java.util.concurrent.CancellationException
 
 /**
  * IDE 侧 inlay hint 外壳的公共实现。
@@ -50,10 +52,10 @@ abstract class CangJieSharedInlayHintsProvider : InlayHintsProvider {
     protected abstract val options: CangJieInlayHintOptions
 
     /**
-     * 只接管仓颉文件。
+     * 只接管非编译（源码）仓颉文件：反编译 `.cjo` 文件只读展示，不需要为其启动 6 组全文件分析。
      */
     override fun createCollector(file: PsiFile, editor: Editor): InlayHintsCollector? {
-        if (file !is CjFile) return null
+        if (file !is CjFile || file.isCompiled) return null
 
         return object : SharedBypassCollector {
             /**
@@ -65,6 +67,7 @@ abstract class CangJieSharedInlayHintsProvider : InlayHintsProvider {
             override fun collectFromElement(element: PsiElement, sink: InlayTreeSink) {
                 if (collected) return
                 collected = true
+                ProgressManager.checkCanceled()
                 collectHints(file, sink)
             }
         }
@@ -79,6 +82,8 @@ abstract class CangJieSharedInlayHintsProvider : InlayHintsProvider {
         val hints = try {
             analyze(file) { CangJieInlayHintCollector.collect(file, null, this, options) }
         } catch (cancelled: ProcessCanceledException) {
+            throw cancelled
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Throwable) {
             LOG.warn("仓颉 inlay hint 收集失败：${file.name}", failure)

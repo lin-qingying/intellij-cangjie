@@ -40,6 +40,7 @@ object ErrorTelemetry {
 
     // 每个错误的报告间隔时间（毫秒）
     private const val REPORT_INTERVAL_MS = 1800000L // 30分钟
+    private const val MAX_TRACKED_ERRORS = 512
 
     /**
      * 发送异常错误遥测事件
@@ -72,6 +73,10 @@ object ErrorTelemetry {
                 return false
             }
 
+            // 清理已过期的去重条目，防止长期运行后内存增长
+            if (reportedErrors.size >= MAX_TRACKED_ERRORS) {
+                reportedErrors.entries.removeIf { now - it.value >= REPORT_INTERVAL_MS }
+            }
             // 更新最后报告时间
             reportedErrors[errorId] = now
 
@@ -148,6 +153,10 @@ object ErrorTelemetry {
                 return false
             }
 
+            // 清理已过期的去重条目，防止长期运行后内存增长
+            if (reportedErrors.size >= MAX_TRACKED_ERRORS) {
+                reportedErrors.entries.removeIf { now - it.value >= REPORT_INTERVAL_MS }
+            }
             // 更新最后报告时间
             reportedErrors[errorId] = now
 

@@ -111,9 +111,10 @@ internal class CjSdkDiscovererImpl : CjSdkDiscoverer {
 
         // PATH 环境变量中的 cjc 路径
         System.getenv("PATH")?.split(System.getProperty("path.separator"))?.forEach { pathEntry ->
+            if (pathEntry.isBlank()) return@forEach
             try {
                 val path = Paths.get(pathEntry)
-                if (path.exists() && path.fileName.toString() == "bin") {
+                if (path.exists() && path.fileName?.toString() == "bin") {
                     val parent = path.parent
                     if (parent != null && parent.exists()) {
                         paths.add(parent)

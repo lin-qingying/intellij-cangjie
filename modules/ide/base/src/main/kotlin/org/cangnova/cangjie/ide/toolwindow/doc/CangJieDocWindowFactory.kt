@@ -27,9 +27,12 @@ package org.cangnova.cangjie.ide.toolwindow.doc
 import org.cangnova.cangjie.messages.CangJieBundle
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogPanel
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.ui.content.ContentFactory
@@ -37,45 +40,52 @@ import com.intellij.ui.dsl.builder.bindItem
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.jcef.JBCefApp
 import com.intellij.ui.jcef.JBCefBrowser
+import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.atomic.AtomicReference
-import javax.swing.SwingUtilities
 
 class CangJieDocWindowFactory : ToolWindowFactory, DumbAware {
-
-    @Volatile
-    private var urls: JsonObject? = null
-    private val versionRef = AtomicReference("11111") // 用 AtomicReference 来保证线程安全
-    private lateinit var browser: JBCefBrowser
-    private lateinit var panel: DialogPanel
-
-    /**
-     * 下载文档索引并初始化 UI
-     */
-    private fun downloadIndex(onLoaded: () -> Unit) {
-        Thread {
-            try {
-                val indexJson = URL(DOC_INDEX_URL).readText()
-                urls = JsonParser.parseString(indexJson).asJsonObject
-//                versionRef.set(urls?.keySet()?.firstOrNull() ?: "")
-            } catch (e: Exception) {
-                e.printStackTrace()
-
-            }
-
-            SwingUtilities.invokeLater {
-                onLoaded() // 通知 UI 线程更新
-            }
-        }.start()
+    companion object {
+        private val LOG = logger<CangJieDocWindowFactory>()
+        private const val CONNECT_TIMEOUT_MS = 5_000
+        private const val READ_TIMEOUT_MS = 5_000
     }
 
     /**
-     * 构建 UI 面板
+     * 在后台线程池下载文档索引并回到 EDT 初始化 UI。
      */
-    private fun createPanel(): DialogPanel {
-        browser = JBCefBrowser(getDocUrl(versionRef.get()))
+    private fun downloadIndex(onLoaded: (JsonObject?) -> Unit) {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val loadedUrls = try {
+                val connection = URL(DOC_INDEX_URL).openConnection() as HttpURLConnection
+                try {
+                    connection.connectTimeout = CONNECT_TIMEOUT_MS
+                    connection.readTimeout = READ_TIMEOUT_MS
+                    val indexJson = connection.inputStream.bufferedReader().use { it.readText() }
+                    JsonParser.parseString(indexJson).asJsonObject
+                } finally {
+                    connection.disconnect()
+                }
+            } catch (e: Exception) {
+                LOG.warn("Failed to download CangJie documentation index", e)
+                null
+            }
 
+            ApplicationManager.getApplication().invokeLater {
+                onLoaded(loadedUrls)
+            }
+        }
+    }
+
+    /**
+     * 为单个 ToolWindow 实例构建隔离的 UI 面板，避免跨项目共享可变浏览器实例。
+     */
+    private fun createPanel(toolWindow: ToolWindow, urls: JsonObject?): DialogPanel {
         val versions = urls?.keySet()?.toMutableSet() ?: mutableSetOf()
+        val initialVersion = versions.firstOrNull().orEmpty()
+        val versionRef = AtomicReference(initialVersion)
+        val browser = JBCefBrowser(getDocUrl(urls, initialVersion))
+        Disposer.register(toolWindow.disposable, browser)
 
         return panel {
             row(CangJieBundle.message("cangjie.doc.version")) {
@@ -85,15 +95,14 @@ class CangJieDocWindowFactory : ToolWindowFactory, DumbAware {
                         {
                             if (it != null && it != versionRef.get()) {
                                 versionRef.set(it)
-                                browser.loadURL(getDocUrl(it)) // 更新 JCEF URL
+                                browser.loadURL(getDocUrl(urls, it))
                             }
                         }
                     ).component
 
-                // 让 comboBox 在数据加载后刷新
                 if (urls != null) {
                     comboBox.removeAllItems()
-                    urls!!.keySet().forEach { comboBox.addItem(it) }
+                    urls.keySet().forEach { comboBox.addItem(it) }
                     comboBox.selectedItem = versionRef.get()
                 }
             }
@@ -106,7 +115,7 @@ class CangJieDocWindowFactory : ToolWindowFactory, DumbAware {
     /**
      * 获取文档 URL
      */
-    private fun getDocUrl(version: String): String {
+    private fun getDocUrl(urls: JsonObject?, version: String): String {
         return urls?.get(version)?.asString ?: ""
     }
 
@@ -115,8 +124,11 @@ class CangJieDocWindowFactory : ToolWindowFactory, DumbAware {
             return
         }
 
-        downloadIndex {
-            panel = createPanel() // `urls` 加载完成后，创建 UI
+        downloadIndex { urls ->
+            if (project.isDisposed || toolWindow.isDisposed) {
+                return@downloadIndex
+            }
+            val panel = createPanel(toolWindow, urls)
             val content = ContentFactory.getInstance().createContent(panel, "Web View", false)
             toolWindow.contentManager.addContent(content)
         }

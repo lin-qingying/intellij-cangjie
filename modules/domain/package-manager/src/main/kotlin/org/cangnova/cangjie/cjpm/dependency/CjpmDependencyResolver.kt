@@ -26,7 +26,9 @@ package org.cangnova.cangjie.cjpm.dependency
 
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
+import java.util.concurrent.CancellationException
 import com.intellij.openapi.vfs.VirtualFileManager
 import org.cangnova.cangjie.cjpm.config.lock.CjpmLockFile
 import org.cangnova.cangjie.cjpm.config.lock.CjpmLockFileCache
@@ -107,6 +109,10 @@ class CjpmDependencyResolver : CjDependencyResolver {
             }
 
             return rules
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             LOG.error("Failed to extract replace rules from root package", e)
             return emptyMap()

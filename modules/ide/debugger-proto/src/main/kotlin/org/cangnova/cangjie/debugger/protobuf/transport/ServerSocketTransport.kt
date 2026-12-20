@@ -46,6 +46,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
@@ -97,7 +98,7 @@ class ServerSocketTransport : Transport {
 
     private val broadcastChannel = Channel<Message>(Channel.UNLIMITED)
     private val responseQueue = ConcurrentLinkedQueue<ResponseWaiter<*>>()
-    private val pendingResponses = mutableMapOf<Long, ResponseWaiter<*>>()
+    private val pendingResponses = ConcurrentHashMap<Long, ResponseWaiter<*>>()
     private val readerThreadRunning = AtomicBoolean(true)
     private lateinit var readerThreadFuture: Future<*>
 

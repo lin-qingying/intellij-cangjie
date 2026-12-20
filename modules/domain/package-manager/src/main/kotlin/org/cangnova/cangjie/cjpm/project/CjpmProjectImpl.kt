@@ -29,7 +29,9 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.invokeLater
 import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.ProgressManager
+import java.util.concurrent.CancellationException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import org.cangnova.cangjie.cjpm.config.toml.CjpmTomlParser
@@ -274,6 +276,10 @@ class CjpmProjectImpl(
                     throw CjpmUpdateException(errorMessage, result.err.toString(), result.err)
                 }
             }
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: CjpmUpdateException) {
             // 重新抛出 CjpmUpdateException
             throw e
