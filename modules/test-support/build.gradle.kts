@@ -64,4 +64,6 @@ dependencies {
     // 被聚合的 `ide/base` 描述符引用了 code-insight 实现类，`ide/base` 对这些模块是 compileOnly，
     // 不显式声明就 `NoClassDefFoundError: CangJieCodeStyleSettings`。
     testRuntimeOnly(libs.cangjieCodeInsightForIde)
+    // `.cjo` 反编译 / stub 索引读取 FlatBuffers schema (`PackageFormat/Package`)，该产物由 macro 门面携带。
+    testRuntimeOnly(libs.cangjieMacroForIde)
 }

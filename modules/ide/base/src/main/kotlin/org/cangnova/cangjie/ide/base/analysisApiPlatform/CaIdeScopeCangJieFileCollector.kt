@@ -123,16 +123,21 @@ internal class CaIdeScopeCangJieFileCollector(
             is CjFile -> collectFile(item, scope, destination)
             is PsiFile -> (item as? CjFile)?.let { collectFile(it, scope, destination) }
             is PsiDirectory -> {
-                VfsUtilCore.iterateChildrenRecursively(item.virtualFile, null) { virtualFile ->
+                VfsUtilCore.iterateChildrenRecursively(
+                    item.virtualFile,
+                    { dirOrFile -> !dirOrFile.isDirectory || dirOrFile.name != ".macro-build" },
+                ) { virtualFile ->
                     ProgressManager.checkCanceled()
-                    if (virtualFile.isDirectory || !virtualFile.isCangJieScopeCandidate()) {
+                    if (virtualFile.isDirectory || !virtualFile.isCangJieSourceFileCandidate()) {
                         return@iterateChildrenRecursively true
                     }
                     if (!scope.contains(virtualFile)) {
                         return@iterateChildrenRecursively true
                     }
                     (psiManager.findFile(virtualFile) as? CjFile)?.let { file ->
-                        destination.putIfAbsent(file, null)
+                        if (!file.isDeclarationFile && !file.isCompiled) {
+                            destination.putIfAbsent(file, null)
+                        }
                     }
                     true
                 }
@@ -141,8 +146,8 @@ internal class CaIdeScopeCangJieFileCollector(
     }
 
     private fun collectFile(file: CjFile, scope: GlobalSearchScope, destination: MutableMap<CjFile, FqName?>) {
-        // 显式文件入口同样排除 sidecar，不能只依赖目录遍历的候选过滤。
-        if (file.isDeclarationFile) return
+        // 显式文件入口同样排除 sidecar 与已编译 `.cjo` 文件，不能把二进制 PSI 混入源码集合。
+        if (file.isDeclarationFile || file.isCompiled) return
         val virtualFile = file.virtualFile
         if (virtualFile == null || scope.contains(virtualFile)) {
             destination.putIfAbsent(file, null)
@@ -150,12 +155,13 @@ internal class CaIdeScopeCangJieFileCollector(
     }
 
     /**
-     * 故意不收集 `.cj.d`：它仅为实际选中 `.cjo` 提供注解，不注册第二套库声明。
-     * 打开态 PSI 与语法高亮由声明文件类型承载，与声明提供者聚合无关。
+     * 源码目录遍历只收集普通 `.cj` 源码文件：
+     * 排除 `.cj.d`（仅为 `.cjo` 提供注解）、`.cjo` 和 builtins 文件（归 `collectCompiledFiles` 路径）。
      */
-    private fun VirtualFile.isCangJieScopeCandidate(): Boolean {
-        return fileType == CangJieBuiltInFileType ||
-            extension.equals("cjo", ignoreCase = true) ||
-            isCangJieFileType()
+    private fun VirtualFile.isCangJieSourceFileCandidate(): Boolean {
+        if (fileType == CangJieBuiltInFileType || extension.equals("cjo", ignoreCase = true)) {
+            return false
+        }
+        return isCangJieFileType()
     }
 }

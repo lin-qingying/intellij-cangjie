@@ -234,11 +234,13 @@ class CaIdeProjectStructureState(
     internal fun isInSource(file: VirtualFile): Boolean = projectFileIndex.isInSource(file)
 
     internal fun getSourceModule(moduleId: ModuleId, kind: CaSourceModuleKind): CaIdeSourceModule? {
-        val hasRoots = projectRootManager.contentSourceRoots.any { root ->
-            val metadata = resolveSourceRootMetadata(root)
-            metadata.moduleId == moduleId && metadata.kind == kind
-        }
-        if (!hasRoots) {
+        val groupedRoots = projectRootManager.contentSourceRoots
+            .filter { root ->
+                val metadata = resolveSourceRootMetadata(root)
+                metadata.moduleId == moduleId && metadata.kind == kind
+            }
+            .mapNotNull(::toPsiFileSystemItem)
+        if (groupedRoots.isEmpty()) {
             return null
         }
 
@@ -247,7 +249,9 @@ class CaIdeProjectStructureState(
                 moduleId = moduleId,
                 kind = kind,
             ),
-        )
+        ).also { module ->
+            refreshRegularDependencies(module, groupedRoots.map(PsiFileSystemItem::getVirtualFile), currentSnapshotStamp())
+        }
     }
 
     private fun chooseModuleForItem(item: PsiFileSystemItem): CaModule {

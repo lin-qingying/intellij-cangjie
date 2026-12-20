@@ -13,6 +13,7 @@ import org.cangnova.cangjie.analysis.api.platform.declarations.CangJieDeclaratio
 import org.cangnova.cangjie.analysis.api.platform.declarations.CangJieEmptyDeclarationProvider
 import org.cangnova.cangjie.analysis.api.platform.declarations.CangJieFileBasedDeclarationProvider
 import org.cangnova.cangjie.analysis.api.projectStructure.CaModule
+import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
 import org.cangnova.cangjie.name.CallableId
 import org.cangnova.cangjie.name.ClassId
 import org.cangnova.cangjie.name.FqName
@@ -39,10 +40,12 @@ class CaIdeDeclarationProviderFactory(
     private val project: Project,
 ) : CangJieDeclarationProviderFactory {
     override fun createDeclarationProvider(scope: GlobalSearchScope, contextualModule: CaModule?): CangJieDeclarationProvider {
-        // IDE 宿主在 STUBS 模式下必须把库 stub 声明一起交给 declaration provider，
-        // 否则 source -> `.cjo` / stdlib 的 reference binding 无法建立。
+        // IDE 宿主在 STUBS 模式下为库/全局作用域收集 `.cjo` stub 声明；
+        // 但源码模块（CaSourceModule）的 declaration provider 服务于 LLCangJieSourceSymbolProvider，
+        // 绝不能混入 compiled `.cjo` 文件，否则源码解析器会抛出 Binary PSI 断言异常。
         val includeCompiledFiles =
-            CaPlatformSettings.getInstance(project).deserializedDeclarationsOrigin == CaDeserializedDeclarationsOrigin.STUBS
+            contextualModule !is CaSourceModule &&
+                CaPlatformSettings.getInstance(project).deserializedDeclarationsOrigin == CaDeserializedDeclarationsOrigin.STUBS
         val files = CaIdeScopeCangJieFileCollector(project).collectWithPackageFacts(
             scope,
             includeCompiledFiles = includeCompiledFiles,

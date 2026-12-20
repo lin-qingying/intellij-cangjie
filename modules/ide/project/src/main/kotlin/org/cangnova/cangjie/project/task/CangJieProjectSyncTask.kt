@@ -118,7 +118,8 @@ class CangJieProjectSyncTask(
         } catch (e: Exception) {
             LOG.warn("Error during CangJie sync task", e)
             syncProgress.fail()
-            throw e
+            // 同步失败（如未配置工具链 / cjpm 执行失败）已通过 syncProgress.fail() 与 Build 窗口 ERROR 消息呈现给用户，
+            // 不再向外抛给 Task.Backgroundable 以免触发 IDE 未捕获插件异常（SEVERE）弹窗。
         }
     }
 
