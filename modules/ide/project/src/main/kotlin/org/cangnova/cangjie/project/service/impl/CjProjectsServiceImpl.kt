@@ -72,6 +72,7 @@ import org.jdom.Element
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 
 /**
@@ -225,7 +226,10 @@ internal class CjProjectsServiceImpl(
      *
      * 用于防止频繁刷新项目，当多次连续调用刷新时，只执行最后一次。
      */
-    private var refreshJob: Job? = null
+    private val refreshJob = AtomicReference<Job?>(null)
+
+    /** 避免启动阶段 noStateLoaded 与 ProjectOpenedActivity 并发重复发现同一项目。 */
+    private val discoveryInProgress = AtomicBoolean(false)
 
     /**
      * 刷新防抖动延迟（毫秒）
@@ -321,39 +325,55 @@ internal class CjProjectsServiceImpl(
      * @param rootDir 项目根目录
      */
     override fun discoverProject(rootDir: VirtualFile) {
+        if (!discoveryInProgress.compareAndSet(false, true)) {
+            log.debug("Project discovery already in progress, skipping duplicate request for $rootDir")
+            return
+        }
         cs.launch {
-            val provider = providerCache
+            try {
+                val provider = providerCache
 
-            // 在后台线程检查和创建项目，避免阻塞 UI
-            val newProject = withContext(Dispatchers.IO) {
-                try {
-                    if (provider.canHandle(rootDir)) {
-                        log.info("Found project provider: ${provider.providerName} for $rootDir")
-                        provider.createProject(rootDir, intellijProject)
-                    } else {
-                        log.warn("No suitable project provider found for $rootDir")
+                // 在后台线程检查和创建项目，避免阻塞 UI
+                val newProject = withContext(Dispatchers.IO) {
+                    try {
+                        if (provider.canHandle(rootDir)) {
+                            log.info("Found project provider: ${provider.providerName} for $rootDir")
+                            provider.createProject(rootDir, intellijProject)
+                        } else {
+                            log.warn("No suitable project provider found for $rootDir")
+                            null
+                        }
+                    } catch (e: ProcessCanceledException) {
+                        throw e
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        log.error("Failed to create project from $rootDir", e)
                         null
                     }
-                } catch (e: Exception) {
-                    log.error("Failed to create project from $rootDir", e)
-                    null
                 }
-            }
 
-            if (newProject != null) {
-                // 使用异步版本更新项目，避免阻塞
-                modifyProjectAsync(ModifyProjectsOptions.DEFAULT) {
-                    CompletableFuture.completedFuture(newProject)
-                }.thenRun {
-                    refreshProject()
-                    log.info("Project initialized: ${newProject.name} at ${newProject.rootDir}")
+                if (newProject != null && !intellijProject.isDisposed) {
+                    // 使用异步版本更新项目，避免阻塞
+                    modifyProjectAsync(ModifyProjectsOptions.DEFAULT) {
+                        CompletableFuture.completedFuture(newProject)
+                    }.thenRun {
+                        if (intellijProject.isDisposed) return@thenRun
+                        refreshProject()
+                        log.info("Project initialized: ${newProject.name} at ${newProject.rootDir}")
 
-                    // 发布项目创建事件
-                    publishEvent(CjProjectEvent(newProject, CjProjectEventType.CREATED))
-                }.exceptionally { throwable ->
-                    log.error("Failed to initialize project", throwable)
-                    null
+                        // 发布项目创建事件
+                        publishEvent(CjProjectEvent(newProject, CjProjectEventType.CREATED))
+                    }.exceptionally { throwable ->
+                        val cause = if (throwable is CompletionException) throwable.cause ?: throwable else throwable
+                        if (cause !is ProcessCanceledException && cause !is CancellationException) {
+                            log.error("Failed to initialize project", throwable)
+                        }
+                        null
+                    }
                 }
+            } finally {
+                discoveryInProgress.set(false)
             }
         }
     }
@@ -365,11 +385,13 @@ internal class CjProjectsServiceImpl(
      * 这样可以避免在短时间内多次刷新项目（例如连续添加/删除多个模块时）。
      */
     private fun scheduleRefresh() {
-        refreshJob?.cancel()
-        refreshJob = cs.launch {
+        val newJob = cs.launch {
             delay(refreshDebounceMs)
-            refreshProject()
+            if (!intellijProject.isDisposed) {
+                refreshProject()
+            }
         }
+        refreshJob.getAndSet(newJob)?.cancel()
     }
 
     /**
@@ -426,10 +448,13 @@ internal class CjProjectsServiceImpl(
 
         return project.updateAsync(wrappedUpdater)
             .thenApply { proj ->
+                if (intellijProject.isDisposed) return@thenApply proj
                 // 在 LOAD_STATE 模式下，跳过所有同步操作以避免阻塞服务初始化
                 if (options != ModifyProjectsOptions.LOAD_STATE) {
                     invokeAndWaitIfNeeded {
+                        if (intellijProject.isDisposed) return@invokeAndWaitIfNeeded
                         runWriteAction {
+                            if (intellijProject.isDisposed) return@runWriteAction
                             // 允许在 EDT 上执行慢操作，因为项目初始化需要同步完成
                             // 文件类型关联
                             if (proj.isValid && !options.lightweight) {
@@ -457,6 +482,7 @@ internal class CjProjectsServiceImpl(
                     // 在 LOAD_STATE 模式下，仅设置初始化标志
                     initialized = true
                     invokeAndWaitIfNeeded {
+                        if (intellijProject.isDisposed) return@invokeAndWaitIfNeeded
                         // 同样需要触发索引重建
                         requestStubIndexRebuild()
                     }
@@ -528,50 +554,16 @@ internal class CjProjectsServiceImpl(
             // 2. Workspace Model 同步 (workspaceSync.syncProject())
 
             // 现在通过 modifyProjectSync 更新服务中的 CjProject 对象
-            // 并执行后续的同步操作
+            // 文件类型关联、CANGJIE_PROJECTS_TOPIC 发布与 initialized 标记已由 modifyProjectAsync.thenApply 统一执行，
+            // 避免在 updater 内重复抢占 EDT 写锁并双发项目更新事件。
             modifyProjectSync(ModifyProjectsOptions.DEFAULT) { _ ->
-                // 在写操作中执行项目根目录更新
-                invokeAndWaitIfNeeded {
-                    runWriteAction {
-                        // 文件类型关联
-                        if (syncedProject.isValid) {
-                            val fileTypeManager = FileTypeManager.getInstance()
-                            fileTypeManager.associateExtension(
-                                CangJieFileType.INSTANCE,
-                                CangJieFileType.INSTANCE.defaultExtension
-                            )
-                        }
-
-                        // 标准库 toolchain 恢复后，必须刷新 `.cjo` decompiled PSI/document。
-                        // 否则 editor 可能继续持有第一次失败时写入的占位文本 document。
-                        //
-                        // 刷新本身是异步的（后台枚举 SDK 目录 + EDT 应用），这里只登记请求：
-                        // 枚举必须在后台，否则 `FSRecordsImpl.update` 的“EDT 禁止慢操作”断言会命中；
-                        // 调用点处于写动作内部也不影响——后台段只申请读锁，等本写动作结束即可。
-                        BuiltinsDecompiledDocumentRefresher.refresh(intellijProject)
-
-
-                        // 发布项目更新通知
-                        intellijProject.messageBus.syncPublisher(CANGJIE_PROJECTS_TOPIC)
-                            .cangjieProjectsUpdated(this, listOf(syncedProject))
-
-                        initialized = true
-
-
-                        // 更新项目根目录 - TOTAL_RESCAN
-//                        runWithNonLightProject(intellijProject) {
-//                            ProjectRootManagerEx.getInstanceEx(intellijProject)
-//                                .makeRootsChange(
-//                                    EmptyRunnable.getInstance(),
-//                                    RootsChangeRescanningInfo.TOTAL_RESCAN
-//
-//                                )
-//                        }
-                    }
-                }
-
-                // 返回刷新后的项目
                 syncedProject
+            }
+
+            // 标准库 toolchain 恢复后，异步刷新 `.cjo` decompiled PSI/document（后台枚举 + EDT 应用），
+            // 避免 editor 继续持有初次失败时写入的占位文本 document。
+            if (!intellijProject.isDisposed) {
+                BuiltinsDecompiledDocumentRefresher.refresh(intellijProject)
             }
 
             // 发布配置变更事件
@@ -689,8 +681,7 @@ internal class CjProjectsServiceImpl(
      */
     override fun dispose() {
         // 取消防抖动刷新任务
-        refreshJob?.cancel()
-        refreshJob = null
+        refreshJob.getAndSet(null)?.cancel()
 
         // 取消所有正在运行的协程（包括项目发现、加载等）
         cs.cancel()
@@ -754,7 +745,8 @@ internal class CjProjectsServiceImpl(
 
             // 在 IO 线程执行文件查找和项目创建，避免阻塞主线程
             for (projectElement in projects) {
-                val path = projectElement.getAttributeValue("PATH").toPath()
+                val rawPath = projectElement.getAttributeValue("PATH") ?: continue
+                val path = runCatching { rawPath.toPath() }.getOrNull() ?: continue
 
                 val file = withContext(Dispatchers.IO) {
                     VirtualFileManager.getInstance().findFileByNioPath(path)

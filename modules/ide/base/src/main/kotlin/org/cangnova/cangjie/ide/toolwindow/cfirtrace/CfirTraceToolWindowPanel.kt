@@ -130,21 +130,35 @@ internal class CfirTraceToolWindowPanel(private val project: Project) : JPanel(B
     }
 
     private fun loadTrace(path: Path) {
-        try {
-            val loaded = CfirTraceJsonCodec.read(path)
-            artifact = loaded
-            loadedPath = path.toAbsolutePath().normalize().toString()
-            showEvents(loaded)
-            statusLabel.text = "已加载 ${loaded.events.size} 个事件、${loaded.snapshots.size} 个快照：$loadedPath"
-            if (loaded.truncationReason != null) {
-                statusLabel.text = "${statusLabel.text}（采集截断：${loaded.truncationReason}）"
+        statusLabel.text = "正在加载轨迹：$path"
+        com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().execute {
+            val normalizedPath = path.toAbsolutePath().normalize().toString()
+            val result = try {
+                Result.success(CfirTraceJsonCodec.read(path))
+            } catch (failure: Exception) {
+                Result.failure(failure)
             }
-        } catch (failure: Exception) {
-            statusLabel.text = "无法打开轨迹：${failure.message ?: failure.javaClass.simpleName}"
-            artifact = null
-            loadedPath = null
-            eventTree.model = DefaultTreeModel(DefaultMutableTreeNode("轨迹加载失败"))
-            clearSnapshotViews()
+            javax.swing.SwingUtilities.invokeLater {
+                if (project.isDisposed) return@invokeLater
+                result.fold(
+                    onSuccess = { loaded ->
+                        artifact = loaded
+                        loadedPath = normalizedPath
+                        showEvents(loaded)
+                        statusLabel.text = "已加载 ${loaded.events.size} 个事件、${loaded.snapshots.size} 个快照：$loadedPath"
+                        if (loaded.truncationReason != null) {
+                            statusLabel.text = "${statusLabel.text}（采集截断：${loaded.truncationReason}）"
+                        }
+                    },
+                    onFailure = { failure ->
+                        statusLabel.text = "无法打开轨迹：${failure.message ?: failure.javaClass.simpleName}"
+                        artifact = null
+                        loadedPath = null
+                        eventTree.model = DefaultTreeModel(DefaultMutableTreeNode("轨迹加载失败"))
+                        clearSnapshotViews()
+                    },
+                )
+            }
         }
     }
 

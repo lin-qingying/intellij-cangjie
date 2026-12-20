@@ -31,6 +31,7 @@ import com.intellij.openapi.fileTypes.FileTypeRegistry
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
+import org.cangnova.cangjie.CangJiePluginDisposable
 import org.cangnova.cangjie.ide.project.cangjieSettings
 import org.cangnova.cangjie.lang.CangJieFileType
 import org.cangnova.cangjie.messages.CangJieBundle
@@ -40,6 +41,7 @@ import org.cangnova.cangjie.project.service.cangjieProjectService
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import org.cangnova.cangjie.utils.isUnitTestMode
+import java.util.function.Function
 
 
 class MissingToolchainNotificationProvider(project: Project) : CjNotificationProvider(project), DumbAware {
@@ -47,7 +49,7 @@ class MissingToolchainNotificationProvider(project: Project) : CjNotificationPro
     override val VirtualFile.disablingKey: String get() = NOTIFICATION_STATUS_KEY
 
     init {
-        project.messageBus.connect(project).apply {
+        project.messageBus.connect(CangJiePluginDisposable.getInstance(project)).apply {
             subscribe(
                 CANGJIE_SETTINGS_TOPIC,
                 object : CjSettingsListener {
@@ -64,27 +66,36 @@ class MissingToolchainNotificationProvider(project: Project) : CjNotificationPro
         }
     }
 
+    override fun collectNotificationDataForFile(
+        project: Project,
+        file: VirtualFile
+    ): Function<in FileEditor, out CjEditorNotificationPanel?>? {
+        if (isUnitTestMode) return null
+        if (!file.isCangJieFileType() || isNotificationDisabled(file)) return null
+        @Suppress("UnstableApiUsage")
+        if (!project.isTrusted()) return null
+
+        val toolchain = project.toolchain
+        if (toolchain == null || !toolchain.isValid) {
+            return Function { createBadToolchainPanel(file) }
+        }
+        return null
+    }
+
     override fun createNotificationPanel(
         file: VirtualFile,
         editor: FileEditor,
         project: Project
     ): CjEditorNotificationPanel? {
         if (isUnitTestMode) return null
-        if (!(file.isCangJieFile) || isNotificationDisabled(file)) return null
+        if (!file.isCangJieFileType() || isNotificationDisabled(file)) return null
         @Suppress("UnstableApiUsage")
         if (!project.isTrusted()) return null
-//        if (guessAndSetupCangJieProject(project)) return null
 
         val toolchain = project.toolchain
         if (toolchain == null || !toolchain.isValid) {
             return createBadToolchainPanel(file)
         }
-
-        val cangjieProjectService = project.cangjieProjectService
-
-        if (!cangjieProjectService.initialized) return null
-
-
         return null
     }
 

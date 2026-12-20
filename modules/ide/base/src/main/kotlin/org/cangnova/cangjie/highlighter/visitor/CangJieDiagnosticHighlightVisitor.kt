@@ -173,6 +173,7 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
             result.fold(
                 onSuccess = { quickFix -> builder.registerFix(quickFix, null, null, null, null) },
                 onFailure = { error ->
+                    if (Logger.shouldRethrow(error)) throw error
                     // 与 Kotlin K2 一致用 catching 版本枚举：单个 factory 失败只降级为本条修复缺失，
                     // 不允许异常冒泡中断整条修复链甚至整个高亮 pass。
                     LOG.warn("Error while creating quick-fixes for $diagnostic", error)
@@ -226,9 +227,12 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
 
                 for (diagnostic in restoredDiagnostics) {
                     for (result in with(quickFixService) { restoredSession.getQuickFixesWithCatchingFor(diagnostic) }) {
-                        // lazy 通道同样按条降级：注册成功才挂载，失败只记日志。
+                        // lazy 通道同样按条降级：注册成功才挂载，取消异常继续传播，其余失败记日志。
                         result.onSuccess { quickFix -> registrar.register(quickFix) }
-                            .onFailure { LOG.warn("Error while creating lazy quick-fixes for $diagnostic", it) }
+                            .onFailure { error ->
+                                if (Logger.shouldRethrow(error)) throw error
+                                LOG.warn("Error while creating lazy quick-fixes for $diagnostic", error)
+                            }
                     }
                 }
             }

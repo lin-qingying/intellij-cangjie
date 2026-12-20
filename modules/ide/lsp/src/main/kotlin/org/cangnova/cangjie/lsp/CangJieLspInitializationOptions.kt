@@ -36,6 +36,7 @@ import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import org.eclipse.lsp4j.*
 import java.net.URI
+import java.nio.file.Paths
 
 /** 将仓颉项目与 SDK 设置编码为官方语言服务器的 LSP 初始化参数。 */
 fun toString(virtualFile: VirtualFile): String {
@@ -43,10 +44,18 @@ fun toString(virtualFile: VirtualFile): String {
     return if (path != null) {
         path.toUri().toString()
     } else {
-        // Fallback for when toNioPathOrNull returns null
-        val uri = URI.create("file://" + virtualFile.path.replace("\\", "/"))
-        uri.toString()
+        // 使用多参 URI 构造器正确转义空格与特殊字符（Windows 盘符前补前导斜杠）
+        val normalized = virtualFile.path.replace("\\", "/")
+        val uriPath = if (normalized.startsWith("/")) normalized else "/$normalized"
+        URI("file", null, uriPath, null).toString()
     }
+}
+
+private fun resolveProjectRootUri(project: Project): String? {
+    @Suppress("DEPRECATION")
+    project.baseDir?.let { return toString(it) }
+    val basePath = project.basePath ?: return null
+    return runCatching { Paths.get(basePath).toUri().toString() }.getOrNull()
 }
 
 internal class CangJieLspInitializationOptions(private val project: Project) {
@@ -79,10 +88,12 @@ internal class CangJieLspInitializationOptions(private val project: Project) {
 
         // 如果没有找到任何模块，至少添加项目根目录
         if (folders.isEmpty()) {
-            folders.add(WorkspaceFolder().apply {
-                uri = toString(project.baseDir)
-                name = project.name
-            })
+            resolveProjectRootUri(project)?.let { rootUri ->
+                folders.add(WorkspaceFolder().apply {
+                    uri = rootUri
+                    name = project.name
+                })
+            }
         }
 
         return folders
@@ -98,10 +109,9 @@ internal class CangJieLspInitializationOptions(private val project: Project) {
         initializeParams.trace = "off"
 
         if (initializeParams.rootUri == null) {
-            toString(project.baseDir)?.let {
+            resolveProjectRootUri(project)?.let {
                 initializeParams.rootUri = it
             }
-
         }
         if (initializeParams.rootPath == null) {
             initializeParams.rootPath = project.basePath

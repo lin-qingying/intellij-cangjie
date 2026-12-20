@@ -26,9 +26,12 @@ package org.cangnova.cangjie.task
 
 
 
+import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
+import java.util.concurrent.CancellationException
 
 /**
  * 用于在 IntelliJ IDEA 中运行前台任务的抽象类。
@@ -43,7 +46,10 @@ abstract class AbstractForegroundTask<T>(
     private val title: String
 ) : Task.Modal(project, title, true) {
 
+    @Volatile
     private var result: T? = null // 任务执行结果
+
+    @Volatile
     private var error: Throwable? = null // 任务执行过程中捕获的错误
 
     /**
@@ -54,8 +60,13 @@ abstract class AbstractForegroundTask<T>(
         indicator.isIndeterminate = true // 设置进度为不确定状态
         try {
             result = execute(indicator) // 执行任务逻辑
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
-            error = e // 捕获执行过程中的异常
+            error = e // 记录异常并交由平台 Task.Modal 路由到 onThrowable
+            throw e
         }
     }
 
@@ -108,7 +119,7 @@ abstract class AbstractForegroundTask<T>(
      * @param error 捕获的异常。
      */
     protected open fun handleError(error: Throwable) {
-        error.printStackTrace() // 默认打印错误堆栈
+        LOG.warn("Foreground task '$title' failed", error)
     }
 
     /**
@@ -117,5 +128,9 @@ abstract class AbstractForegroundTask<T>(
      */
     protected open fun handleCancelled() {
         // 默认情况下不执行任何操作
+    }
+
+    companion object {
+        private val LOG = Logger.getInstance(AbstractForegroundTask::class.java)
     }
 }

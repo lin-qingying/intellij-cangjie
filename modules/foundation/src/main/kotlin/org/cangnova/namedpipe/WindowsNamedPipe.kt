@@ -83,9 +83,17 @@ private class HandleSink(
 
     override fun write(source: Buffer, byteCount: Long) {
         val buf = source.readByteArray(byteCount)
-        val written = IntByReference()
-        val ok = k32.WriteFile(handle, buf, buf.size, written, null)
-        if (!ok) throw IOException("WriteFile failed on '$pipeName', error=${k32.GetLastError()}")
+        var offset = 0
+        while (offset < buf.size) {
+            val remaining = buf.size - offset
+            val chunk = if (offset == 0) buf else buf.copyOfRange(offset, buf.size)
+            val written = IntByReference()
+            val ok = k32.WriteFile(handle, chunk, remaining, written, null)
+            if (!ok) throw IOException("WriteFile failed on '$pipeName', error=${k32.GetLastError()}")
+            val n = written.value
+            if (n <= 0) throw IOException("WriteFile wrote 0 bytes on '$pipeName'")
+            offset += n
+        }
     }
 
     override fun flush() { Kernel32.INSTANCE.FlushFileBuffers(handle) }
@@ -140,7 +148,7 @@ internal abstract class WindowsBaseNamedPipe(
         }
     }
 
-    override fun disconnect() {
+    protected fun disconnectCurrentHandle() {
         runCatching { _sink?.close() }
         runCatching { _source?.close() }
         _source = null; _sink = null
@@ -149,8 +157,12 @@ internal abstract class WindowsBaseNamedPipe(
         log.debug { "Pipe '${config.name}' disconnected" }
     }
 
+    override fun disconnect() {
+        disconnectCurrentHandle()
+    }
+
     override fun close() {
-        disconnect()
+        disconnectCurrentHandle()
         if (handle != WinBase.INVALID_HANDLE_VALUE) {
             Kernel32Util.closeHandle(handle)   // jna-platform 工具方法，替代手写 CloseHandle
             handle = WinBase.INVALID_HANDLE_VALUE
@@ -330,8 +342,12 @@ internal class WindowsServerNamedPipe(
         withContext(Dispatchers.IO) { waitForConnection() }
 
     override fun disconnect() {
-        super.disconnect()
-        createPipe()   // 重置，准备接受下一个客户端
+        disconnectCurrentHandle()
+        if (handle != WinBase.INVALID_HANDLE_VALUE) {
+            Kernel32Util.closeHandle(handle)
+            handle = WinBase.INVALID_HANDLE_VALUE
+        }
+        createPipe()   // 关闭旧句柄后再重置，准备接受下一个客户端
     }
 }
 

@@ -24,9 +24,11 @@
 
 package org.cangnova.cangjie.ide.project.tools.projectWizard
 
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.ui.TextFieldWithBrowseButton
 import com.intellij.openapi.ui.ValidationInfo
+import com.intellij.openapi.util.Disposer
 import com.intellij.platform.GeneratorPeerImpl
 import com.intellij.ui.dsl.builder.panel
 import org.cangnova.cangjie.project.wizard.ConfigurationData
@@ -37,13 +39,17 @@ import javax.swing.JComponent
 class CjProjectGeneratorPeer(
 
     cjpmProjectDir: Path = Paths.get(".")
-) : GeneratorPeerImpl<ConfigurationData>() {
+) : GeneratorPeerImpl<ConfigurationData>(), Disposable {
 
     private val newProjectPanel = CjNewProjectPanel(
 
         showProjectTypeSelection = true, cjpmProjectDir
     ) { checkValid?.run() }
     var checkValid: Runnable? = null
+
+    override fun dispose() {
+        Disposer.dispose(newProjectPanel)
+    }
 
     override fun getSettings(): ConfigurationData = newProjectPanel.data
 

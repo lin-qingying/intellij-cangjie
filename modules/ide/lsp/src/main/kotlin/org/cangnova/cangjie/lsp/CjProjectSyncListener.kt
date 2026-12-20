@@ -25,12 +25,14 @@
 package org.cangnova.cangjie.lsp
 
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.platform.lsp.api.LspClientManager
 import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine
 import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService
 import org.cangnova.cangjie.project.event.CjProjectEvent
 import org.cangnova.cangjie.project.event.CjProjectListener
+import java.util.concurrent.CancellationException
 
 /**
  * 仓颉项目同步后重启已运行的原生语言服务器。
@@ -52,6 +54,7 @@ class CjProjectSyncListener(
      * 当项目刷新成功后，重启 LSP 服务器以加载最新的项目配置。
      */
     override fun projectSynced(event: CjProjectEvent) {
+        if (project.isDisposed) return
         if (CangJieSemanticEngineService.getInstance(project).engine != CangJieSemanticEngine.LSP) return
         LOG.info("Project synced, restarting native LSP server: ${event.project.name}")
 
@@ -59,6 +62,10 @@ class CjProjectSyncListener(
             LspClientManager.getInstance(project)
                 .stopAndRestartClientsIfNeeded(CangJieLspIntegrationProvider::class.java)
             LOG.info("Native LSP server restart requested successfully")
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             LOG.error("Failed to restart native LSP server", e)
         }

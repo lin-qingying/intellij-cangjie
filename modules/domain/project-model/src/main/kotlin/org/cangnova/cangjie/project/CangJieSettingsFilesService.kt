@@ -30,7 +30,7 @@ import com.intellij.openapi.project.Project
 import org.cangnova.cangjie.project.model.CjProject
 import org.cangnova.cangjie.project.model.cjProject
 
-@Service
+@Service(Service.Level.PROJECT)
 class CangJieSettingsFilesService(private val project: Project) {
 
 

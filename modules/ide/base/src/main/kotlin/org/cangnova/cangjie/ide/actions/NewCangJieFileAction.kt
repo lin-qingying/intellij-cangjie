@@ -510,6 +510,10 @@ private fun createCangJieFileFromTemplate(dir: PsiDirectory, className: String, 
         templateDialog.create()
     } catch (e: IncorrectOperationException) {
         throw e
+    } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+        throw e
+    } catch (e: java.util.concurrent.CancellationException) {
+        throw e
     } catch (e: Exception) {
         logger<NewCangJieFileAction>().error(e)
         return null

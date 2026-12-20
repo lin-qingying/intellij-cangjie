@@ -111,8 +111,12 @@ class CangJieProjectSyncTask(
             LOG.info("CangJie sync task was cancelled")
             syncProgress.cancel()
             throw e
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            LOG.info("CangJie sync task was cancelled")
+            syncProgress.cancel()
+            throw e
         } catch (e: Exception) {
-//            LOG.error("Error during CangJie sync task", e)
+            LOG.warn("Error during CangJie sync task", e)
             syncProgress.fail()
             throw e
         }
@@ -185,9 +189,8 @@ class CangJieProjectSyncTask(
                             // 不抛出异常，允许后续操作继续
                         }
 
-                        // 所有操作完成后调用 onFinished
+                        // 所有操作完成后调用 onFinished（childProgress 由 runWithChildProgress 的 onResult 统一完成，避免重复 finish）
                         onFinished(cjProject)
-                        childProgress.finish()
 
                         // 更新进度显示
                         indicator.fraction = 1.0
@@ -196,18 +199,19 @@ class CangJieProjectSyncTask(
                         )
                     }
                 } catch (e: ProcessCanceledException) {
-                    childProgress.cancel()
+                    throw e
+                } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-//                    LOG.error("Failed to sync project: ${cjProject.name}", e)
+                    LOG.warn("Failed to sync project: ${cjProject.name}", e)
                     childProgress.message(
                         CjProjectBundle.message("build.event.title.failed.to.refresh.project", cjProject.name),
                         e.message ?: CjProjectBundle.message("error.unknown.error"),
                         MessageEvent.Kind.ERROR,
                         null
                     )
-                    childProgress.fail()
-//                    throw e
+                    // 重新抛出，让 runWithChildProgress / run 正确标记为 fail，而不是误报成功
+                    throw e
                 }
             }
         )
@@ -320,7 +324,7 @@ private fun <T, R> BuildProgress<BuildProgressDescriptor>.runWithChildProgress(
         onResult(childProgress, result)
         return result
     } catch (e: Throwable) {
-        if (e is ProcessCanceledException) {
+        if (e is ProcessCanceledException || e is kotlinx.coroutines.CancellationException) {
             childProgress.cancel()
         } else {
             childProgress.fail()

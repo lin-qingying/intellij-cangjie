@@ -2,6 +2,8 @@
 
 package org.cangnova.cangjie.ide.base.analysisApiPlatform
 
+import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
@@ -18,6 +20,7 @@ import org.cangnova.cangjie.lang.declarations.CangJieBuiltInFileType
 import org.cangnova.cangjie.name.FqName
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.utils.isCangJieFileType
+import java.util.concurrent.CancellationException
 
 /**
  * 按作用域收集 IDE 可见的仓颉文件。
@@ -38,7 +41,15 @@ internal class CaIdeScopeCangJieFileCollector(
 
     private val psiManager: PsiManager = PsiManager.getInstance(project)
     private val projectStructureProvider: CaModuleProvider = CaModuleProvider.getInstance(project)
-    private val decompiledBinaryIndex: CaDecompiledBinaryIndex? = runCatching { CaDecompiledBinaryIndex.getInstance(project) }.getOrNull()
+    private val decompiledBinaryIndex: CaDecompiledBinaryIndex? = try {
+        CaDecompiledBinaryIndex.getInstance(project)
+    } catch (e: ProcessCanceledException) {
+        throw e
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
 
     fun collect(scope: GlobalSearchScope, includeCompiledFiles: Boolean = true): List<CjFile> =
         collectWithPackageFacts(scope, includeCompiledFiles).map(CollectedFile::file)
@@ -113,6 +124,7 @@ internal class CaIdeScopeCangJieFileCollector(
             is PsiFile -> (item as? CjFile)?.let { collectFile(it, scope, destination) }
             is PsiDirectory -> {
                 VfsUtilCore.iterateChildrenRecursively(item.virtualFile, null) { virtualFile ->
+                    ProgressManager.checkCanceled()
                     if (virtualFile.isDirectory || !virtualFile.isCangJieScopeCandidate()) {
                         return@iterateChildrenRecursively true
                     }
