@@ -31,6 +31,7 @@ import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonParser
 import com.intellij.ide.plugins.PluginManagerCore
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
@@ -44,23 +45,27 @@ import java.util.*
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * URL扩展函数，用于使用协程获取URL内容
  */
 private suspend fun URL.fetchContent(): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
-        (this@fetchContent.openConnection() as HttpURLConnection).run {
-            requestMethod = "GET"
-            connectTimeout = 5000
-            readTimeout = 5000
+        val connection = this@fetchContent.openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 5000
+            connection.readTimeout = 5000
 
-            val responseCode = responseCode
+            val responseCode = connection.responseCode
             if (responseCode in 200..299) {
-                inputStream.bufferedReader().use { it.readText() }
+                connection.inputStream.bufferedReader().use { it.readText() }
             } else {
                 throw Exception("HTTP error: $responseCode")
             }
+        } finally {
+            connection.disconnect()
         }
     }
 }
@@ -69,11 +74,12 @@ private suspend fun URL.fetchContent(): Result<String> = withContext(Dispatchers
  * 遥测数据发送器，负责将收集到的遥测数据发送到服务器
  */
 @Service
-class TelemetryDataSender {
+class TelemetryDataSender : Disposable {
     private val logger = Logger.getInstance(TelemetryDataSender::class.java)
     private val settings = TelemetrySettings.getInstance()
     private val dataCollector = TelemetryDataCollector.getInstance()
     private val gson = createGson()
+    private val initialized = AtomicBoolean(false)
     private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
         val thread = Thread(r, "Telemetry-Sender")
         thread.isDaemon = true
@@ -84,6 +90,7 @@ class TelemetryDataSender {
     private val coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     // 遥测服务器URL和API前缀
+    @Volatile
     private var TELEMETRY_SERVER_URL = ""
     private val PREFIX = "/api/telemetry"
 
@@ -91,6 +98,7 @@ class TelemetryDataSender {
     private val CONFIG_URL = "https://gitee.com/Lin_Qing_Ying/intellij-cangjie-index/raw/master/telemetry/index.json"
 
     // 隐私政策URL
+    @Volatile
     private var privacyPolicyUrl = ""
 
     // 系统唯一标识符
@@ -111,6 +119,9 @@ class TelemetryDataSender {
     fun initialize() {
         if (!settings.telemetryEnabled) {
             logger.info("Telemetry is disabled, not initializing sender")
+            return
+        }
+        if (!initialized.compareAndSet(false, true)) {
             return
         }
 
@@ -147,9 +158,12 @@ class TelemetryDataSender {
                         }
                     },
                     onFailure = { error ->
+                        if (error is CancellationException) throw error
                         logger.warn("Failed to fetch telemetry configuration", error)
                     }
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logger.warn("Error fetching telemetry configuration", e)
             }
@@ -189,6 +203,7 @@ class TelemetryDataSender {
      * 关闭发送器
      */
     fun shutdown() {
+        coroutineScope.cancel()
         scheduler.shutdown()
         try {
             if (!scheduler.awaitTermination(10, TimeUnit.SECONDS)) {
@@ -198,6 +213,10 @@ class TelemetryDataSender {
             scheduler.shutdownNow()
             Thread.currentThread().interrupt()
         }
+    }
+
+    override fun dispose() {
+        shutdown()
     }
 
     /**
@@ -220,26 +239,29 @@ class TelemetryDataSender {
     private suspend fun sendPostRequestAsync(url: String, jsonPayload: String): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
-                (URL(url).openConnection() as HttpURLConnection).run {
-                    requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Accept", "application/json")
-                    doOutput = true
-                    connectTimeout = 10000
-                    readTimeout = 10000
+                val connection = URL(url).openConnection() as HttpURLConnection
+                try {
+                    connection.requestMethod = "POST"
+                    connection.setRequestProperty("Content-Type", "application/json")
+                    connection.setRequestProperty("Accept", "application/json")
+                    connection.doOutput = true
+                    connection.connectTimeout = 10000
+                    connection.readTimeout = 10000
 
-                    outputStream.use { os ->
+                    connection.outputStream.use { os ->
                         os.write(jsonPayload.toByteArray())
                         os.flush()
                     }
 
-                    val responseCode = responseCode
+                    val responseCode = connection.responseCode
                     if (responseCode in 200..299) {
-                        inputStream.bufferedReader().use { it.readText() }
+                        connection.inputStream.bufferedReader().use { it.readText() }
                     } else {
-                        val errorResponse = errorStream?.bufferedReader()?.use { it.readText() } ?: "No error details"
+                        val errorResponse = connection.errorStream?.bufferedReader()?.use { it.readText() } ?: "No error details"
                         throw Exception("HTTP error $responseCode: $errorResponse")
                     }
+                } finally {
+                    connection.disconnect()
                 }
             }
         }
@@ -253,50 +275,58 @@ class TelemetryDataSender {
             return false
         }
 
+        // 先检查服务器URL再清空事件，避免未就绪时白白丢弃已采集事件
+        val serverBaseUrl = TELEMETRY_SERVER_URL
+        if (serverBaseUrl.isEmpty()) {
+            logger.debug("Telemetry server URL is not configured, cannot send data")
+            return false
+        }
+
         val events = dataCollector.getAndClearEvents()
         if (events.isEmpty()) {
             logger.debug("No telemetry data to send")
             return true
         }
 
-        // 如果服务器URL为空，无法发送数据
-        if (TELEMETRY_SERVER_URL.isEmpty()) {
-            logger.debug("Telemetry server URL is not configured, cannot send data")
-            return false
-        }
-
+        val targetUrl = serverBaseUrl + PREFIX
         // 创建有效载荷
         val payload = createPayload(events)
         val jsonPayload = gson.toJson(payload)
 
         // 记录发送的数据，用于调试
-        logger.debug("Sending telemetry payload to ${getTeleMetryServerUrl()}: $jsonPayload")
+        logger.debug("Sending telemetry payload to $targetUrl: $jsonPayload")
 
         return try {
-            val connection = URL(getTeleMetryServerUrl()).openConnection() as HttpURLConnection
-            connection.requestMethod = "POST"
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.setRequestProperty("Accept", "application/json")
-            connection.doOutput = true
+            val connection = URL(targetUrl).openConnection() as HttpURLConnection
+            try {
+                connection.requestMethod = "POST"
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setRequestProperty("Accept", "application/json")
+                connection.doOutput = true
+                connection.connectTimeout = 10000
+                connection.readTimeout = 10000
 
-            connection.outputStream.use { os ->
-                os.write(jsonPayload.toByteArray())
-                os.flush()
-            }
+                connection.outputStream.use { os ->
+                    os.write(jsonPayload.toByteArray())
+                    os.flush()
+                }
 
-            val responseCode = connection.responseCode
-            if (responseCode in 200..299) {
-                logger.info("Successfully sent ${events.size} telemetry events to ${getTeleMetryServerUrl()}")
-                true
-            } else {
-                // 读取错误响应，用于调试
-                val errorResponse =
-                    connection.errorStream?.bufferedReader()?.use { it.readText() } ?: "No error details"
-                logger.warn("Failed to send telemetry data to ${getTeleMetryServerUrl()}, server returned code: $responseCode, response: $errorResponse")
-                false
+                val responseCode = connection.responseCode
+                if (responseCode in 200..299) {
+                    logger.info("Successfully sent ${events.size} telemetry events to $targetUrl")
+                    true
+                } else {
+                    // 读取错误响应，用于调试
+                    val errorResponse =
+                        connection.errorStream?.bufferedReader()?.use { it.readText() } ?: "No error details"
+                    logger.warn("Failed to send telemetry data to $targetUrl, server returned code: $responseCode, response: $errorResponse")
+                    false
+                }
+            } finally {
+                connection.disconnect()
             }
         } catch (e: Exception) {
-            logger.warn("Error sending telemetry data to ${getTeleMetryServerUrl()}", e)
+            logger.warn("Error sending telemetry data to $targetUrl", e)
             false
         }
     }

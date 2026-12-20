@@ -54,6 +54,10 @@ class TelemetryDataCollector {
         }
 
         try {
+            // 离线或服务器不可用时限制队列上限，防止长时间运行内存无限增长
+            while (events.size >= MAX_PENDING_EVENTS) {
+                events.poll() ?: break
+            }
             events.add(event)
             logger.debug("Collected telemetry event: ${event.id}")
             return true
@@ -103,6 +107,8 @@ class TelemetryDataCollector {
     }
 
     companion object {
+        private const val MAX_PENDING_EVENTS = 1000
+
         @JvmStatic
         fun getInstance(): TelemetryDataCollector = service()
     }

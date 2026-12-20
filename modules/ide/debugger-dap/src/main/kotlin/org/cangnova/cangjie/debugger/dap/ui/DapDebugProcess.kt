@@ -118,8 +118,10 @@ class DapDebugProcess(
                 configurationDeferred.completeExceptionally(e)
                 // 在EDT上报告错误
                 ApplicationManager.getApplication().invokeLater {
-                    session.reportError("Failed to start debugger: ${e.message}")
-                    session.stop()
+                    if (!session.project.isDisposed) {
+                        session.reportError("Failed to start debugger: ${e.message}")
+                        session.stop()
+                    }
                 }
                 throw e
             }
@@ -556,7 +558,9 @@ class DapDebugProcess(
      */
     private fun reportError(message: String) {
         ApplicationManager.getApplication().invokeLater {
-            session.reportError(message)
+            if (!session.project.isDisposed) {
+                session.reportError(message)
+            }
         }
     }
 

@@ -33,6 +33,7 @@ import com.intellij.execution.configurations.RunProfileState
 import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.execution.runners.showRunContent
 import com.intellij.execution.ui.RunContentDescriptor
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Key
@@ -59,6 +60,8 @@ abstract class CjExecutableRunner(
         // Check if configuration is valid
         try {
             profile.checkConfiguration()
+        } catch (e: ProcessCanceledException) {
+            throw e
         } catch (e: Exception) {
             return false
         }

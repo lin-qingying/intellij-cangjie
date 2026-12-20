@@ -120,6 +120,10 @@ class CjDebuggerToolchainService {
             }
 
             return needsUpdate
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
         } catch (e: Exception) {
             LOG.warn("Failed to check version update", e)
             // 出错时认为不需要更新，避免频繁提示

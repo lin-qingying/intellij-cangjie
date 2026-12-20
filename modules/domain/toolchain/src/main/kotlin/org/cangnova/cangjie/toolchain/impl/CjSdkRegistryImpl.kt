@@ -24,15 +24,16 @@
 
 package org.cangnova.cangjie.toolchain.impl
 
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
+import com.intellij.openapi.progress.ProcessCanceledException
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import org.cangnova.cangjie.toolchain.api.CjSdkDetector
 import org.cangnova.cangjie.toolchain.api.CjSdkRegistry
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -63,6 +64,7 @@ internal data class CjSdkRegistryState(
 )
 internal class CjSdkRegistryImpl : CjSdkRegistry, PersistentStateComponent<CjSdkRegistryState> {
 
+    private val stateLock = Any()
     private var state = CjSdkRegistryState()
     private val sdkCache = ConcurrentHashMap<String, CjSdk>()
     private val detector: CjSdkDetector
@@ -73,10 +75,20 @@ internal class CjSdkRegistryImpl : CjSdkRegistry, PersistentStateComponent<CjSdk
         reloadSdksFromState()
     }
 
-    override fun getState(): CjSdkRegistryState = state
+    override fun getState(): CjSdkRegistryState = synchronized(stateLock) {
+        CjSdkRegistryState(
+            sdkPaths = LinkedHashMap(state.sdkPaths),
+            customNames = LinkedHashMap(state.customNames),
+        )
+    }
 
     override fun loadState(state: CjSdkRegistryState) {
-        this.state = state
+        synchronized(stateLock) {
+            this.state = CjSdkRegistryState(
+                sdkPaths = LinkedHashMap(state.sdkPaths),
+                customNames = LinkedHashMap(state.customNames),
+            )
+        }
         reloadSdksFromState()
     }
 
@@ -96,12 +108,13 @@ internal class CjSdkRegistryImpl : CjSdkRegistry, PersistentStateComponent<CjSdk
     }
 
     override fun registerSdk(sdk: CjSdk): Boolean {
-        if (sdkCache.containsKey(sdk.id)) {
+        if (sdkCache.putIfAbsent(sdk.id, sdk) != null) {
             return false
         }
 
-        sdkCache[sdk.id] = sdk
-        state.sdkPaths[sdk.id] = sdk.homePath.toString()
+        synchronized(stateLock) {
+            state.sdkPaths[sdk.id] = sdk.homePath.toString()
+        }
         return true
     }
 
@@ -122,20 +135,23 @@ internal class CjSdkRegistryImpl : CjSdkRegistry, PersistentStateComponent<CjSdk
 
         // 保存自定义名称
         if (customName != null) {
-            state.customNames[sdk.id] = customName
+            synchronized(stateLock) {
+                state.customNames[sdk.id] = customName
+            }
         }
 
         return sdk
     }
 
     override fun unregisterSdk(id: String): Boolean {
-        if (!sdkCache.containsKey(id)) {
+        if (sdkCache.remove(id) == null) {
             return false
         }
 
-        sdkCache.remove(id)
-        state.sdkPaths.remove(id)
-        state.customNames.remove(id)
+        synchronized(stateLock) {
+            state.sdkPaths.remove(id)
+            state.customNames.remove(id)
+        }
         return true
     }
 
@@ -152,9 +168,11 @@ internal class CjSdkRegistryImpl : CjSdkRegistry, PersistentStateComponent<CjSdk
     }
 
     override fun refreshSdk(id: String): CjSdk? {
-        val pathStr = state.sdkPaths[id] ?: return null
+        val (pathStr, customName) = synchronized(stateLock) {
+            state.sdkPaths[id] to state.customNames[id]
+        }
+        if (pathStr == null) return null
         val homePath = Paths.get(pathStr)
-        val customName = state.customNames[id]
 
         val sdk = detector.createSdk(homePath, customName) ?: return null
         sdkCache[id] = sdk
@@ -162,21 +180,31 @@ internal class CjSdkRegistryImpl : CjSdkRegistry, PersistentStateComponent<CjSdk
     }
 
     /**
-     * 从持久化状态重新加载所有 SDK
+     * 从持久化状态重新加载所有 SDK：先在本地 Map 构建新快照再增量同步，避免 clear() 造成并发读空窗口。
      */
     private fun reloadSdksFromState() {
-        sdkCache.clear()
+        val snapshot = synchronized(stateLock) {
+            state.sdkPaths.toMap() to state.customNames.toMap()
+        }
+        val (paths, names) = snapshot
+        val rebuilt = LinkedHashMap<String, CjSdk>(paths.size)
 
-        for ((id, pathStr) in state.sdkPaths) {
+        for ((id, pathStr) in paths) {
             try {
                 val homePath = Paths.get(pathStr)
-                val customName = state.customNames[id]
+                val customName = names[id]
                 detector.createSdk(homePath, customName)?.let { sdk ->
-                    sdkCache[id] = sdk
+                    rebuilt[id] = sdk
                 }
+            } catch (e: ProcessCanceledException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // 忽略无效的路径
             }
         }
+        sdkCache.keys.retainAll(rebuilt.keys)
+        sdkCache.putAll(rebuilt)
     }
 }
