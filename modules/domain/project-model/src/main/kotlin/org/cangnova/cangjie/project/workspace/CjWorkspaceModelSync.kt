@@ -31,6 +31,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.module.ModuleManager
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectModelExternalSource
 import com.intellij.openapi.util.Key
@@ -58,6 +59,7 @@ import org.cangnova.cangjie.project.workspace.compat.createSourceRoot
 import org.cangnova.cangjie.utils.invokeAndWaitIfNeeded
 import org.cangnova.cangjie.psi.NotNullableUserDataProperty
 import java.io.File
+import java.util.concurrent.CancellationException
 
 /**
  * 仓颉项目的 EntitySource 实现
@@ -229,6 +231,10 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                     } else {
                         LOG.debug("Module content unchanged, skipping: ${module.name}")
                     }
+                } catch (e: ProcessCanceledException) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     LOG.error("Failed to sync module ${module.name}", e)
                 }
@@ -273,6 +279,10 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                     } else {
                         LOG.debug("Single module content unchanged, skipping: ${module.name}")
                     }
+                } catch (e: ProcessCanceledException) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     LOG.error("Failed to sync single module ${module.name}", e)
                 }
@@ -466,9 +476,13 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
     }
 
     private fun publishStructureModificationEvent(publishEvent: Project.() -> Unit) {
+        if (intellijProject.isDisposed) return
         invokeAndWaitIfNeeded {
+            if (intellijProject.isDisposed) return@invokeAndWaitIfNeeded
             runWriteAction {
-                intellijProject.publishEvent()
+                if (!intellijProject.isDisposed) {
+                    intellijProject.publishEvent()
+                }
             }
         }
     }
@@ -599,6 +613,10 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
             result.getOrNull()?.also {
                 LOG.info("Successfully resolved dependency graph for module ${module.name} with ${it.packages.size} packages")
             }
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             LOG.error("Failed to resolve dependency graph for module: ${module.name}", e)
             null
@@ -711,6 +729,10 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
             // 所有内容都相同，无需更新
             return false
 
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             // 比较失败时，安全起见选择更新
             LOG.warn("Failed to compare module content for ${cjModule.name}, will update", e)
@@ -1240,6 +1262,10 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                     libraryDependencies.add(libraryDependency)
                     LOG.info("Added library dependency: ${cjModule.name} -> ${depPackageId.name}")
                 }
+            } catch (e: ProcessCanceledException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 LOG.error("Error creating dependency carrier for ${depPackageId.name}", e)
             }
@@ -1360,6 +1386,10 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                     val errorMsg = if (resolved is CjPackage.Failed) resolved.errorMessage else "Unknown error"
                     LOG.warn("Failed to resolve dependency: ${dependency.name} - $errorMsg")
                 }
+            } catch (e: ProcessCanceledException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 LOG.error("Error resolving dependency ${dependency.name}", e)
             }

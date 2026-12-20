@@ -63,14 +63,20 @@ class AsyncValue<T>(initial: T) {
     fun updateAsync(updater: (T) -> CompletableFuture<T>): CompletableFuture<T> {
         val result = CompletableFuture<T>()
         updates.add { current ->
-            updater(current)
+            val updateFuture = try {
+                updater(current)
+            } catch (t: Throwable) {
+                CompletableFuture.failedFuture(t)
+            }
+            updateFuture
                 .handle { next, err ->
                     if (err == null) {
                         this.current = next
                         result.complete(next)
                     } else {
-                        // 不记录 ProcessCanceledException 的日志
-                        if (!(err is ProcessCanceledException || err is CompletionException && err.cause is ProcessCanceledException)) {
+                        val unwrapped = if (err is CompletionException) err.cause ?: err else err
+                        // 不记录取消异常日志
+                        if (unwrapped !is ProcessCanceledException && unwrapped !is CancellationException) {
                             LOG.error(err)
                         }
                         result.completeExceptionally(err)
@@ -91,18 +97,29 @@ class AsyncValue<T>(initial: T) {
         updateAsync { CompletableFuture.completedFuture(updater(it)) }
 
     /**
-     * 开始处理队列中的更新。如果已经在运行或队列为空则立即返回。
+     * 开始处理队列中的更新。仅在持锁区间内取出下一项并标记 running，
+     * 释放锁后再调用 updater，避免 updater 内切回 EDT 时与并发入队方发生 AB-BA 死锁。
      */
-    @Synchronized
     private fun startUpdateProcessing() {
-        if (running || updates.isEmpty()) return
-        val nextUpdate = updates.remove()
+        val nextUpdate = pollNextUpdate() ?: return
+        val future = try {
+            nextUpdate(current)
+        } catch (t: Throwable) {
+            stopUpdateProcessing()
+            startUpdateProcessing()
+            throw t
+        }
+        future.whenComplete { _, _ ->
+            stopUpdateProcessing()
+            startUpdateProcessing()
+        }
+    }
+
+    @Synchronized
+    private fun pollNextUpdate(): ((T) -> CompletableFuture<Unit>)? {
+        if (running || updates.isEmpty()) return null
         running = true
-        nextUpdate(current)
-            .whenComplete { _, _ ->
-                stopUpdateProcessing()
-                startUpdateProcessing()
-            }
+        return updates.remove()
     }
 
     /**

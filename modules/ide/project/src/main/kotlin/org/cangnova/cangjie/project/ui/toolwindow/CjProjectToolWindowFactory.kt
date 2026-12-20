@@ -24,11 +24,13 @@
 
 package org.cangnova.cangjie.project.ui.toolwindow
 
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.PlatformDataKeys
 import com.intellij.openapi.application.invokeLater
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.SimpleToolWindowPanel
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ToolWindowManager
@@ -48,14 +50,9 @@ internal class CjProjectToolWindowFactory : ToolWindowFactory, DumbAware {
         const val TOOL_WINDOW_ID = "CangJie Projects"
     }
 
-    override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
-        val toolwindowPanel = CjProjectToolWindowPanel(project)
-        val tab = ContentFactory.getInstance()
-            .createContent(toolwindowPanel, "", false)
-        toolWindow.contentManager.addContent(tab)
-
-        // 订阅项目事件，动态更新工具窗口可见性
-        // 只要有仓颉项目就显示，不管项目是否有效
+    override fun init(toolWindow: ToolWindow) {
+        val project = toolWindow.project
+        // 在 init 阶段即订阅项目事件，避免启动阶段 shouldBeAvailable=false 时永不触发 createToolWindowContent 导致窗口无法出现
         project.messageBus.connect(toolWindow.disposable)
             .subscribe(CjProjectListener.TOPIC, object : CjProjectListener {
                 override fun projectCreated(event: CjProjectEvent) {
@@ -67,20 +64,25 @@ internal class CjProjectToolWindowFactory : ToolWindowFactory, DumbAware {
                 }
 
                 override fun projectUpdated(event: CjProjectEvent) {
-                    // 项目更新时保持可见
                     updateToolWindowAvailability(project, true)
                 }
 
                 override fun projectRemoved(event: CjProjectEvent) {
-                    // 项目移除时隐藏
                     updateToolWindowAvailability(project, false)
                 }
 
                 override fun projectSynced(event: CjProjectEvent) {
-                    // 同步完成后保持可见
                     updateToolWindowAvailability(project, true)
                 }
             })
+    }
+
+    override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
+        val toolwindowPanel = CjProjectToolWindowPanel(project)
+        Disposer.register(toolWindow.disposable, toolwindowPanel)
+        val tab = ContentFactory.getInstance()
+            .createContent(toolwindowPanel, "", false)
+        toolWindow.contentManager.addContent(tab)
     }
 
     /**
@@ -90,6 +92,7 @@ internal class CjProjectToolWindowFactory : ToolWindowFactory, DumbAware {
      */
     private fun updateToolWindowAvailability(project: Project, available: Boolean) {
         invokeLater {
+            if (project.isDisposed) return@invokeLater
             val toolWindow = ToolWindowManager.getInstance(project).getToolWindow(TOOL_WINDOW_ID)
             toolWindow?.setAvailable(available)
         }
@@ -117,11 +120,12 @@ internal class CjProjectToolWindowFactory : ToolWindowFactory, DumbAware {
 /**
  * 工具窗口面板
  */
-private class CjProjectToolWindowPanel(project: Project) : SimpleToolWindowPanel(true, false) {
+private class CjProjectToolWindowPanel(project: Project) : SimpleToolWindowPanel(true, false), Disposable {
 
     private val cjProjectWindow = CjProjectToolWindow(project)
 
     init {
+        Disposer.register(this, cjProjectWindow)
         toolbar = cjProjectWindow.toolbar.component
         cjProjectWindow.toolbar.targetComponent = this
         setContent(cjProjectWindow.content)
@@ -131,4 +135,6 @@ private class CjProjectToolWindowPanel(project: Project) : SimpleToolWindowPanel
         super.uiDataSnapshot(sink)
         sink[PlatformDataKeys.TREE_EXPANDER] = cjProjectWindow.treeExpander
     }
+
+    override fun dispose() = Unit
 }

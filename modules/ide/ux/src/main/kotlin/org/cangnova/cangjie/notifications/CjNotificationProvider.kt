@@ -44,7 +44,18 @@ abstract class CjNotificationProvider(
     final override fun collectNotificationData(
         project: Project,
         file: VirtualFile
-    ): Function<in FileEditor, out CjEditorNotificationPanel?> {
+    ): Function<in FileEditor, out CjEditorNotificationPanel?>? {
+        return collectNotificationDataForFile(project, file)
+    }
+
+    /**
+     * 在后台线程完成文件类型、信任状态和工具链等耗时判定；
+     * 仅在确实需要展示横幅时返回 EDT 构造面板的 [Function]，否则直接返回 `null` 避免占用 EDT。
+     */
+    protected open fun collectNotificationDataForFile(
+        project: Project,
+        file: VirtualFile
+    ): Function<in FileEditor, out CjEditorNotificationPanel?>? {
         return Function { editor -> createNotificationPanel(file, editor, project) }
     }
 

@@ -113,27 +113,24 @@ class CjToolchainPathChoosingComboBox(onTextChanged: () -> Unit = {}) :
             try {
                 toolchains = toolchainObtainer()
             } finally {
-
-
-                val oldSelectedPath = selectedPath
-                childComponent.removeAllItems()
-
-                toolchains.forEach {
-
+                val resolvedPaths = toolchains.mapNotNull {
                     when (it) {
-                        is CjSdk -> childComponent.addItem(it.homePath)
-                        is Path -> childComponent.addItem(it)
-                        is String -> childComponent.addItem(it.toPath())
+                        is CjSdk -> it.homePath
+                        is Path -> it
+                        is String -> it.toPath()
+                        else -> null
                     }
-
                 }
-                selectedPath = oldSelectedPath
-                callback()
-                setBusy(false)
-
+                ApplicationManager.getApplication().invokeLater({
+                    val oldSelectedPath = selectedPath
+                    childComponent.removeAllItems()
+                    resolvedPaths.forEach { childComponent.addItem(it) }
+                    selectedPath = oldSelectedPath
+                    callback()
+                    setBusy(false)
+                }, com.intellij.openapi.application.ModalityState.any())
             }
         }
-
     }
 
     // 异步添加工具链，不执行回调函数

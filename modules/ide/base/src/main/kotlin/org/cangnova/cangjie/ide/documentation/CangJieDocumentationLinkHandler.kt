@@ -47,7 +47,7 @@ class CangJieDocumentationLinkHandler : DocumentationLinkHandler {
             ?: return null
         val names = url.substring(DocumentationManagerProtocol.PSI_ELEMENT_PROTOCOL.length).split('.')
         val resolvedElement = resolveCDocLink(names, element) ?: return null
-        val documentationTarget = psiDocumentationTargets(resolvedElement, resolvedElement).first()
+        val documentationTarget = psiDocumentationTargets(resolvedElement, resolvedElement).firstOrNull() ?: return null
         return LinkResolveResult.resolvedTarget(documentationTarget)
     }
 }

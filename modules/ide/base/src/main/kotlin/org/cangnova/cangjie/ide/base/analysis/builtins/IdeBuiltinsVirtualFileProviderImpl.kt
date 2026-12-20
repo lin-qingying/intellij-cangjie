@@ -54,7 +54,10 @@ class IdeBuiltinsVirtualFileProviderImpl : BuiltinsVirtualFileProviderBaseImpl()
     private fun resolveStdlibRoot(project: Project): VirtualFile? {
         val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk() ?: return null
         val cacheKey = StdlibRootCacheKey(sdk.id, sdk.homePath)
-        stdlibRootCache[cacheKey]?.let { return it }
+        stdlibRootCache[cacheKey]?.let { cached ->
+            if (cached.isValid) return cached
+            stdlibRootCache.remove(cacheKey, cached)
+        }
 
         val path = sdk.stdlibPath.pathString
         // 解析失败不写缓存：SDK 目录刚落地时 VFS 可能尚未就绪，缓存 null 会把一次性的

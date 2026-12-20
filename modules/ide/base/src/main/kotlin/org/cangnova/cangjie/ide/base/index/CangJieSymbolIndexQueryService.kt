@@ -17,6 +17,7 @@
  */
 package org.cangnova.cangjie.ide.base.index
 
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.psi.search.GlobalSearchScope
@@ -32,6 +33,8 @@ import org.cangnova.cangjie.analysis.api.platform.index.CaSymbolIndexQueryServic
 import org.cangnova.cangjie.name.Name
 import org.cangnova.cangjie.psi.CjClassLikeDeclaration
 import org.cangnova.cangjie.psi.CjDeclaration
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 宿主符号索引的**读侧**（任务 6.6② 的 S3）：把平台 stub 索引里的顶层短名还原成 [CaSymbolIndexEntry]。
@@ -50,13 +53,17 @@ import org.cangnova.cangjie.psi.CjDeclaration
 class CangJieSymbolIndexQueryService(
     private val project: Project,
 ) : CaSymbolIndexQueryService {
+    private val queryCountAtomic = AtomicInteger(0)
+    private val scannedKeyCountAtomic = AtomicInteger(0)
+    private val queryNanosAtomic = AtomicLong(0L)
+
     /**
      * 已执行的查询次数。
      *
      * 观测用：13.2 的「索引查询次数与耗时预算」要靠它，测试也用它断言「一次补全只查一轮」。
      */
-    var queryCount: Int = 0
-        private set
+    val queryCount: Int
+        get() = queryCountAtomic.get()
 
     /**
      * 累计扫描过的索引键数（含被前缀筛掉的）。
@@ -64,8 +71,8 @@ class CangJieSymbolIndexQueryService(
      * 这是「没有退化成全工作区扫描」的机械判据：它只随**索引键集合**增长，
      * 不随项目文件数增长。
      */
-    var scannedKeyCount: Int = 0
-        private set
+    val scannedKeyCount: Int
+        get() = scannedKeyCountAtomic.get()
 
     /**
      * 累计查询耗时（纳秒）。
@@ -73,8 +80,8 @@ class CangJieSymbolIndexQueryService(
      * 与无平台实现的 `queryNanos` 对称：13.2 的「索引查询耗时预算」两端都要有数。
      * 只记数值、不做 IO（与统计接缝同一条纪律）。
      */
-    var queryNanos: Long = 0
-        private set
+    val queryNanos: Long
+        get() = queryNanosAtomic.get()
 
     override fun createSymbolIndexQuery(analysisScope: GlobalSearchScope): CaSymbolIndexQuery =
         HostSymbolIndexQuery(analysisScope)
@@ -89,17 +96,20 @@ class CangJieSymbolIndexQueryService(
 
         override fun findDeclarations(filter: CaSymbolIndexNameFilter): Collection<CaSymbolIndexEntry> {
             val startedNanos = System.nanoTime()
-            queryCount++
+            queryCountAtomic.incrementAndGet()
             // dumb 期间索引不可读：这是「少给」而不是失败——调用方拿到空集合后仍会走作用域路径。
             if (DumbService.isDumb(project)) return emptyList()
 
             val result = linkedSetOf<CaSymbolIndexEntry>()
             for ((key, kind) in INDEXED_KEYS) {
+                ProgressManager.checkCanceled()
                 for (candidate in StubIndex.getInstance().getAllKeys(key, project)) {
-                    scannedKeyCount++
+                    ProgressManager.checkCanceled()
+                    scannedKeyCountAtomic.incrementAndGet()
                     // 过滤口径与无平台实现完全一致（同一个 `matches`，不另写规则）。
                     if (!filter.matches(Name.identifier(candidate))) continue
                     for (declaration in StubIndex.getElements(key, candidate, project, analysisScope, CjDeclaration::class.java)) {
+                        ProgressManager.checkCanceled()
                         val target = declaration as? CjDeclaration ?: continue
                         val name = Name.identifier(candidate)
                         result += CaSymbolIndexEntry(
@@ -111,7 +121,7 @@ class CangJieSymbolIndexQueryService(
                     }
                 }
             }
-            queryNanos += System.nanoTime() - startedNanos
+            queryNanosAtomic.addAndGet(System.nanoTime() - startedNanos)
             return result
         }
     }

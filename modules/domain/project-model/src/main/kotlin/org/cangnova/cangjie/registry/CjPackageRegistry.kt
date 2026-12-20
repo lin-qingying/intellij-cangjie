@@ -24,7 +24,6 @@
 
 package org.cangnova.cangjie.registry
 
-import com.intellij.openapi.components.Service
 import com.intellij.openapi.project.Project
 import org.cangnova.cangjie.project.model.CjPackageMetadata
 import org.cangnova.cangjie.project.model.CjVersion
@@ -34,7 +33,6 @@ import org.cangnova.cangjie.project.model.CjVersion
  *
  * 管理已下载和已安装的包
  */
-@Service(Service.Level.PROJECT)
 interface CjPackageRegistry {
     companion object {
         /**

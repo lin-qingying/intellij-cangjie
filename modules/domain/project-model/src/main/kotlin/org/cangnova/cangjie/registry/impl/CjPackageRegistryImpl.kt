@@ -24,7 +24,6 @@
 
 package org.cangnova.cangjie.registry.impl
 
-import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import org.cangnova.cangjie.project.model.CjPackageMetadata
@@ -33,9 +32,8 @@ import org.cangnova.cangjie.registry.CjPackageRegistry
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 包注册表实现
+ * 包注册表实现（通过 cangjie-dependency.xml 注册为 projectService）
  */
-@Service(Service.Level.PROJECT)
 class CjPackageRegistryImpl(
     @Suppress("UNUSED_PARAMETER") project: Project
 ) : CjPackageRegistry {

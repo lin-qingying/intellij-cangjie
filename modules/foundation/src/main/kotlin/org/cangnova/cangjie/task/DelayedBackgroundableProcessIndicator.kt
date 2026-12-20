@@ -41,6 +41,7 @@ class DelayedBackgroundableProcessIndicator(val task: Task.Backgroundable, delay
     private var statusBar: StatusBarEx? = null
     private var didInitializeOnEdt = false
     private var isDisposed = false
+    private val delayTimer: javax.swing.Timer
 
     @Volatile
     private var isFinishCalled = false
@@ -48,18 +49,16 @@ class DelayedBackgroundableProcessIndicator(val task: Task.Backgroundable, delay
     init {
         setOwnerTask(task)
         initializeStatusBar()
-    }
-
-    init {
-        val timer = TimerUtil.createNamedTimer("DelayedBackgroundableProcessIndicator timer", delay) {
+        delayTimer = TimerUtil.createNamedTimer("DelayedBackgroundableProcessIndicator timer", delay) {
             invokeLater(modalityState) {
+                if (task.project?.isDisposed == true) return@invokeLater
                 if (isRunning && !isFinishCalled && !isDisposed && !myBackgrounded) {
                     background()
                 }
             }
         }
-        timer.isRepeats = false
-        timer.start()
+        delayTimer.isRepeats = false
+        delayTimer.start()
     }
 
     private fun initializeStatusBar() {
@@ -99,10 +98,12 @@ class DelayedBackgroundableProcessIndicator(val task: Task.Backgroundable, delay
 
     override fun finish(task: TaskInfo) {
         isFinishCalled = true
+        delayTimer.stop()
         super.finish(task)
     }
 
     override fun dispose() {
+        delayTimer.stop()
         super.dispose()
         isDisposed = true
     }

@@ -49,7 +49,11 @@ class CangJieConfigurable(override val project: Project) :
     private val projectDir =
         CjProjectsService.getInstance(project).cjProject.takeIf { it.isValid }?.rootDir?.pathAsPath ?: Paths.get(".")
 
-    private val cangjieProjectSettings by lazy { CangJieProjectSettingsPanel(project) }
+    private var _cangjieProjectSettings: CangJieProjectSettingsPanel? = null
+    private val cangjieProjectSettings: CangJieProjectSettingsPanel
+        get() = _cangjieProjectSettings ?: CangJieProjectSettingsPanel(project).also {
+            _cangjieProjectSettings = it
+        }
 
     @Throws(ConfigurationException::class)
     override fun apply() {
@@ -115,7 +119,9 @@ class CangJieConfigurable(override val project: Project) :
 
     override fun disposeUIResources() {
         super.disposeUIResources()
-        Disposer.dispose(cangjieProjectSettings)
+        _cangjieProjectSettings?.let { Disposer.dispose(it) }
+        _cangjieProjectSettings = null
+        _panel = null
     }
 
     override fun createPanel(): DialogPanel = panel

@@ -26,12 +26,14 @@ package org.cangnova.cangjie.project.ui.toolwindow
 
 import com.intellij.ide.DefaultTreeExpander
 import com.intellij.ide.TreeExpander
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionToolbar
 import com.intellij.openapi.actionSystem.DataKey
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.application.invokeLater
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import com.intellij.ui.ScrollPaneFactory
 import org.cangnova.cangjie.project.event.CjProjectEvent
 import org.cangnova.cangjie.project.event.CjProjectListener
@@ -49,9 +51,11 @@ val Project.hasCjProject: Boolean get() = cjProject.isValid
  *
  * 负责创建和管理工具窗口的工具栏和树形视图
  */
-class CjProjectToolWindow(private val project: Project) {
+class CjProjectToolWindow(private val project: Project) : Disposable {
 
-    private val projectTree: CjProjectTree = CjProjectTree(project)
+    private val projectTree: CjProjectTree = CjProjectTree(project).also {
+        Disposer.register(this, it)
+    }
 
     /**
      * 工具栏
@@ -76,8 +80,8 @@ class CjProjectToolWindow(private val project: Project) {
     val content: JComponent = ScrollPaneFactory.createScrollPane(projectTree, true)
 
     init {
-        // 订阅项目变更事件
-        with(project.messageBus.connect(project)) {
+        // 订阅项目变更事件（绑定到工具窗口自身生命周期，避免泄漏到 Project）
+        with(project.messageBus.connect(this)) {
             subscribe(CjProjectListener.TOPIC, object : CjProjectListener {
                 override fun projectCreated(event: CjProjectEvent) = updateTree(event)
                 override fun projectUpdated(event: CjProjectEvent) = updateTree(event)
@@ -87,7 +91,7 @@ class CjProjectToolWindow(private val project: Project) {
                 private fun updateTree(event: CjProjectEvent) {
                     // 直接使用事件中的项目对象，避免时序问题
                     invokeLater {
-                        if (!project.isDisposed) {
+                        if (!project.isDisposed && !Disposer.isDisposed(this@CjProjectToolWindow)) {
                             projectTree.updateProjects(event.project)
                         }
                     }
@@ -99,12 +103,14 @@ class CjProjectToolWindow(private val project: Project) {
         val projectsService = project.getService(CjProjectsService::class.java)
         if (projectsService != null) {
             invokeLater {
-                if (!project.isDisposed) {
+                if (!project.isDisposed && !Disposer.isDisposed(this@CjProjectToolWindow)) {
                     projectTree.updateProjects(projectsService.cjProject)
                 }
             }
         }
     }
+
+    override fun dispose() = Unit
 
     companion object {
         /**

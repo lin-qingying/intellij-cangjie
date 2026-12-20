@@ -2,6 +2,7 @@
 
 package org.cangnova.cangjie.ide.base.analysisApiPlatform
 
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.psi.PsiDirectory
@@ -70,6 +71,7 @@ class CaIdePackageProviderFactory(
             is PsiFile -> (item as? CjFile)?.let { collectSourcePackageName(it, scope, destination) }
             is PsiDirectory -> {
                 VfsUtilCore.iterateChildrenRecursively(item.virtualFile, null) { virtualFile ->
+                    ProgressManager.checkCanceled()
                     if (virtualFile.isDirectory || !virtualFile.isCangJieFileType()) {
                         return@iterateChildrenRecursively true
                     }

@@ -31,6 +31,7 @@ import com.intellij.ide.wizard.language.LanguageGeneratorNewProjectWizard
 import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.validation.DialogValidation
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.Panel
@@ -68,7 +69,9 @@ internal class CangJieGeneratorNewProjectWizard : LanguageGeneratorNewProjectWiz
 
     class Step(parent: NewProjectWizardStep) : AbstractNewProjectWizardStep(parent) {
 
-        private val peer: CjProjectGeneratorPeer = CjProjectGeneratorPeer(parent.context.projectDirectory)
+        private val peer: CjProjectGeneratorPeer = CjProjectGeneratorPeer(parent.context.projectDirectory).also {
+            Disposer.register(context.disposable, it)
+        }
 
         override fun setupProject(project: Project) {
             // 通过扩展点获取 ModuleBuilder，按优先级排序

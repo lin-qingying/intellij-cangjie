@@ -2,6 +2,7 @@ package org.cangnova.cangjie.ide.toolwindow.cfirtrace
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiManager
@@ -50,7 +51,7 @@ internal class CfirTraceCaptureService(private val project: Project) : Disposabl
         if (disposed.get() || !capturing.compareAndSet(false, true)) return false
         lastFailure = null
         AppExecutorUtil.getAppExecutorService().execute {
-            val result = runCatching {
+            val result = try {
                 val artifact = ReadAction.compute<CfirTraceArtifact, RuntimeException> {
                     val file = PsiManager.getInstance(project).findFile(virtualFile) as? CjFile
                         ?: error("当前文件不是仓颉源文件。")
@@ -58,14 +59,23 @@ internal class CfirTraceCaptureService(private val project: Project) : Disposabl
                     captureInsideReadAction(file)
                 }
                 val path = defaultOutputPath(artifact.traceId)
-                CfirTraceJsonCodec.write(path, artifact)
+                Result.success(CfirTraceJsonCodec.write(path, artifact))
+            } catch (e: ProcessCanceledException) {
+                Result.failure(e)
+            } catch (e: CancellationException) {
+                Result.failure(e)
+            } catch (failure: Throwable) {
+                Result.failure(failure)
+            } finally {
+                capturing.set(false)
             }
             result.exceptionOrNull()?.let { failure ->
                 lastFailure = failure.message ?: failure.javaClass.simpleName
             }
             result.getOrNull()?.let { lastArtifactPath = it.toString() }
-            capturing.set(false)
-            if (!disposed.get()) SwingUtilities.invokeLater { onFinished(result) }
+            if (!disposed.get() && !project.isDisposed) SwingUtilities.invokeLater {
+                if (!disposed.get() && !project.isDisposed) onFinished(result)
+            }
         }
         return true
     }
@@ -122,6 +132,10 @@ internal class CfirTraceCaptureService(private val project: Project) : Disposabl
                 }
 
             collectDiagnostics(run, file, resolutionFacade, target)
+        } catch (failure: ProcessCanceledException) {
+            throw failure
+        } catch (failure: CancellationException) {
+            throw failure
         } catch (failure: Throwable) {
             run.failRoot(failure)
             return run.finish()
