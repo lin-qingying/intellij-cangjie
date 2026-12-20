@@ -46,7 +46,7 @@ class CaIdeProjectStructureProvider(
 ) : CangJieIdeProjectStructureProvider() {
     private val state = project.getService(CaIdeProjectStructureState::class.java)
     private val projectStructureModificationTracker = ModificationTracker {
-        state.modificationCount
+        state.structureModificationCount
     }
 
     override val self: CangJieIdeProjectStructureProvider

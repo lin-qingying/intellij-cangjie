@@ -69,6 +69,7 @@ class CangJieModuleIndex(
      * 模块索引
      * 使用 Optional 包装以区分"未找到"和"无模块"两种情况
      */
+    @Volatile
     private var moduleIndex: LightDirectoryIndex<Optional<CjModule>>? = null
 
     /**
@@ -76,9 +77,14 @@ class CangJieModuleIndex(
      */
     private var indexDisposable: Disposable? = null
 
+    private val indexLock = Any()
+
+    private val parentDisposable: Disposable
+        get() = (service as? Disposable) ?: intellijProject
+
     init {
         // 订阅仓颉项目更新事件
-        intellijProject.messageBus.connect(intellijProject)
+        intellijProject.messageBus.connect(parentDisposable)
             .subscribe(CjProjectListener.TOPIC, this)
     }
 
@@ -166,32 +172,45 @@ class CangJieModuleIndex(
      * 3. 索引模块根目录、源码目录和输出目录
      */
     private fun rebuildIndices() {
-//        checkWriteAccessAllowed()
+        synchronized(indexLock) {
+            if (intellijProject.isDisposed) return
 
-        // 清理旧索引
-        resetIndex()
+            // 先构建新索引，再原子替换并释放旧 Disposable，避免并发查询在重建窗口期读到 null。
+            val disposable = Disposer.newDisposable("CangJieModuleIndexDisposable")
+            Disposer.register(parentDisposable, disposable)
 
-        // 创建新的 Disposable，用于管理索引生命周期
-        val disposable = Disposer.newDisposable("CangJieModuleIndexDisposable")
-        Disposer.register(intellijProject, disposable)
+            val cjProject = service.cjProject
+            val newIndex = LightDirectoryIndex(disposable, Optional.empty()) { index ->
+                // 先获取到局部变量，避免多次访问属性导致的竞态条件
+                val workspace = cjProject.workspace
+                val module = cjProject.module
 
-        // 构建模块索引
-        val cjProject = service.cjProject
-        moduleIndex = LightDirectoryIndex(disposable, Optional.empty()) { index ->
-            // 先获取到局部变量，避免多次访问属性导致的竞态条件
-            val workspace = cjProject.workspace
-            val module = cjProject.module
+                if (workspace != null) {
+                    // 遍历工作空间中的所有模块
+                    for (workspaceModule in workspace.modules) {
+                        val moduleInfo = Optional.of(workspaceModule)
 
-            if (workspace != null) {
-                // 遍历工作空间中的所有模块
-                for (workspaceModule in workspace.modules) {
-                    val moduleInfo = Optional.of(workspaceModule)
+                        // 索引模块根目录
+                        index.putInfo(workspaceModule.rootDir, moduleInfo)
+
+                        // 索引所有源码集的根目录
+                        for (sourceSet in workspaceModule.sourceSets) {
+                            for (root in sourceSet.roots) {
+                                index.putInfo(root, moduleInfo)
+                            }
+                        }
+
+                        // 索引所有目标的输出目录
+
+                    }
+                } else if (module != null) {
+                    val moduleInfo = Optional.of(module)
 
                     // 索引模块根目录
-                    index.putInfo(workspaceModule.rootDir, moduleInfo)
+                    index.putInfo(module.rootDir, moduleInfo)
 
                     // 索引所有源码集的根目录
-                    for (sourceSet in workspaceModule.sourceSets) {
+                    for (sourceSet in module.sourceSets) {
                         for (root in sourceSet.roots) {
                             index.putInfo(root, moduleInfo)
                         }
@@ -200,25 +219,15 @@ class CangJieModuleIndex(
                     // 索引所有目标的输出目录
 
                 }
-            } else if (module != null) {
-                val moduleInfo = Optional.of(module)
+            }
 
-                // 索引模块根目录
-                index.putInfo(module.rootDir, moduleInfo)
-
-                // 索引所有源码集的根目录
-                for (sourceSet in module.sourceSets) {
-                    for (root in sourceSet.roots) {
-                        index.putInfo(root, moduleInfo)
-                    }
-                }
-
-                // 索引所有目标的输出目录
-
+            val previousDisposable = indexDisposable
+            moduleIndex = newIndex
+            indexDisposable = disposable
+            if (previousDisposable != null) {
+                Disposer.dispose(previousDisposable)
             }
         }
-
-        indexDisposable = disposable
     }
 
     /**
@@ -227,8 +236,10 @@ class CangJieModuleIndex(
      * 释放所有索引占用的资源。
      */
     private fun resetIndex() {
-        indexDisposable?.let { Disposer.dispose(it) }
-        indexDisposable = null
-        moduleIndex = null
+        synchronized(indexLock) {
+            indexDisposable?.let { Disposer.dispose(it) }
+            indexDisposable = null
+            moduleIndex = null
+        }
     }
 }

@@ -121,7 +121,6 @@ val isNewProjectModelImportEnabled: Boolean
         Storage("misc.xml", deprecated = true)
     ]
 )
-@Service(Service.Level.PROJECT)
 internal class CjProjectsServiceImpl(
     override val intellijProject: Project,
     @Suppress("UNUSED_PARAMETER") private val cs: CoroutineScope
@@ -264,7 +263,7 @@ internal class CjProjectsServiceImpl(
             registerProjectAware(intellijProject, this)
         }
 
-        with(intellijProject.messageBus.connect()) {
+        with(intellijProject.messageBus.connect(this)) {
             if (!newProjectModelImportEnabled) {
                 if (!isUnitTestMode) {
                     subscribe(
@@ -606,11 +605,16 @@ internal class CjProjectsServiceImpl(
         stubIndexRebuildAlarm.addRequest(
             {
                 stubIndexRebuildScheduled.set(false)
+                if (intellijProject.isDisposed) return@addRequest
                 try {
-                    val roots = ProjectRootManager.getInstance(intellijProject)
-                        .contentSourceRoots
-                        .map { it.path }
-                        .sorted()
+                    val roots = com.intellij.openapi.application.ReadAction.compute<List<String>, RuntimeException> {
+                        if (intellijProject.isDisposed) return@compute emptyList()
+                        ProjectRootManager.getInstance(intellijProject)
+                            .contentSourceRoots
+                            .map { it.path }
+                            .sorted()
+                    }
+                    if (intellijProject.isDisposed) return@addRequest
                     if (roots == lastStubIndexRebuildRoots) {
                         log.debug("Skip stub index rebuild: source roots are unchanged")
                         return@addRequest
@@ -619,7 +623,9 @@ internal class CjProjectsServiceImpl(
                     // invokeAndWaitIfNeeded 会自动处理 EDT 线程切换
                     // 不需要 withContext(Dispatchers.EDT)，避免嵌套调度
                     invokeAndWaitIfNeeded {
+                        if (intellijProject.isDisposed) return@invokeAndWaitIfNeeded
                         runWriteAction {
+                            if (intellijProject.isDisposed) return@runWriteAction
                             runWithNonLightProject(intellijProject) {
                                 val rootManager = ProjectRootManagerEx.getInstanceEx(intellijProject)
                                 rootManager.makeRootsChange(
@@ -632,6 +638,8 @@ internal class CjProjectsServiceImpl(
 
                     lastStubIndexRebuildRoots = roots
                     log.info("Stub index rebuild requested after workspace initialization")
+                } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+                    throw e
                 } catch (e: Exception) {
                     log.error("Failed to request stub index rebuild", e)
                 }

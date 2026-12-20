@@ -14,22 +14,17 @@ import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineListener
 @Service(Service.Level.PROJECT)
 class CangJieLspEngineController(private val project: Project) : Disposable {
 
-    init {
-        project.messageBus.connect(this).subscribe(
-            CangJieSemanticEngineListener.TOPIC,
-            CangJieSemanticEngineListener { changedProject, _, current ->
-                if (changedProject !== project || project.isDisposed) return@CangJieSemanticEngineListener
+    internal fun onEngineChanged(changedProject: Project, current: CangJieSemanticEngine) {
+        if (changedProject !== project || project.isDisposed) return
 
-                val manager = LspClientManager.getInstance(project)
-                when (current) {
-                    CangJieSemanticEngine.CFIR ->
-                        manager.stopClients(CangJieLspIntegrationProvider::class.java)
+        val manager = LspClientManager.getInstance(project)
+        when (current) {
+            CangJieSemanticEngine.CFIR ->
+                manager.stopClients(CangJieLspIntegrationProvider::class.java)
 
-                    CangJieSemanticEngine.LSP ->
-                        manager.startClientsIfNeeded(CangJieLspIntegrationProvider::class.java)
-                }
-            },
-        )
+            CangJieSemanticEngine.LSP ->
+                manager.startClientsIfNeeded(CangJieLspIntegrationProvider::class.java)
+        }
     }
 
     override fun dispose() = Unit
@@ -37,5 +32,19 @@ class CangJieLspEngineController(private val project: Project) : Disposable {
     companion object {
         fun getInstance(project: Project): CangJieLspEngineController =
             project.getService(CangJieLspEngineController::class.java)
+    }
+}
+
+/**
+ * 声明式监听语义引擎切换事件，确保在 [CangJieLspEngineController] 尚未懒初始化时也能及时启停 LSP 客户端。
+ */
+internal class CangJieLspEngineListener(private val project: Project) : CangJieSemanticEngineListener {
+    override fun engineChanged(
+        project: Project,
+        previous: CangJieSemanticEngine,
+        current: CangJieSemanticEngine,
+    ) {
+        if (project !== this.project || this.project.isDisposed) return
+        CangJieLspEngineController.getInstance(this.project).onEngineChanged(project, current)
     }
 }

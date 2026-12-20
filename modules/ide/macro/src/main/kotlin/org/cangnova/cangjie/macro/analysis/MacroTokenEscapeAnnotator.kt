@@ -39,6 +39,12 @@ class MacroTokenEscapeAnnotator : Annotator {
 
     override fun annotate(element: PsiElement, holder: AnnotationHolder) {
         val tokenType = element.node?.elementType ?: return
+        if (tokenType !in ALL_MACRO_ESCAPES) return
+        if (org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService.getInstance(element.project).engine ==
+            org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine.LSP
+        ) {
+            return
+        }
         if (!isLegalEscapeInMacroInput(element, tokenType)) return
 
         holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
@@ -65,5 +71,6 @@ class MacroTokenEscapeAnnotator : Annotator {
     private companion object {
         val PLAIN_MACRO_ESCAPES = TokenSet.create(ESCAPE_LPAR, ESCAPE_RPAR, ESCAPE_AT)
         val ATTRIBUTE_MACRO_ESCAPES = TokenSet.create(ESCAPE_LBRACKET, ESCAPE_RBRACKET, ESCAPE_AT)
+        val ALL_MACRO_ESCAPES = TokenSet.orSet(PLAIN_MACRO_ESCAPES, ATTRIBUTE_MACRO_ESCAPES)
     }
 }

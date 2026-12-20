@@ -29,21 +29,14 @@ import com.intellij.codeInsight.daemon.impl.HighlightRangeExtension
 import com.intellij.codeInsight.daemon.impl.HighlightVisitor
 import com.intellij.codeInsight.daemon.impl.analysis.HighlightInfoHolder
 import com.intellij.codeInsight.daemon.impl.analysis.HighlightingLevelManager
-import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.readAction
 import com.intellij.lang.injection.InjectedLanguageManager
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.util.TextRange
-import com.intellij.openapi.util.registry.Registry
-import com.intellij.psi.createSmartPointer
-import com.intellij.xml.util.XmlStringUtil
-import com.intellij.platform.util.coroutines.childScope
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import org.cangnova.cangjie.CangJiePluginDisposable
+import com.intellij.psi.createSmartPointer
+import com.intellij.xml.util.XmlStringUtil
 import org.cangnova.cangjie.analysis.api.CaExperimentalApi
 import org.cangnova.cangjie.analysis.api.analyze
 import org.cangnova.cangjie.analysis.api.components.CaDiagnosticCheckerFilter
@@ -64,7 +57,6 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
      */
     private var diagnosticsMap: Map<PsiElement, List<HighlightInfo.Builder>> = emptyMap()
     private var holder: HighlightInfoHolder? = null
-    private var coroutineScope: CoroutineScope? = null
 
     override fun suitableForFile(file: PsiFile): Boolean {
         return shouldHighlightDiagnostics(file)
@@ -86,9 +78,6 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
     ): Boolean {
         if (CangJieSemanticEngineService.getInstance(file.project).engine != CangJieSemanticEngine.CFIR) return true
         this.holder = holder
-        this.coroutineScope = CangJiePluginDisposable.getInstance(file.project)
-            .coroutineScope
-            .childScope(name = "${CangJieDiagnosticHighlightVisitor::class.simpleName}: ${file.name}")
 
         try {
             val contextFile = holder.contextFile as? CjFile
@@ -103,8 +92,6 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
         } finally {
             // do not leak Editor, since CangJieDiagnosticHighlightVisitor is a project-level extension
             this.diagnosticsMap = emptyMap()
-            this.coroutineScope?.cancel() // TODO
-            this.coroutineScope = null
             this.holder = null
         }
 
@@ -112,11 +99,6 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
     }
 
     private fun analyzeFile(file: CjFile): Map<PsiElement, List<HighlightInfo.Builder>> = analyze(file) {
-        // 与 Kotlin K2 一致，仅在开启 warmup 时预热公共诊断缓存。
-        if (Registry.`is`(key = "cangjie.highlighting.warmup", defaultValue = true)) {
-            triggerCollectingDiagnostics(file)
-        }
-
         val diagnostics = file.collectDiagnostics(CaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
         val builders = diagnostics.mapNotNull { diagnostic ->
             val psi = diagnostic.psi
@@ -159,20 +141,6 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
     }
 
     override fun isForceHighlightParents(file: PsiFile): Boolean = file is CjFile
-
-    /** 在后台按文件预热一次诊断，避免为每个嵌套声明并发重建整份 CFIR。 */
-    @OptIn(CaExperimentalApi::class)
-    private fun triggerCollectingDiagnostics(file: CjFile) {
-        val pointer = file.createSmartPointer()
-        coroutineScope!!.launch {
-            readAction {
-                val currentFile = pointer.element as? CjFile ?: return@readAction
-                analyze(currentFile) {
-                    currentFile.collectDiagnostics(CaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
-                }
-            }
-        }
-    }
 
     private fun CaDiagnosticWithPsi<*>.effectiveRanges(): List<TextRange> {
         val explicitRanges = textRanges.filterNot(TextRange::isEmpty)

@@ -27,9 +27,11 @@ package org.cangnova.cangjie.highlighter
 import org.cangnova.cangjie.psi.CjFile
 import com.intellij.codeHighlighting.*
 import com.intellij.codeInsight.daemon.impl.analysis.HighlightInfoHolder
+import com.intellij.codeInsight.daemon.impl.analysis.HighlightingLevelManager
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.extensions.ExtensionPointName
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiElement
@@ -99,6 +101,7 @@ class CangJieBeforeResolveHighlightingPass(file: CjFile, document: Document) : A
 
         element.accept(object : PsiRecursiveElementVisitor() {
             override fun visitElement(element: PsiElement) {
+                ProgressManager.checkCanceled()
                 element.accept(visitor)
                 extensions.forEach(element::accept)
                 super.visitElement(element)
@@ -108,7 +111,8 @@ class CangJieBeforeResolveHighlightingPass(file: CjFile, document: Document) : A
 
     class Factory : TextEditorHighlightingPassFactory, DumbAware {
         override fun createHighlightingPass(file: PsiFile, editor: Editor): TextEditorHighlightingPass? {
-            if (file !is CjFile) return null
+            if (file !is CjFile || file.isCompiled) return null
+            if (!HighlightingLevelManager.getInstance(file.project).shouldHighlight(file)) return null
             if (CangJieSemanticEngineService.getInstance(file.project).engine != CangJieSemanticEngine.CFIR) return null
             return CangJieBeforeResolveHighlightingPass(file, editor.document)
         }

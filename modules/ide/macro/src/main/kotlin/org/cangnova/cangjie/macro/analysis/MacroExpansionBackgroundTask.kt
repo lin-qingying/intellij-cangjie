@@ -118,6 +118,10 @@ class MacroExpansionBackgroundTask(
                                 LOG.debug("文件 ${file.name} 宏展开失败: ${result.err}")
                             }
                         }
+                    } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+                        throw e
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         LOG.debug("文件 ${file.name} 宏展开异常", e)
                     }
@@ -138,6 +142,8 @@ class MacroExpansionBackgroundTask(
             ReadAction.compute<Collection<VirtualFile>, Exception> {
                 FileTypeIndex.getFiles(CangJieFileType.INSTANCE, GlobalSearchScope.projectScope(project))
             }
+        } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+            throw e
         } catch (e: Exception) {
             LOG.warn("收集项目文件失败", e)
             emptyList()

@@ -35,7 +35,6 @@ import com.intellij.openapi.diagnostic.Logger
 /**
  * 默认的遥测服务实现
  */
-@Service(Service.Level.APP)
 class DefaultTelemetryService : TelemetryService {
     private val logger = Logger.getInstance(DefaultTelemetryService::class.java)
     private val settings = TelemetrySettings.getInstance()

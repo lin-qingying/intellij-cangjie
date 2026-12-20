@@ -15,6 +15,7 @@ import org.cangnova.cangjie.analysis.api.platform.projectStructure.CaModuleProvi
 import org.cangnova.cangjie.analysis.api.projectStructure.CaBuiltinsModule
 import org.cangnova.cangjie.analysis.api.projectStructure.CaLibraryModule
 import org.cangnova.cangjie.lang.declarations.CangJieBuiltInFileType
+import org.cangnova.cangjie.name.FqName
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.utils.isCangJieFileType
 
@@ -24,51 +25,79 @@ import org.cangnova.cangjie.utils.isCangJieFileType
  * 组织方式对齐 Kotlin Analysis API 的平台层：
  * - declaration/package/annotation provider 不各自发明文件发现逻辑；
  * - source 侧只读取 project-structure 暴露的 source items；
- * - compiled 侧只走 decompiled index + decompiled PSI。
+ * - compiled 侧只走 decompiled index + decompiled PSI，并附带已解析的 binary header 包名。
  */
 internal class CaIdeScopeCangJieFileCollector(
     private val project: Project,
 ) {
+    /** 作用域内可见的单个仓颉文件；[precomputedPackageFqName] 非空时表示来自 binary header 索引。 */
+    internal data class CollectedFile(
+        val file: CjFile,
+        val precomputedPackageFqName: FqName? = null,
+    )
+
     private val psiManager: PsiManager = PsiManager.getInstance(project)
     private val projectStructureProvider: CaModuleProvider = CaModuleProvider.getInstance(project)
     private val decompiledBinaryIndex: CaDecompiledBinaryIndex? = runCatching { CaDecompiledBinaryIndex.getInstance(project) }.getOrNull()
 
-    fun collect(scope: GlobalSearchScope, includeCompiledFiles: Boolean = true): List<CjFile> {
-        val files = linkedSetOf<CjFile>()
+    fun collect(scope: GlobalSearchScope, includeCompiledFiles: Boolean = true): List<CjFile> =
+        collectWithPackageFacts(scope, includeCompiledFiles).map(CollectedFile::file)
+
+    /**
+     * 收集作用域内可见的仓颉文件；对 compiled/builtins `.cjo` 文件附带 binary index 已解析的包名，
+     * 避免 declaration provider 每次按包过滤时物化所有 `.cjo` 的反编译 stub 树。
+     */
+    fun collectWithPackageFacts(scope: GlobalSearchScope, includeCompiledFiles: Boolean = true): List<CollectedFile> {
+        val files = linkedMapOf<CjFile, FqName?>()
         collectSourceFiles(scope, files)
         if (includeCompiledFiles) {
             collectCompiledFiles(scope, files)
         }
-        return files.toList()
+        return files.entries.map { (file, packageFqName) -> CollectedFile(file, packageFqName) }
     }
 
-    private fun collectSourceFiles(scope: GlobalSearchScope, destination: MutableSet<CjFile>) {
+    private fun collectSourceFiles(scope: GlobalSearchScope, destination: MutableMap<CjFile, FqName?>) {
         projectStructureProvider.allSourceFiles.forEach { item ->
             collectFromFileSystemItem(item, scope, destination)
         }
     }
 
-    private fun collectCompiledFiles(scope: GlobalSearchScope, destination: MutableSet<CjFile>) {
+    private fun collectCompiledFiles(scope: GlobalSearchScope, destination: MutableMap<CjFile, FqName?>) {
         val binaryIndex = decompiledBinaryIndex ?: return
 
         projectStructureProvider.allModules.forEach { module ->
             when (module) {
                 is CaLibraryModule -> {
+                    binaryIndex.getLibraryPackages(module, scope).forEach { (packageFqName, binaryFile) ->
+                        val cjFile = psiManager.findFile(binaryFile) as? CjFile ?: return@forEach
+                        destination.putIfAbsent(cjFile, packageFqName)
+                    }
+                    // 兼容存在无法由 package index 覆盖的 stub-origin 源文件（如有）
                     binaryIndex.getBinaryFiles(module)
                         .asSequence()
                         .filter(scope::contains)
-                        .mapNotNull(psiManager::findFile)
-                        .filterIsInstance<CjFile>()
-                        .forEach(destination::add)
+                        .forEach { binaryFile ->
+                            val cjFile = psiManager.findFile(binaryFile) as? CjFile ?: return@forEach
+                            if (cjFile !in destination) {
+                                destination[cjFile] = binaryIndex.findLibraryPackageFqName(module, binaryFile)
+                            }
+                        }
                 }
 
                 is CaBuiltinsModule -> {
+                    binaryIndex.getBuiltinsPackages(module, scope).forEach { (packageFqName, binaryFile) ->
+                        val cjFile = psiManager.findFile(binaryFile) as? CjFile ?: return@forEach
+                        destination.putIfAbsent(cjFile, packageFqName)
+                    }
                     binaryIndex.getBinaryFiles(module)
                         .asSequence()
                         .filter(scope::contains)
-                        .mapNotNull(psiManager::findFile)
-                        .filterIsInstance<CjFile>()
-                        .forEach(destination::add)
+                        .forEach { binaryFile ->
+                            val cjFile = psiManager.findFile(binaryFile) as? CjFile ?: return@forEach
+                            if (cjFile !in destination) {
+                                destination[cjFile] = binaryIndex.readPackageFqName(binaryFile)
+                            }
+                        }
                 }
             }
         }
@@ -77,7 +106,7 @@ internal class CaIdeScopeCangJieFileCollector(
     private fun collectFromFileSystemItem(
         item: PsiFileSystemItem,
         scope: GlobalSearchScope,
-        destination: MutableSet<CjFile>,
+        destination: MutableMap<CjFile, FqName?>,
     ) {
         when (item) {
             is CjFile -> collectFile(item, scope, destination)
@@ -90,19 +119,21 @@ internal class CaIdeScopeCangJieFileCollector(
                     if (!scope.contains(virtualFile)) {
                         return@iterateChildrenRecursively true
                     }
-                    (psiManager.findFile(virtualFile) as? CjFile)?.let(destination::add)
+                    (psiManager.findFile(virtualFile) as? CjFile)?.let { file ->
+                        destination.putIfAbsent(file, null)
+                    }
                     true
                 }
             }
         }
     }
 
-    private fun collectFile(file: CjFile, scope: GlobalSearchScope, destination: MutableSet<CjFile>) {
+    private fun collectFile(file: CjFile, scope: GlobalSearchScope, destination: MutableMap<CjFile, FqName?>) {
         // 显式文件入口同样排除 sidecar，不能只依赖目录遍历的候选过滤。
         if (file.isDeclarationFile) return
         val virtualFile = file.virtualFile
         if (virtualFile == null || scope.contains(virtualFile)) {
-            destination += file
+            destination.putIfAbsent(file, null)
         }
     }
 

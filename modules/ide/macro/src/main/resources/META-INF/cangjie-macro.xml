@@ -67,22 +67,6 @@
                 serviceInterface="org.cangnova.cangjie.macro.pipeline.MacroPipelineCoordinator"
                 serviceImplementation="org.cangnova.cangjie.macro.pipeline.MacroPipelineCoordinatorImpl"/>
 
-        <!-- 宏展开缓存服务 -->
-        <projectService
-                serviceImplementation="org.cangnova.cangjie.macro.cache.MacroExpansionCache"/>
-
-        <!-- 宏 PSI 展开服务（内存 PSI 替换） -->
-        <projectService
-                serviceImplementation="org.cangnova.cangjie.macro.psi.MacroPsiExpansionService"/>
-
-        <!-- 宏展开引擎持久化设置（保存用户选择的引擎 ID） -->
-        <projectService
-                serviceImplementation="org.cangnova.cangjie.macro.service.MacroExpansionSettings"/>
-
-        <!-- 宏语义快照发布后的 daemon 刷新协调器 -->
-        <projectService
-                serviceImplementation="org.cangnova.cangjie.macro.analysis.MacroSemanticHighlightingRefreshService"/>
-
         <!-- 宏展开选项 Registry Keys -->
         <registryKey key="cangjie.macro.expansion.recursive"
                      description="Enable recursive expansion of nested macros"

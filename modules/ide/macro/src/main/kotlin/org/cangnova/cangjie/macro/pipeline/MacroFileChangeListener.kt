@@ -16,8 +16,10 @@
 
 package org.cangnova.cangjie.macro.pipeline
 
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.vfs.newvfs.BulkFileListener
 import com.intellij.openapi.vfs.newvfs.events.VFileContentChangeEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileCreateEvent
@@ -44,14 +46,23 @@ class MacroFileChangeListener(private val project: Project) : BulkFileListener {
     override fun after(events: List<VFileEvent>) {
         if (project.isDisposed) return
 
-        val changedCjFiles = events.mapNotNull { event ->
+        val candidateFiles = events.mapNotNull { event ->
             when (event) {
                 is VFileContentChangeEvent -> event.file
                 is VFileCreateEvent -> event.file
                 else -> null
             }
         }.filter { file ->
-            file.extension == CangJieFileType.EXTENSION
+            file.isValid && file.extension == CangJieFileType.EXTENSION
+        }
+
+        if (candidateFiles.isEmpty()) return
+
+        // VFS_CHANGES 是应用级全局事件流，必须过滤到当前项目内容根内，避免多项目互相触发宏编译与展开。
+        val changedCjFiles = ReadAction.compute<List<com.intellij.openapi.vfs.VirtualFile>, RuntimeException> {
+            if (project.isDisposed) return@compute emptyList()
+            val fileIndex = ProjectFileIndex.getInstance(project)
+            candidateFiles.filter { it.isValid && fileIndex.isInContent(it) }
         }
 
         if (changedCjFiles.isEmpty()) return

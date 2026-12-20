@@ -23,8 +23,6 @@
   -->
 
 <idea-plugin>
-
-<resource-bundle />
     <extensions defaultExtensionNs="com.intellij">
         <notificationGroup id="Enable Telemetry"
                            displayType="STICKY_BALLOON"

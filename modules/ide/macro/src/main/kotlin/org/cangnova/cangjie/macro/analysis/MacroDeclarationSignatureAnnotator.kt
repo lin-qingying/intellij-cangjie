@@ -37,6 +37,11 @@ class MacroDeclarationSignatureAnnotator : Annotator {
 
     override fun annotate(element: PsiElement, holder: AnnotationHolder) {
         val declaration = element as? CjMacroDeclaration ?: return
+        if (org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService.getInstance(declaration.project).engine ==
+            org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine.LSP
+        ) {
+            return
+        }
         val nameIdentifier = declaration.nameIdentifier ?: return
         val name = declaration.name ?: return
         val packageDirective = (declaration.containingFile as? CjFile)?.packageDirective

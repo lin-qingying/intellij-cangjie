@@ -176,6 +176,10 @@ class CangJieProjectSyncTask(
 
                             LOG.info("Successfully synced workspace model for project: ${cjProject.name}")
                             indicator.fraction = 0.9
+                        } catch (e: ProcessCanceledException) {
+                            throw e
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             LOG.error("Failed to sync workspace model for project: ${cjProject.name}", e)
                             // 不抛出异常，允许后续操作继续
@@ -255,7 +259,7 @@ class CangJieProjectSyncTask(
         val descriptor = DefaultBuildDescriptor(
             Any(),
             CjProjectBundle.message("build.event.title.cangjie"),
-            project.basePath!!,
+            project.basePath.orEmpty(),
             System.currentTimeMillis()
         )
             .withContentDescriptor { buildContentDescriptor }

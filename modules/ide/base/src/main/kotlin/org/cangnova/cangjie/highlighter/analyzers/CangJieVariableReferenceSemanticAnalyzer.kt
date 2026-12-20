@@ -53,33 +53,30 @@ internal class CangJieVariableReferenceSemanticAnalyzer(
         (element.parent as? org.cangnova.cangjie.psi.CjNamedDeclaration)?.nameIdentifier == element
 
     private fun CjSimpleNameExpression.isNamedArgumentLabel(): Boolean {
-        var ancestor: PsiElement? = parent
-        while (ancestor != null && ancestor !is CjValueArgument) {
-            ancestor = ancestor.parent
-        }
-        val argument = ancestor as? CjValueArgument ?: return false
-        return (argument.getArgumentName() as? CjValueArgumentName)?.referenceExpression == this
+        val argumentName = parent as? CjValueArgumentName ?: return false
+        return argumentName.referenceExpression === this
     }
 
     private fun CjSimpleNameExpression.isCallCallee(): Boolean {
+        var child: PsiElement = this
         var ancestor: PsiElement? = parent
         while (ancestor != null) {
-            if (ancestor is CjCallExpression &&
-                (ancestor.valueArgumentList != null || ancestor.lambdaArguments.isNotEmpty()) &&
-                isWithin(ancestor.calleeExpression)
-            ) {
-                return true
+            if (ancestor is CjCallExpression) {
+                if ((ancestor.valueArgumentList != null || ancestor.lambdaArguments.isNotEmpty()) &&
+                    ancestor.calleeExpression === child
+                ) {
+                    return true
+                }
+                return false
             }
+            if (ancestor is org.cangnova.cangjie.psi.CjBlockExpression ||
+                ancestor is org.cangnova.cangjie.psi.CjDeclaration ||
+                ancestor is org.cangnova.cangjie.psi.CjFile
+            ) {
+                return false
+            }
+            child = ancestor
             ancestor = ancestor.parent
-        }
-        return false
-    }
-
-    private fun PsiElement.isWithin(root: PsiElement?): Boolean {
-        var current: PsiElement? = this
-        while (current != null) {
-            if (current === root) return true
-            current = current.parent
         }
         return false
     }

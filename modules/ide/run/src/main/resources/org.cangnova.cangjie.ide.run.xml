@@ -4,22 +4,18 @@
     </extensions>
     <extensionPoints>
         <extensionPoint
-                name="commandExecutor"
                 qualifiedName="org.cangnova.cangjie.run.commandExecutor"
                 interface="org.cangnova.cangjie.run.CangJieCommandExecutor"
                 dynamic="true"/>
         <extensionPoint
-                name="projectTaskRunner"
                 qualifiedName="org.cangnova.cangjie.run.projectTaskRunner"
                 interface="org.cangnova.cangjie.run.CangJieProjectTaskRunner"
                 dynamic="true"/>
         <extensionPoint
-                name="runConfigurationExtension"
                 qualifiedName="org.cangnova.cangjie.run.runConfigurationExtension"
                 interface="org.cangnova.cangjie.run.CangJieRunConfigurationExtension"
                 dynamic="true"/>
         <extensionPoint
-                name="buildOutputParser"
                 qualifiedName="org.cangnova.cangjie.run.buildOutputParser"
                 interface="org.cangnova.cangjie.run.CangJieBuildOutputParser"
                 dynamic="true"/>

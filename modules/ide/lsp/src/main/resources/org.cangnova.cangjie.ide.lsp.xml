@@ -18,5 +18,8 @@
         <listener
                 class="org.cangnova.cangjie.lsp.CjProjectSyncListener"
                 topic="org.cangnova.cangjie.project.event.CjProjectListener"/>
+        <listener
+                class="org.cangnova.cangjie.lsp.CangJieLspEngineListener"
+                topic="org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineListener"/>
     </projectListeners>
 </idea-plugin>

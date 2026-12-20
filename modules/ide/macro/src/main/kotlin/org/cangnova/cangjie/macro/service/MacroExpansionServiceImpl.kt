@@ -74,7 +74,6 @@ internal fun selectProviderForOptions(
  *
  * 注册后，用户可在设置中选择或通过 [MacroExpansionSettings] 编程切换。
  */
-@Service(Service.Level.PROJECT)
 internal class MacroExpansionServiceImpl(private val project: Project) : MacroExpansionService, Disposable {
 
     private val logger = Logger.getInstance(MacroExpansionServiceImpl::class.java)

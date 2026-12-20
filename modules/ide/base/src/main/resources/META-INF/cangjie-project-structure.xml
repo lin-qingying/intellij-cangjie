@@ -1,9 +1,12 @@
 <idea-plugin>
-    <extensions defaultExtensionNs="com.intellij">
+    <extensionPoints>
         <extensionPoint
                 name="cangjieNotUnderContentRootModuleFactory"
                 interface="org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.CaNotUnderContentRootModuleFactory"
                 dynamic="true"/>
+    </extensionPoints>
+
+    <extensions defaultExtensionNs="com.intellij">
         <projectService
                 serviceImplementation="org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.provider.CaIdeProjectStructureProviderCache"/>
         <projectService

@@ -59,7 +59,9 @@ class CangJieLspServerManager(private val project: Project) {
      * 创建日志目录
      */
     private fun ensureLogDirectory(): Path {
-        val logPath = Paths.get(project.basePath, LOG_DIR)
+        val basePath = project.basePath
+            ?: throw IllegalStateException("项目缺少基础路径（basePath），无法创建 LSP 日志目录")
+        val logPath = Paths.get(basePath, LOG_DIR)
         if (!Files.exists(logPath)) {
             Files.createDirectories(logPath)
         }

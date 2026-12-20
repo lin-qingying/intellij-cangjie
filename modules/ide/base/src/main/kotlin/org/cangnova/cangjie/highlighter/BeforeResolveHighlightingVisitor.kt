@@ -145,16 +145,6 @@ class BeforeResolveHighlightingVisitor(holder: HighlightInfoHolder) : AbstractHi
         super.visitVariable(variable)
     }
 
-    override fun visitPatternVariable(variable: CjPatternVariable) {
-        highlightVariableDeclarationWithMutability(variable)
-        super.visitPatternVariable(variable)
-    }
-
-    override fun visitFieldVariable(field: CjFieldVariable) {
-        highlightVariableDeclarationWithMutability(field)
-        super.visitFieldVariable(field)
-    }
-
     override fun visitProperty(property: CjProperty) {
         val attributes = CangJieHighlightingStructuralRules.highlightInfoTypeForPropertyDeclaration(property)
         if (attributes != null) {

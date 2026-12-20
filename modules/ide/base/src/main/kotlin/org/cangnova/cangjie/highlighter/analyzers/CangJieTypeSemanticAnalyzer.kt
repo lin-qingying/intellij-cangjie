@@ -56,6 +56,12 @@ internal class CangJieTypeSemanticAnalyzer(
     private fun CjUserType.isConstructorCalleeName(reference: CjSimpleNameExpression): Boolean {
         var ancestor = parent
         while (ancestor != null && ancestor !is CjConstructorCalleeExpression) {
+            if (ancestor is org.cangnova.cangjie.psi.CjBlockExpression ||
+                ancestor is org.cangnova.cangjie.psi.CjDeclaration ||
+                ancestor is org.cangnova.cangjie.psi.CjFile
+            ) {
+                return false
+            }
             ancestor = ancestor.parent
         }
         val constructorCallee = ancestor as? CjConstructorCalleeExpression ?: return false

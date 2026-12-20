@@ -7,6 +7,7 @@
     <depends>com.intellij.modules.json</depends>
     <depends>org.toml.lang</depends>
     <depends>com.intellij.copyright</depends>
+    <resource-bundle>messages.CangJieBundle</resource-bundle>
 
     <!--
       这是仅供测试沙箱使用的经典插件描述符，不是产品插件的模块清单。
