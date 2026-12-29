@@ -117,7 +117,7 @@ class CangJieCompletionUndoOnFileTest : CangJieLightPlatformCodeInsightFixtureTe
         myFixture.editor.caretModel.moveToOffset(offset)
         val before = myFixture.file.text
 
-        myFixture.completeBasic()
+        myFixture.completeAfterAnalysisReady()
         if (myFixture.lookup != null) {
             myFixture.finishLookup('\n')
         }

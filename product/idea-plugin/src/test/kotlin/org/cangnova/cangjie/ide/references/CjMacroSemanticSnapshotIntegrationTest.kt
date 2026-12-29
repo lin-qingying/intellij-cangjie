@@ -194,6 +194,7 @@ import kotlin.test.assertTrue
  */
 class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureTest() {
     private lateinit var sdk: CjSdk
+    private var previousAutoCompileMacroSource: Boolean? = null
 
     private val realSdkTests = setOf(
         "testRealMacroArtifactCompilationFeedsPublishedSemanticSnapshot",
@@ -208,6 +209,23 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         super.setUp()
         if (getName() !in realSdkTests) {
             sdk = runOnEdt { registerSlimSdk() }
+        } else {
+            runOnEdt {
+                // 真实 SDK 用例提供宏源码，按需编译工件须由测试项目显式授权。
+                val settings = MacroExpansionSettings.getInstance(project)
+                previousAutoCompileMacroSource = settings.autoCompileMacroSource
+                settings.autoCompileMacroSource = true
+            }
+        }
+    }
+
+    override fun tearDown() {
+        try {
+            previousAutoCompileMacroSource?.let { previous ->
+                runOnEdt { MacroExpansionSettings.getInstance(project).autoCompileMacroSource = previous }
+            }
+        } finally {
+            super.tearDown()
         }
     }
 
@@ -1314,6 +1332,8 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             })
             val macroVirtualFile = assertNotNull(macroSourceFile.virtualFile)
             val macroDocument = assertNotNull(PsiDocumentManager.getInstance(project).getDocument(macroSourceFile))
+            assertSame(runProjectStructureReadAction { FileDocumentManager.getInstance().getDocument(macroVirtualFile) }, macroDocument,
+                "宏源码修改必须使用平台绑定到实际 VFS 文件的文档。")
             val originalMacroText = runProjectStructureReadAction { macroSourceFile.text }
             val changedMacroText = originalMacroText.replace(
                 "public func generated(): Int64",
@@ -1324,8 +1344,13 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                 WriteCommandAction.runWriteCommandAction(project) {
                     macroDocument.setText(changedMacroText)
                     PsiDocumentManager.getInstance(project).commitDocument(macroDocument)
-                    FileDocumentManager.getInstance().saveDocument(macroDocument)
                 }
+                assertEquals(changedMacroText, macroDocument.text)
+                assertTrue(FileDocumentManager.getInstance().isDocumentUnsaved(macroDocument),
+                    "真实源码编辑必须进入平台待保存文档集合。")
+                FileDocumentManager.getInstance().saveDocument(macroDocument)
+                assertFalse(FileDocumentManager.getInstance().isDocumentUnsaved(macroDocument),
+                    "平台保存必须完成后才能验证磁盘输入并触发宏工件重编译。")
             }
             assertEquals(changedMacroText, Files.readString(Path.of(macroVirtualFile.path)))
 

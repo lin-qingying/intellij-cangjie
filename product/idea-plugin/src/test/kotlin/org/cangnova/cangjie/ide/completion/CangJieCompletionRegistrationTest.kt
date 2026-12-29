@@ -172,7 +172,7 @@ class CangJieCompletionRegistrationTest : CangJieLightCodeInsightFixtureTestCase
             """.trimIndent(),
         )
 
-        myFixture.completeBasic()
+        myFixture.completeAfterAnalysisReady()
         acceptSingleOrLookupCandidate()
 
         val text = myFixture.file.text
@@ -200,7 +200,7 @@ class CangJieCompletionRegistrationTest : CangJieLightCodeInsightFixtureTestCase
             """.trimIndent(),
         )
 
-        myFixture.completeBasic()
+        myFixture.completeAfterAnalysisReady()
         val lookup = LookupManager.getInstance(project).activeLookup
         assertNotNull(lookup, "多个同前缀类型候选必须打开真实 lookup")
         val stackCandidate = lookup!!.items.single { it.lookupString == "Stack" }
@@ -253,7 +253,7 @@ class CangJieCompletionRegistrationTest : CangJieLightCodeInsightFixtureTestCase
             """.trimIndent(),
         )
 
-        myFixture.completeBasic()
+        myFixture.completeAfterAnalysisReady()
         val lookup = LookupManager.getInstance(project).activeLookup
         assertNotNull(lookup, "多个同前缀泛型构造器必须打开真实 lookup")
         val stackCandidate = lookup!!.items.single { it.lookupString == "Stack" }
@@ -290,7 +290,7 @@ class CangJieCompletionRegistrationTest : CangJieLightCodeInsightFixtureTestCase
             """.trimIndent(),
         )
 
-        myFixture.completeBasic()
+        myFixture.completeAfterAnalysisReady()
         val lookup = LookupManager.getInstance(project).activeLookup
         assertNotNull(lookup, "多个同前缀类型候选必须打开真实 lookup")
         val stackCandidate = lookup!!.items.single { it.lookupString == "Stack" }
@@ -354,7 +354,7 @@ class CangJieCompletionRegistrationTest : CangJieLightCodeInsightFixtureTestCase
         )
         val before = myFixture.file.text
 
-        myFixture.completeBasic()
+        myFixture.completeAfterAnalysisReady()
         acceptSingleOrLookupCandidate()
 
         assertNotEquals("补全必须真的写入文本", before, myFixture.file.text)
@@ -444,7 +444,7 @@ class CangJieCompletionRegistrationTest : CangJieLightCodeInsightFixtureTestCase
         )
 
         val before = myFixture.file.text
-        myFixture.completeBasic()
+        myFixture.completeAfterAnalysisReady()
         // 两个口径都要认：候选唯一时平台**自动插入**，此时 completeBasic 返回空数组，
         // 只能从文档看结果；候选不唯一时看 lookup 列表。
         val names = myFixture.lookupElementStrings.orEmpty()
@@ -470,7 +470,7 @@ class CangJieCompletionRegistrationTest : CangJieLightCodeInsightFixtureTestCase
         )
 
         val basic = basicCandidateNames()
-        val smart = myFixture.complete(CompletionType.SMART, 1)?.map { it.lookupString }.orEmpty()
+        val smart = myFixture.completeAfterAnalysisReady(CompletionType.SMART, 1)?.map { it.lookupString }.orEmpty()
         assertTrue(basic.contains("limit"), "BASIC 必须给出参数 limit，实际 $basic")
         assertTrue(smart.contains("limit"), "SMART 必须同样给出参数 limit，实际 $smart")
     }
@@ -516,7 +516,7 @@ class CangJieCompletionRegistrationTest : CangJieLightCodeInsightFixtureTestCase
      */
     private fun basicCandidateNames(): List<String> {
         LookupManager.getInstance(project).hideActiveLookup()
-        return myFixture.completeBasic()?.map { it.lookupString }.orEmpty()
+        return myFixture.completeAfterAnalysisReady()?.map { it.lookupString }.orEmpty()
     }
 
     /**

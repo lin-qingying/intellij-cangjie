@@ -2,9 +2,14 @@
 
 package org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.provider
 
+import com.intellij.psi.search.GlobalSearchScope
+import com.intellij.psi.PsiFileFactory
+import org.cangnova.cangjie.analysis.api.platform.declarations.CangJieDeclarationProviderFactory
+import org.cangnova.cangjie.analysis.api.platform.modification.CaModificationTracker
 import org.cangnova.cangjie.analysis.api.platform.projectStructure.CangJieProjectStructureProvider
 import org.cangnova.cangjie.analysis.api.projectStructure.CaDanglingFileModule
 import org.cangnova.cangjie.analysis.api.projectStructure.CaDanglingFileResolutionMode
+import org.cangnova.cangjie.analysis.api.projectStructure.CaNotUnderContentRootModule
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjPsiFactory
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
@@ -17,6 +22,42 @@ import kotlin.test.assertTrue
  * 从而覆盖 IDE Analysis API project-structure 服务的实际装配链路。
  */
 class CaIdeDanglingFileProjectStructureTest : CangJieLightCodeInsightFixtureTestCase() {
+    /** 发现外部文件更新模块枚举，但不改变已存在源码模块的导入清单输入。 */
+    fun testOutsideFileDiscoveryPreservesSourceModuleInput() {
+        val source = addSourceFile()
+        val sourceModule = CangJieProjectStructureProvider.getModule(project, source, useSiteModule = null)
+        val outside = PsiFileFactory.getInstance(project).createFileFromText(
+            "outside-discovery.cj", source.viewProvider.fileType, "package sample.outside\nclass Outside", 0L, true, false,
+        ) as CjFile
+        assertTrue(outside.isPhysical)
+        val tracker = requireNotNull(CaModificationTracker.getInstance(project))
+        val input = tracker.getModuleModificationCount(sourceModule)
+
+        val outsideModule = CangJieProjectStructureProvider.getModule(project, outside, useSiteModule = null)
+        assertIs<CaNotUnderContentRootModule>(outsideModule)
+        assertEquals(input, tracker.getModuleModificationCount(sourceModule))
+        val modules = org.cangnova.cangjie.analysis.api.platform.projectStructure.CaModuleProvider
+            .getInstance(project).allModules
+        assertTrue(outsideModule in modules, "新发现的外部模块必须进入当前模块图。")
+    }
+
+    /** 副本已进入项目模块图时，原模块的包声明枚举仍必须只返回真实源码 PSI。 */
+    fun testSourceDeclarationProviderExcludesRegisteredCopy() {
+        val sourceFile = addSourceFile()
+        val sourceModule = CangJieProjectStructureProvider.getModule(project, sourceFile, useSiteModule = null)
+        val copy = sourceFile.copy() as CjFile
+        val copyModule = CangJieProjectStructureProvider.getModule(project, copy, useSiteModule = null)
+        assertIs<CaDanglingFileModule>(copyModule)
+        val scope = GlobalSearchScope.allScope(project)
+        assertTrue(copy.virtualFile == null || scope.contains(copy.virtualFile!!), "查询范围须允许副本路径。")
+
+        val provider = CangJieDeclarationProviderFactory.getInstance(project)
+            .createDeclarationProvider(scope, sourceModule)
+        val files = provider.getPackageFiles(sourceFile.packageFqName)
+        assertTrue(files.any { it === sourceFile }, "原模块声明枚举必须保留真实源码。")
+        assertTrue(files.none { it === copy }, "游离副本不得成为原模块的源码声明输入。")
+    }
+
     fun testNonPhysicalCopyUsesIgnoreSelfResolutionMode() {
         val sourceFile = addSourceFile()
         val sourceModule = CangJieProjectStructureProvider.getModule(project, sourceFile, useSiteModule = null)

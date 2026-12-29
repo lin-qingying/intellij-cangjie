@@ -121,8 +121,8 @@ class CaIdeProjectStructureState(
     private val explicitModuleInvalidationCounts = ConcurrentHashMap<CaModule, AtomicLong>()
     // 同名代码片段拥有独立 PSI 身份；弱键与软值避免长期保留一次性分析片段。
     private val danglingFileModules = ContainerUtil.createConcurrentWeakKeySoftValueMap<CjFile, CaDanglingFileModuleImpl>()
-    // 新发现的片段只改变模块枚举，不改变其源码上下文的 Analysis token / 宏输入。
-    private val danglingModuleDiscoveryCount = AtomicLong(0)
+    // 新发现的游离/外部文件只改变模块枚举，不改变已有源码的 Analysis token / 宏输入。
+    private val specialModuleDiscoveryCount = AtomicLong(0)
     private val outsideContentModulesByPath = ConcurrentHashMap<String, CaIdeNotUnderContentRootModule>()
     @Volatile
     private var cachedSnapshotState: CachedSnapshotState? = null
@@ -487,9 +487,9 @@ class CaIdeProjectStructureState(
         }
 
         val currentStamp = currentSnapshotStamp()
-        val currentDiscoveryCount = danglingModuleDiscoveryCount.get()
+        val currentDiscoveryCount = specialModuleDiscoveryCount.get()
         val cached = cachedSnapshotState
-        if (cached?.stamp == currentStamp && cached.danglingModuleDiscoveryCount == currentDiscoveryCount) {
+        if (cached?.stamp == currentStamp && cached.specialModuleDiscoveryCount == currentDiscoveryCount) {
             return cached.snapshot
         }
 
@@ -500,9 +500,9 @@ class CaIdeProjectStructureState(
 
             val synchronizedCached = cachedSnapshotState
             val synchronizedStamp = currentSnapshotStamp()
-            val synchronizedDiscoveryCount = danglingModuleDiscoveryCount.get()
+            val synchronizedDiscoveryCount = specialModuleDiscoveryCount.get()
             if (synchronizedCached?.stamp == synchronizedStamp &&
-                synchronizedCached.danglingModuleDiscoveryCount == synchronizedDiscoveryCount
+                synchronizedCached.specialModuleDiscoveryCount == synchronizedDiscoveryCount
             ) {
                 return@withSnapshotLock synchronizedCached.snapshot
             }
@@ -653,7 +653,7 @@ class CaIdeProjectStructureState(
             }
         } ?: error("无法为 `${file.name}` 构建 dangling file module。")
         if (changed) {
-            danglingModuleDiscoveryCount.incrementAndGet()
+            specialModuleDiscoveryCount.incrementAndGet()
         }
         return resolved
     }
@@ -671,7 +671,8 @@ class CaIdeProjectStructureState(
             )
         }
         if (created) {
-            explicitGlobalInvalidationCount.incrementAndGet()
+            // 模块查找会发现编译/补全期间的临时文件；发现本身不能使原源码输入持续换代。
+            specialModuleDiscoveryCount.incrementAndGet()
         }
         return module.also {
             refreshOutsideContentDependencies(it)
@@ -1242,7 +1243,7 @@ internal data class SnapshotStamp(
 
 private data class CachedSnapshotState(
     val stamp: SnapshotStamp,
-    val danglingModuleDiscoveryCount: Long,
+    val specialModuleDiscoveryCount: Long,
     val snapshot: CaProjectStructureSnapshot,
 )
 

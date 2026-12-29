@@ -131,7 +131,11 @@ class CangJieCompiledFilesHighlightingTest : CangJieLightCodeInsightFixtureTestC
         physicalFixture.setUp()
         val root = physicalFixture.findOrCreateDir("source-root")
         ModuleRootModificationUtil.updateModel(module) { model -> model.addContentEntry(root).addSourceFolder(root, false) }
+        val macroSettings = org.cangnova.cangjie.macro.service.MacroExpansionSettings.getInstance(project)
+        val previousAutoCompileMacroSource = macroSettings.autoCompileMacroSource
         try {
+            // 本用例检验真实宏源码编译，须使用项目明确授予的按需编译许可。
+            macroSettings.autoCompileMacroSource = true
             physicalFixture.createFile(
                 "source-root/macro-src/macros.cj",
                 """
@@ -168,6 +172,7 @@ class CangJieCompiledFilesHighlightingTest : CangJieLightCodeInsightFixtureTestC
                 },
             )
         } finally {
+            macroSettings.autoCompileMacroSource = previousAutoCompileMacroSource
             val editors = FileEditorManager.getInstance(project)
             editors.openFiles.forEach(editors::closeFile)
             ModuleRootModificationUtil.updateModel(module) { model ->

@@ -21,6 +21,7 @@ import org.cangnova.cangjie.analysis.api.platform.declarations.CangJieDeclaratio
 import org.cangnova.cangjie.analysis.api.platform.declarations.CangJieEmptyDeclarationProvider
 import org.cangnova.cangjie.analysis.api.platform.declarations.CangJieFileBasedDeclarationProvider
 import org.cangnova.cangjie.analysis.api.projectStructure.CaModule
+import org.cangnova.cangjie.analysis.api.projectStructure.CaModuleProvider
 import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
 import org.cangnova.cangjie.ide.base.index.CangJieStubIndexKeys
 import org.cangnova.cangjie.name.CallableId
@@ -65,7 +66,7 @@ class CaIdeDeclarationProviderFactory(
             contextualModule !is CaSourceModule &&
                 CaPlatformSettings.getInstance(project).deserializedDeclarationsOrigin == CaDeserializedDeclarationsOrigin.STUBS
 
-        val sourceProvider = CaIdeIndexedSourceDeclarationProvider(project, scope, packageIndexCache)
+        val sourceProvider = CaIdeIndexedSourceDeclarationProvider(project, scope, packageIndexCache, contextualModule)
         if (!includeCompiledFiles) {
             return sourceProvider
         }
@@ -104,11 +105,24 @@ private class CaIdeIndexedSourceDeclarationProvider(
     private val project: Project,
     private val scope: GlobalSearchScope,
     private val packageIndexCache: CaIdeProjectPackageIndexCache,
+    private val contextualModule: CaModule?,
 ) : CangJieDeclarationProvider {
     private val psiManager: PsiManager = PsiManager.getInstance(project)
     private val providerByFile = ConcurrentHashMap<VirtualFile, CangJieFileBasedDeclarationProvider>()
 
     private fun canUseStubIndex(): Boolean = !DumbService.isDumb(project)
+
+    /**
+     * 补全副本可以沿用原文件的 VFS 路径，但它仍属于独立游离模块。
+     * 源码模块的声明查询必须按 PSI 的真实模块归属筛选内存文件，不能仅以路径作用域接纳副本。
+     */
+    private fun isNonPhysicalFileInScope(file: CjFile): Boolean {
+        if (!file.isValid) return false
+        val virtualFile = file.virtualFile
+        if (virtualFile != null && !scope.contains(virtualFile)) return false
+        return contextualModule == null ||
+            CaModuleProvider.getModule(project, file, useSiteModule = contextualModule) == contextualModule
+    }
 
     private fun providerForPhysicalFile(virtualFile: VirtualFile): CangJieFileBasedDeclarationProvider? {
         if (!virtualFile.isValid || !scope.contains(virtualFile)) return null
@@ -132,9 +146,7 @@ private class CaIdeIndexedSourceDeclarationProvider(
             providerForPhysicalFile(vf)?.let(result::add)
         }
         for (file in snapshot.nonPhysicalFiles) {
-            if (!file.isValid) continue
-            val vf = file.virtualFile
-            if ((vf == null || scope.contains(vf)) && file.packageFqName == packageFqName) {
+            if (isNonPhysicalFileInScope(file) && file.packageFqName == packageFqName) {
                 result.add(CangJieFileBasedDeclarationProvider(file))
             }
         }
@@ -149,9 +161,7 @@ private class CaIdeIndexedSourceDeclarationProvider(
             providerForPhysicalFile(vf)?.let(result::add)
         }
         for (file in snapshot.nonPhysicalFiles) {
-            if (!file.isValid) continue
-            val vf = file.virtualFile
-            if (vf == null || scope.contains(vf)) {
+            if (isNonPhysicalFileInScope(file)) {
                 result.add(CangJieFileBasedDeclarationProvider(file))
             }
         }
@@ -166,9 +176,7 @@ private class CaIdeIndexedSourceDeclarationProvider(
             providerForPhysicalFile(vf)?.let(result::add)
         }
         for (file in extendSnapshot.extendNonPhysicalFiles) {
-            if (!file.isValid) continue
-            val vf = file.virtualFile
-            if (vf == null || scope.contains(vf)) {
+            if (isNonPhysicalFileInScope(file)) {
                 result.add(CangJieFileBasedDeclarationProvider(file))
             }
         }
@@ -180,8 +188,7 @@ private class CaIdeIndexedSourceDeclarationProvider(
         if (files.isEmpty()) return emptyList()
         val result = ArrayList<CangJieFileBasedDeclarationProvider>(files.size)
         for (file in files) {
-            val vf = file.virtualFile
-            if (vf == null || scope.contains(vf)) {
+            if (isNonPhysicalFileInScope(file)) {
                 result.add(CangJieFileBasedDeclarationProvider(file))
             }
         }
@@ -447,9 +454,7 @@ private class CaIdeIndexedSourceDeclarationProvider(
             }
         }
         for (file in snapshot.nonPhysicalFiles) {
-            if (!file.isValid) continue
-            val vf = file.virtualFile
-            if (vf == null || scope.contains(vf)) {
+            if (isNonPhysicalFileInScope(file)) {
                 val pkg = file.packageFqName
                 if (pkg == packageFqName || (includeSubpackages && pkg.startsWith(packageFqName))) {
                     candidates.add(CangJieFileBasedDeclarationProvider(file))
@@ -478,9 +483,7 @@ private class CaIdeIndexedSourceDeclarationProvider(
             }
         }
         for (file in snapshot.nonPhysicalFiles) {
-            if (!file.isValid) continue
-            val vf = file.virtualFile
-            if (vf == null || scope.contains(vf)) {
+            if (isNonPhysicalFileInScope(file)) {
                 result.add(file.packageFqName.asString())
             }
         }

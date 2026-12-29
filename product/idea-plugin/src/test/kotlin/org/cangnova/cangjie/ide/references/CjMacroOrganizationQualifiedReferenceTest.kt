@@ -13,6 +13,7 @@ import com.intellij.psi.search.searches.ReferencesSearch
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.testFramework.PlatformTestUtil
 import org.cangnova.cangjie.idea.references.mainReference
+import org.cangnova.cangjie.ide.completion.completeAfterAnalysisReady
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjMacroDeclaration
 import org.cangnova.cangjie.psi.CjMacroExpression
@@ -286,7 +287,7 @@ class CjMacroOrganizationQualifiedReferenceTest : CangJieLightCodeInsightFixture
             "package consumer\nfunc use() { @Bu<caret>(42) }",
         )
 
-        myFixture.completeBasic()
+        myFixture.completeAfterAnalysisReady()
         val lookup = assertNotNull(LookupManager.getInstance(project).activeLookup)
         val selected = lookup.items.single { item ->
             if (item.lookupString != "Build") return@single false
