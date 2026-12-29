@@ -1,6 +1,8 @@
 # 前端平台发布集
 
-宿主以 `platformVersion=261/262/263` 选择同名 Gradle profile，默认消费 `1.2.0-ij<branch>` 完整 Maven 发布集。这个目标版本须由主仓库先发布所有 JAR/POM、校验远端内容，最后发布 `cangjie-frontend-ide-release` 的 `.properties` 完成契约。切换正式发布指针前，必须通过对应平台产品测试和 Plugin Verifier。
+宿主以 `platformVersion=261/262/263` 选择同名 Gradle profile，默认消费 `1.2.0-r1-ij<branch>` 完整 Maven 发布集。这个目标版本须由主仓库先发布所有 JAR/POM、校验远端内容，最后发布 `cangjie-frontend-ide-release` 的 `.properties` 完成契约。切换正式发布指针前，必须通过对应平台产品测试和 Plugin Verifier。
+
+主仓普通 `1.2.0` 与原平台集 `1.2.0-ij<branch>` 已正式发布。插件完整门禁发现类型修复在后台取消重试时反复创建表达式片段，修复使用独立平台修订 `1.2.0-r1-ij<branch>`，保留已有不可变坐标。插件正式基础版本仍为 `2.2.0`。主仓现有发布入口以 `idePlatformOnly=true` 独立处理平台集，`publishIde=false` 执行完整三平台验收，`publishIde=true` 在验收通过后上传；关联运行编号必须来自实际上传完成契约的运行。
 
 三个平台共用 Kotlin 2.4.21 编译器和语言/API 2.3。261 使用 JDK/JVM 21，262/263 使用 JDK/JVM 25，以读取 SDK 的 Java 25 类并内联同目标的公共 API；主仓前端集与宿主目标必须一致。Kotlin 标准库和协程 core 使用对应 SDK 的版本，生产插件依靠 IDE 提供这些运行库。
 
@@ -19,7 +21,7 @@ SDK 可执行文件有效性与标准库完整性分别判定。缺失标准库�
 同时触发两仓正式发布时，为宿主 `Release` 填写主仓 `publish-github-packages` 的 `frontendReleaseRunId`。宿主会先等待三平台 Maven 完成契约，并核对平台、SDK、版本及关联运行的 `buildId`，再执行完整发布集校验、产品测试及 Marketplace 发布。完成契约缺失时，插件发布门禁等待至超时并停止。
 
 ```powershell
-.\gradlew-queue.bat validateFrontendReleaseSet buildPlugin -PplatformVersion=262 -PcangjieFrontendVersion=1.2.0-ij262 -PcangjieLocalRepository=D:/code/intellij/cangjie/build/ide-acceptance/maven --no-configuration-cache
+.\gradlew-queue.bat validateFrontendReleaseSet buildPlugin -PplatformVersion=262 '-PcangjieFrontendVersion=1.2.0-r1-ij262' '-PcangjieLocalRepository=D:/code/intellij/cangjie/build/ide-acceptance/maven' --no-configuration-cache
 ```
 
 本地 Maven 验收仍需现有 Packages 凭据配置。独立 checkout 可以使用自身 `gradlew` 单进程构建；前端依赖仅从 Maven 获取，不能 includeBuild 相邻主仓源码。构建、测试和打包前验证全部八个生产门面、两个测试门面及完成契约；平台、SDK、身份或摘要不一致直接失败。
