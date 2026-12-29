@@ -12,6 +12,8 @@ Linux 全量发布门禁还安装官方固定 SDK 1.1.3 与 stdx 1.1.3.1，校�
 
 宏测试的发布屏障必须在 EDT 写动作内执行，等待构造、取消和刷新时必须允许派发该写动作。产品 quick-fix 的 fixture 高亮在真实宏构造和刷新完成后执行，保留平台禁止高亮期间修改 dirty scope 的断言。
 
+真实 SDK 进程测试也必须通过平台 fixture 初始化 IntelliJ Application，SDK 环境构造与资源服务不能在普通 JVM 测试中直接调用。完整发布测试在每个 runner 上用单个 Gradle worker 串行执行各模块，编译器使用同一进程，保留所有测试和失败门禁。
+
 同时触发两仓正式发布时，为宿主 `Release` 填写主仓 `publish-github-packages` 的 `frontendReleaseRunId`。宿主会先等待三平台 Maven 完成契约，并核对平台、SDK、版本及关联运行的 `buildId`，再执行完整发布集校验、产品测试及 Marketplace 发布。完成契约缺失时，插件发布门禁等待至超时并停止。
 
 ```powershell

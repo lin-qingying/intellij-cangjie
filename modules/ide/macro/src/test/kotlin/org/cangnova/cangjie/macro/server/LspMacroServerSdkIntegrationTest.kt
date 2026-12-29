@@ -2,16 +2,18 @@ package org.cangnova.cangjie.macro.server
 
 import org.cangnova.cangjie.macro.server.protocol.MacroMsgCodec
 import org.cangnova.cangjie.toolchain.api.CjSdk
+import org.cangnova.cangjie.test.CangJieLightPlatformCodeInsightFixtureTestCase
 import org.junit.Assume.assumeTrue
 import java.nio.file.Files
 import java.nio.file.Path
-import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class LspMacroServerSdkIntegrationTest {
-    @Test
-    fun compilesDebugMacroAndRecursivelyExecutesItThroughTheSdkServer() {
+/** 真实 SDK 环境读取依赖 IntelliJ Application；进程编译及通信在测试后台线程执行。 */
+class LspMacroServerSdkIntegrationTest : CangJieLightPlatformCodeInsightFixtureTestCase() {
+    override fun runInDispatchThread(): Boolean = false
+
+    fun testCompilesDebugMacroAndRecursivelyExecutesItThroughTheSdkServer() {
         val sdkHome = System.getenv("CANGJIE_HOME")?.let(Path::of)
         val executableSuffix = if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
             ".exe"
