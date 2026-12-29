@@ -9,7 +9,7 @@
 | `PluginManagerCore.getPlugin` | `PluginAware` 注入的唯一所属插件描述符；`CangJiePluginRuntime` 扩展提供版本与安装目录 | 实际产品描述符与注入值逐项匹配 |
 | `PluginManagerCore.isUnitTestMode` | `Application.isUnitTestMode` | 全量产品、后台高亮与通知测试 |
 | `WorkspaceModelTopics.CHANGED` | 项目作用域订阅 `WorkspaceModel.eventLog`，保留外部实体过滤和写动作失效协议 | 外部库、模块依赖变化及退出 dumb mode 的会话恢复 |
-| `Logger.shouldRethrow` | `rethrowControlFlowException` | 原始取消/控制流异常身份与 visitor 后续复用 |
+| `Logger.shouldRethrow`；261 中仍为内部 API 的 `LoggerKt.rethrowControlFlowException` | 公共 `ControlFlowException`、JDK `CancellationException` 与 `ExceptionUtilRt.addRethrownStackAsSuppressed` | 原始取消/控制流异常身份、实际重新抛出位置与 visitor 后续复用 |
 | `psiDocumentationTargets` 与 `SingleTargetElementInfo` | 公开 `DOCUMENTATION_TARGETS` 动作数据键与 `CustomizedDataContext.withSnapshot` 创建原始平台 target；宿主只提供已选中 PSI 的请求上下文 | 指针、图片、外部文档、文件属性、主题/位置/容器和二进制文档 |
 | `UnixProcessManager.sendSignal` | 公开进程 API 执行系统 `/bin/kill`，保留 0/-1 返回协议 | Linux 真实子进程 TERM/INT/STOP/CONT、非法信号；Windows 原有不支持合同 |
 

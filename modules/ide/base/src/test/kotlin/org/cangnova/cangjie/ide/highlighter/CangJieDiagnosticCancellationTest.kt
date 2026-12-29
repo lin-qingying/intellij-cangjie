@@ -17,12 +17,14 @@ class CangJieDiagnosticCancellationTest : CangJieLightPlatformCodeInsightFixture
         val file = myFixture.addFileToProject("cancellation.cj", "package cancellation\nfunc run(): Unit {}")
         val visitor = CangJieDiagnosticHighlightVisitor()
         for (cancellation in listOf(ProcessCanceledException(), CancellationException("test cancellation"), TestControlFlowException())) {
+            val suppressedBefore = cancellation.suppressed.size
             val failure = assertFails {
                 allowAnalysisOnEdt {
                     visitor.analyze(file, true, HighlightInfoHolder(file), Runnable { throw cancellation })
                 }
             }
             assertSame(cancellation, failure, "平台控制流异常必须保持原始身份")
+            assertTrue(cancellation.suppressed.size > suppressedBefore, "重新抛出必须保留实际 visitor 的栈位置")
             var executed = false
             assertTrue(allowAnalysisOnEdt {
                 visitor.analyze(file, true, HighlightInfoHolder(file), Runnable { executed = true })
