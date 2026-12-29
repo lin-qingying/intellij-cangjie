@@ -21,6 +21,7 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.util.Ref
 import com.intellij.psi.PsiFile
 import com.intellij.testFramework.LightProjectDescriptor
+import com.intellij.testFramework.IndexingTestUtil
 import com.intellij.testFramework.RunAll
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import org.cangnova.cangjie.lang.CangJieFileType
@@ -50,6 +51,8 @@ abstract class CangJieLightPlatformCodeInsightFixtureTestCase : BasePlatformTest
         super.setUp()
         ensureCangJieParserDefinitionRegistered()
         vfsDisposable = CangJieTestUtils.allowProjectRootAccess(this)
+        // descriptor 注册工具链后，根索引及 PSI provider 必须稳定，再进入测试的源码分析。
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
     }
 
     override fun getProjectDescriptor(): LightProjectDescriptor = CangJieLightProjectDescriptor.INSTANCE
