@@ -189,7 +189,9 @@ jobs:
         with:
           repository: lin-qingying/cangjie
           ref: 5e66298e193098a9a6a6def2dcb4f85c11b9f734
-          sparse-checkout: cfir/cfir-serialization/testResources
+          sparse-checkout: |
+            cfir/cfir-serialization/testResources
+            .github/actions/setup-cangjie-sdk
           persist-credentials: false
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -207,6 +209,21 @@ jobs:
 
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
+
+      - name: Set up complete official SDK for full tests
+        uses: ./.github/actions/setup-cangjie-sdk
+        with:
+          version: '1.1.3'
+          cjc-version: '1.1.3'
+          package: cangjie-sdk-linux-x64-1.1.3.tar.gz
+          archive-type: tar.gz
+          url: 'https://cangjie-lang.cn/v1/files/auth/downLoad?nsId=142267&fileName=cangjie-sdk-linux-x64-1.1.3.tar.gz&objectKey=6a19349d21f5a8178d6fd22b'
+          sha256: 2b68905afc466e665ae181595c63f96c18d75fd2c1fb6c6f0cb64e179c28d61a
+          components: 'cjc,stdlib,macro-server,macro-runtime,cjpm'
+          required-components: 'cjc,stdlib,macro-server,macro-runtime,cjpm'
+
+      - name: Set up matching official stdx for full tests
+        uses: ./intellij-ide/.github/actions/setup-acceptance-stdx
 
       - name: Run full test suite
         env:

@@ -4,6 +4,10 @@ import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.codeInsight.daemon.impl.HighlightInfoType
 import com.intellij.codeInsight.daemon.impl.HighlightVisitor
 import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.WriteAction
+import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.psi.util.PsiModificationTracker
@@ -328,7 +332,7 @@ class CangJiePostAnalysisSemanticHighlightingTest : CangJieLightPlatformCodeInsi
             override fun readAccess(): MacroConstructionReadAccess = object : MacroConstructionReadAccess {
                 override fun <T> compute(action: () -> T): T = ReadAction.compute<T, RuntimeException> { action() }
             }
-            override fun barrier(): MacroExpansionBarrier = DirectMacroExpansionBarrier
+            override fun barrier(): MacroExpansionBarrier = IntelliJTestMacroExpansionBarrier
             override fun compilerConfiguration(
                 module: org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule,
                 roots: ModuleRoots,
@@ -419,7 +423,17 @@ class CangJiePostAnalysisSemanticHighlightingTest : CangJieLightPlatformCodeInsi
                 analyze(myFixture.file as CjFile) { assertIs<CaSourceModule>(useSiteModule) }
             }
             myFixture.doHighlighting()
-            val routingFinished = macroResolutionFinished.await(30, TimeUnit.SECONDS)
+            // 后台构造通过 EDT 写动作发布；等待时必须派发该动作，遵守生产发布协议。
+            if (ApplicationManager.getApplication().isDispatchThread) {
+                PlatformTestUtil.waitWithEventsDispatching(
+                    { "Waiting for macro semantic routing and publication" },
+                    { macroResolutionFinished.count == 0L },
+                    30,
+                )
+            } else {
+                macroResolutionFinished.await(30, TimeUnit.SECONDS)
+            }
+            val routingFinished = macroResolutionFinished.count == 0L
             if (!routingFinished) {
                 // 保存超时瞬间的真实工作线程，不能用延长等待或人工回调代替构造完成。
                 Thread.getAllStackTraces().entries.sortedBy { it.key.name }.forEach { (thread, stack) ->
@@ -1489,6 +1503,14 @@ class CangJiePostAnalysisSemanticHighlightingTest : CangJieLightPlatformCodeInsi
     }
 }
 
-private object DirectMacroExpansionBarrier : MacroExpansionBarrier {
-    override fun <T> publish(block: () -> T): T? = block()
+/** 测试与生产环境使用相同的 EDT 写入发布协议。 */
+private object IntelliJTestMacroExpansionBarrier : MacroExpansionBarrier {
+    override fun <T> publish(block: () -> T): T? {
+        var result: T? = null
+        ApplicationManager.getApplication().invokeAndWait(
+            Runnable { result = WriteAction.compute<T?, RuntimeException> { block() } },
+            ModalityState.defaultModalityState(),
+        )
+        return result
+    }
 }

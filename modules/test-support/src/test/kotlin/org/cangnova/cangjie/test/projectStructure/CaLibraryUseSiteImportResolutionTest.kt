@@ -404,6 +404,9 @@ class CaLibraryUseSiteImportResolutionTest : AbstractCangJieAnalysisStructureTes
             sourcesRoot = createLocalDirectory(sourceRoot),
         )
 
+        // 先让真实库索引完成，再验证库源码 use-site 的解析范围与正反对照。
+        com.intellij.testFramework.IndexingTestUtil.waitUntilIndexesAreReady(project)
+
         val sourceFile = requireNotNull(createLocalDirectory(sourceRoot).findFileByRelativePath("$name/lib.cj")) {
             "无法在库 `$name` 的源码根下定位 `$name/lib.cj`。"
         }

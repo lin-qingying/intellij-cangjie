@@ -172,6 +172,7 @@ import org.junit.Assume.assumeTrue
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Callable
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JButton
@@ -222,7 +223,7 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         val oldSession = runProjectStructureReadAction {
             sessionCache.getSession(caModule) as LLCfirResolvableModuleSession
         }
-        MacroSemanticExpansionService.getInstance(project).awaitIdle(caModule)
+        awaitMacroConstructionIdle(caModule)
         val expression = runProjectStructureReadAction {
             PsiTreeUtil.findChildrenOfType(file, CjSimpleNameExpression::class.java).single { it.referencedName == "missing" }
         }
@@ -258,7 +259,7 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             sessionCache.getSession(caModule) as LLCfirResolvableModuleSession
         }
         assertNotSame(oldSession, freshSession, "不能以 upper cache 或新 Ca token 代替新 LL 对象。")
-        MacroSemanticExpansionService.getInstance(project).awaitIdle(caModule)
+        awaitMacroConstructionIdle(caModule)
         assertEquals(psiVersion, PsiModificationTracker.getInstance(project).modificationCount)
         assertTrue(analyzeOffEdt { probe.multiResolve(false).isEmpty() })
         assertTrue(analyzeOffEdt { probe.multiResolve(false).isEmpty() })
@@ -1017,7 +1018,7 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             LLCfirSessionCache.getInstance(project).getSession(caSourceModule) as LLCfirResolvableModuleSession
         }
         assertTrue(
-            constructionEntered.await(60, TimeUnit.SECONDS),
+            awaitConstructionSignal(constructionEntered, "构造进入 expand"),
             "构造必须进入 expand，才能验证在途取消",
         )
 
@@ -1029,7 +1030,7 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         }
         assertFalse(session.isValid, "失效后 session 不能保持有效。")
         assertTrue(
-            abandoned.await(60, TimeUnit.SECONDS),
+            awaitConstructionSignal(abandoned, "失效构造报告 onAbandoned"),
             "在途构造被取消时必须调用 onAbandoned，否则宿主会永久等待",
         )
         assertTrue(
@@ -2515,6 +2516,19 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         return result.get()
     }
 
+    /** EDT 等待后台构造时仍派发写入屏障，保持真实 session 发布与取消协议。 */
+    private fun awaitConstructionSignal(signal: CountDownLatch, description: String): Boolean {
+        if (ApplicationManager.getApplication().isDispatchThread) {
+            PlatformTestUtil.waitWithEventsDispatching(
+                { "Waiting for $description" },
+                { signal.count == 0L },
+                60,
+            )
+            return signal.count == 0L
+        }
+        return signal.await(60, TimeUnit.SECONDS)
+    }
+
     private fun awaitMacroSemanticSnapshot(
         session: LLCfirResolvableModuleSession,
         timeoutSeconds: Long = 20,
@@ -2546,9 +2560,15 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
     private fun awaitNoMacroSemanticSnapshot(session: LLCfirResolvableModuleSession) {
         val module = session.caModule as? CaSourceModule
             ?: error("宏语义快照只在源码模块上构造")
-        org.cangnova.cangjie.analysis.macro.expansion.MacroSemanticExpansionService
-            .getInstance(project)
-            .awaitIdle(module)
+        awaitMacroConstructionIdle(module)
+    }
+
+    /** 等待服务真正空闲时不能占住它的 EDT 发布线程。 */
+    private fun awaitMacroConstructionIdle(module: CaSourceModule) {
+        val completion = ApplicationManager.getApplication().executeOnPooledThread(Callable {
+            MacroSemanticExpansionService.getInstance(project).awaitIdle(module)
+        })
+        PlatformTestUtil.waitForFuture(completion, TimeUnit.SECONDS.toMillis(30))
     }
 
     private fun awaitSessionInvalidation(

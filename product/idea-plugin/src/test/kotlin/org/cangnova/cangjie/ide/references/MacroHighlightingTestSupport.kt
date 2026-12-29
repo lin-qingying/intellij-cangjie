@@ -7,11 +7,13 @@ package org.cangnova.cangjie.ide.references
 
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.testFramework.PlatformTestUtil
+import com.intellij.testFramework.IndexingTestUtil
 import org.cangnova.cangjie.analysis.api.projectStructure.CaModuleProvider
 import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirResolvableModuleSession
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionCache
 import org.cangnova.cangjie.macro.analysis.MacroSemanticHighlightingRefreshService
+import org.cangnova.cangjie.analysis.macro.expansion.MacroSemanticExpansionService
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.utils.runReadActionInSmartMode
 import java.util.concurrent.Callable
@@ -23,6 +25,8 @@ import java.util.concurrent.TimeUnit
  */
 internal fun awaitMacroSnapshotRefresh(file: CjFile) {
     val project = file.project
+    // 根索引完成会失效源码 session；必须先完成索引，再取得本次实际高亮使用的 session。
+    IndexingTestUtil.waitUntilIndexesAreReady(project)
     val sessionFuture = ApplicationManager.getApplication().executeOnPooledThread(
         Callable {
             project.runReadActionInSmartMode {
@@ -34,4 +38,8 @@ internal fun awaitMacroSnapshotRefresh(file: CjFile) {
     val session = PlatformTestUtil.waitForFuture(sessionFuture, TimeUnit.SECONDS.toMillis(30))
     val completion = MacroSemanticHighlightingRefreshService.getInstance(project).refreshCompletion(session)
     PlatformTestUtil.waitForFuture(completion, TimeUnit.SECONDS.toMillis(30))
+    val idle = ApplicationManager.getApplication().executeOnPooledThread(Callable {
+        MacroSemanticExpansionService.getInstance(project).awaitIdle(session.caModule as CaSourceModule)
+    })
+    PlatformTestUtil.waitForFuture(idle, TimeUnit.SECONDS.toMillis(30))
 }

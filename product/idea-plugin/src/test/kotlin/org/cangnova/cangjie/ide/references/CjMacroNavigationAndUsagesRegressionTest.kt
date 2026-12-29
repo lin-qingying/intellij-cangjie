@@ -31,6 +31,7 @@ import org.cangnova.cangjie.utils.runReadActionInSmartMode
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Callable
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -121,11 +122,13 @@ class CjMacroNavigationAndUsagesRegressionTest : AbstractCangJieAnalysisStructur
     }
 
     fun testMacroNavigationFindUsagesAndUnusedWithMacroBuildCjoAndRealSdk() {
-        val sdkPath = Path.of("C:/Users/lin17/.cangjie/sdks/cangjie-sdk-windows-x64-1.0.5/cangjie")
+        val sdkPath = Path.of(requireNotNull(System.getenv("CANGJIE_HOME")?.takeIf(String::isNotBlank)) {
+            "真实宏导航测试需要 CANGJIE_HOME 指向完整官方 SDK"
+        }).toAbsolutePath().normalize()
         val registry = CjSdkRegistry.getInstance()
         val existingSdk = registry.getSdkByPath(sdkPath)
         val registeredSdk = existingSdk ?: registry.registerSdkPath(sdkPath)
-        assertNotNull(registeredSdk, "1.0.5 SDK must be valid")
+        assertNotNull(registeredSdk, "Configured official SDK must be valid: $sdkPath")
         CjProjectSdkConfig.getInstance(project).setProjectSdkId(registeredSdk.id)
 
         try {
@@ -173,7 +176,7 @@ class CjMacroNavigationAndUsagesRegressionTest : AbstractCangJieAnalysisStructur
             val stdlibVFile = assertNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(stdlibDir))
             ApplicationManager.getApplication().runWriteAction {
                 val table = LibraryTablesRegistrar.getInstance().getLibraryTable(project)
-                val lib = table.createLibrary("stdlib-1.0.5-test")
+                val lib = table.createLibrary("stdlib-real-sdk-test")
                 val model = lib.modifiableModel
                 model.addRoot(stdlibVFile, OrderRootType.CLASSES)
                 model.commit()
@@ -181,13 +184,28 @@ class CjMacroNavigationAndUsagesRegressionTest : AbstractCangJieAnalysisStructur
             }
 
             val sourceRootPath = Path.of(ModuleRootManager.getInstance(module).sourceRoots.single().path)
-            val sampleCjo = Path.of(
-                "D:/code/intellij/cangjie/intellij-ide/build/cjprobe526live/src/.macro-build/cjprobe526live_macros/2KlOvArsP2rgbzv4f1v9k509MTffdCnT6pe2f1pIiLI/cjprobe526live.macros.cjo",
-            )
-            assertTrue(Files.isRegularFile(sampleCjo))
             val targetCjo = sourceRootPath.resolve(".macro-build/cjprobe526live_macros/hash1/cjprobe526live.macros.cjo")
             Files.createDirectories(targetCjo.parent)
-            Files.copy(sampleCjo, targetCjo)
+            // 使用本测试的宏源码生成真实 CJO，消除开发机预构建文件依赖。
+            val compiler = ProcessBuilder(
+                registeredSdk.getExecutable("cjc").toString(),
+                "-p", sourceRootPath.resolve("macros").toString(),
+                "--compile-macro", "-o", targetCjo.parent.toString(),
+            ).apply {
+                directory(targetCjo.parent.toFile())
+                redirectErrorStream(true)
+                environment().putAll(registeredSdk.getEnvironment())
+            }.start()
+            val output = CompletableFuture.supplyAsync {
+                compiler.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }
+            if (!compiler.waitFor(60, TimeUnit.SECONDS)) {
+                compiler.destroyForcibly()
+                assertTrue(compiler.waitFor(5, TimeUnit.SECONDS), "超时的宏编译器必须终止")
+                error("宏导航测试编译 CJO 超时：${output.get(5, TimeUnit.SECONDS)}")
+            }
+            assertEquals(0, compiler.exitValue(), "宏源码编译失败：${output.get(5, TimeUnit.SECONDS)}")
+            assertTrue(Files.isRegularFile(targetCjo), "cjc 必须生成导航测试需要的 $targetCjo")
             LocalFileSystem.getInstance().refreshAndFindFileByNioFile(targetCjo)
             ModuleRootManager.getInstance(module).sourceRoots.single().refresh(false, true)
             IndexingTestUtil.waitUntilIndexesAreReady(project)

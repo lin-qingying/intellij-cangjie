@@ -5,6 +5,8 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.runReadAction
 import com.intellij.testFramework.LightProjectDescriptor
 import com.intellij.testFramework.IndexingTestUtil
+import com.intellij.codeInsight.daemon.impl.HighlightInfo
+import org.cangnova.cangjie.ide.references.awaitMacroSnapshotRefresh
 import org.cangnova.cangjie.analysis.api.analyze
 import org.cangnova.cangjie.analysis.api.components.CaDiagnosticCheckerFilter
 import org.cangnova.cangjie.analysis.api.symbols.name
@@ -45,7 +47,7 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
             }
             """.trimIndent(),
         )
-        assertTrue(myFixture.doHighlighting(HighlightSeverity.ERROR).isNotEmpty(), "未解析赋值必须先实际高亮")
+        assertTrue(highlightErrors().isNotEmpty(), "未解析赋值必须先实际高亮")
         val intentions = myFixture.availableIntentions
         val texts = intentions.map { it.text }
         assertFalse("Rename reference to 'marker'" in texts, "不可变 let 不能作为写位置修复，actual=$texts")
@@ -53,7 +55,7 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
         assertEquals(1, actions.size, "赋值必须提供合法 var 修复，actual=$texts")
         myFixture.launchAction(actions.single())
         assertTrue(myFixture.file.text.contains("writable = 1"), "修复必须保留完整赋值，actual=${myFixture.file.text}")
-        val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
+        val errors = highlightErrors()
         assertTrue(errors.isEmpty(), "写位置修复后不得遗留错误，actual=${errors.map { it.description }}")
     }
 
@@ -89,7 +91,7 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
             }
         }.get()
         assertTrue(indexed, "测试必须先证明顶层 missing 已进入真实源码索引")
-        assertTrue(myFixture.doHighlighting(HighlightSeverity.ERROR).isNotEmpty(), "未解析成员必须先实际高亮")
+        assertTrue(highlightErrors().isNotEmpty(), "未解析成员必须先实际高亮")
         val texts = myFixture.availableIntentions.map { it.text }
         assertFalse("Add import 'lib.missing'" in texts, "顶层 import 不能修复接收者成员访问，actual=$texts")
     }
@@ -111,7 +113,7 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
             }
             """.trimIndent(),
         )
-        assertTrue(myFixture.doHighlighting(HighlightSeverity.ERROR).isNotEmpty(), "未解析调用必须先实际高亮")
+        assertTrue(highlightErrors().isNotEmpty(), "未解析调用必须先实际高亮")
         val intentions = myFixture.availableIntentions
         val texts = intentions.map { it.text }
         assertTrue("Rename reference to 'takeInt'" in texts, "Int64 形参候选必须实际可用，actual=$texts")
@@ -120,7 +122,7 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
         assertEquals(1, actions.size, "当前实参必须使泛型 id 成为合法修复，actual=$texts")
         myFixture.launchAction(actions.single())
         assertTrue(myFixture.file.text.contains("return id(1)"), "必须实际改为泛型函数调用，actual=${myFixture.file.text}")
-        val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
+        val errors = highlightErrors()
         assertTrue(errors.isEmpty(), "泛型 rename 执行后实参与返回类型必须合法，actual=${errors.map { it.description }}")
     }
 
@@ -141,7 +143,7 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
             }
             """.trimIndent(),
         )
-        assertTrue(myFixture.doHighlighting(HighlightSeverity.ERROR).isNotEmpty(), "未解析静态成员必须先实际高亮")
+        assertTrue(highlightErrors().isNotEmpty(), "未解析静态成员必须先实际高亮")
         val intentions = myFixture.availableIntentions
         val texts = intentions.map { it.text }
         assertFalse("Rename reference to 'instanceValue'" in texts, "类型接收者不能提供实例字段，actual=$texts")
@@ -149,7 +151,7 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
         assertEquals(1, actions.size, "类型接收者必须提供真实静态字段，actual=$texts")
         myFixture.launchAction(actions.single())
         assertTrue(myFixture.file.text.contains("return Box.staticValue"), "修复必须保留类型接收者，actual=${myFixture.file.text}")
-        val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
+        val errors = highlightErrors()
         assertTrue(errors.isEmpty(), "静态 rename 执行后不得遗留错误，actual=${errors.map { it.description }}")
     }
 
@@ -167,7 +169,7 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
             }
             """.trimIndent(),
         )
-        assertTrue(myFixture.doHighlighting(HighlightSeverity.ERROR).isNotEmpty(), "未解析引用必须先实际高亮")
+        assertTrue(highlightErrors().isNotEmpty(), "未解析引用必须先实际高亮")
         val intentions = myFixture.availableIntentions
         val texts = intentions.map { it.text }
         assertFalse("Rename reference to 'wrongType'" in texts, "Bool 变量不能修复 Int64 返回位置，actual=$texts")
@@ -175,7 +177,7 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
         assertEquals(1, actions.size, "真实局部变量必须提供 rename 意图，actual=$texts")
         myFixture.launchAction(actions.single())
         assertTrue(myFixture.file.text.contains("return marker"), "rename 必须实际替换引用，actual=${myFixture.file.text}")
-        val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
+        val errors = highlightErrors()
         assertTrue(errors.isEmpty(), "rename 执行后不得遗留或新增错误，actual=${errors.map { it.description }}")
     }
 
@@ -201,13 +203,13 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
             }
             """.trimIndent(),
         )
-        assertTrue(myFixture.doHighlighting(HighlightSeverity.ERROR).isNotEmpty(), "未导入函数必须先实际高亮")
+        assertTrue(highlightErrors().isNotEmpty(), "未导入函数必须先实际高亮")
         val intentions = myFixture.availableIntentions
         val actions = intentions.filter { it.text == "Add import 'lib.helper'" }
         assertEquals(1, actions.size, "真实索引必须为公开 helper 函数提供导入意图，actual=${intentions.map { it.text }}")
         myFixture.launchAction(actions.single())
         assertTrue(myFixture.file.text.contains("import lib.helper"), "导入动作必须实际写入文件，actual=${myFixture.file.text}")
-        val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
+        val errors = highlightErrors()
         assertTrue(errors.isEmpty(), "添加真实 import 后调用必须正常解析，actual=${errors.map { it.description }}")
     }
 
@@ -223,14 +225,14 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
             }
             """.trimIndent(),
         )
-        val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
+        val errors = highlightErrors()
         assertTrue(errors.isNotEmpty(), "不兼容的真实尾值必须产生类型诊断")
         val intentions = myFixture.availableIntentions
         val actions = intentions.filter { it.text == "Change return type to 'Bool'" }
         assertEquals(1, actions.size, "Alt+Enter 必须识别隐式返回目标，actual=${intentions.map { it.text }}")
         myFixture.launchAction(actions.single())
         assertTrue(myFixture.file.text.contains("func value(): Bool"), "必须修改实际函数返回类型，actual=${myFixture.file.text}")
-        val remainingErrors = myFixture.doHighlighting(HighlightSeverity.ERROR)
+        val remainingErrors = highlightErrors()
         assertTrue(remainingErrors.isEmpty(), "执行尾值类型修复后必须移除错误，actual=${remainingErrors.map { it.description }}")
     }
 
@@ -295,7 +297,7 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
             }
             """.trimIndent(),
         )
-        assertTrue(myFixture.doHighlighting(HighlightSeverity.ERROR).isNotEmpty(), "main 返回 Bool 必须实际诊断")
+        assertTrue(highlightErrors().isNotEmpty(), "main 返回 Bool 必须实际诊断")
         val texts = myFixture.availableIntentions.map { it.text }
         assertFalse(texts.any { it.startsWith("Change return type") }, "main 不能提供改为 Bool 的签名修复，actual=$texts")
     }
@@ -315,15 +317,21 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
             }
             """.trimIndent(),
         )
-        assertTrue(myFixture.doHighlighting(HighlightSeverity.ERROR).isNotEmpty(), "混合返回类型必须实际诊断")
+        assertTrue(highlightErrors().isNotEmpty(), "混合返回类型必须实际诊断")
         val texts = myFixture.availableIntentions.map { it.text }
         assertFalse(texts.any { it.startsWith("Change return type") }, "不能用当前 return 的类型替代整函数义务，actual=$texts")
+    }
+
+    /** 等待真实宏构造和刷新完成，再运行保持 dirty scope 不变的 fixture 高亮断言。 */
+    private fun highlightErrors(): List<HighlightInfo> {
+        awaitMacroSnapshotRefresh(myFixture.file as CjFile)
+        return myFixture.doHighlighting(HighlightSeverity.ERROR)
     }
 
     /** 验证产品描述符、高亮注册、普通意图呈现和 ModCommand 执行的完整通道。 */
     private fun assertRegisteredTypeFix(source: String, expectedAction: String, expectedDeclaration: String) {
         myFixture.configureByText("typeQuickFix.cj", source)
-        val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
+        val errors = highlightErrors()
         assertTrue(
             errors.any { it.description?.contains("CANNOT_CONVERT_LITERAL") == true },
             "必须先产生真实字面量转换诊断，actual=${errors.map { it.description }}",
@@ -333,7 +341,7 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
         assertEquals(1, actions.size, "Alt+Enter 必须呈现恰好一个目标修复，actual=${intentions.map { it.text }}")
         myFixture.launchAction(actions.single())
         assertTrue(myFixture.file.text.contains(expectedDeclaration), "修复必须实际修改目标声明，actual=${myFixture.file.text}")
-        val remainingErrors = myFixture.doHighlighting(HighlightSeverity.ERROR)
+        val remainingErrors = highlightErrors()
         assertTrue(remainingErrors.isEmpty(), "执行类型修复后不得遗留或新增错误，actual=${remainingErrors.map { it.description }}")
     }
 
@@ -357,7 +365,7 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
             "产品插件环境必须加载 codeinsight.quickfix.registrar 扩展。",
         )
 
-        val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
+        val errors = highlightErrors()
         assertTrue(
             errors.any { highlight -> highlight.description?.contains("ABSTRACT_MEMBER_NOT_IMPLEMENTED") == true },
             "抽象成员未实现时必须先产出 ABSTRACT_MEMBER_NOT_IMPLEMENTED 诊断，quick-fix 才有注册入口。",
@@ -392,7 +400,7 @@ class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase()
         )
 
         // lazy 修复不进入 availableIntentions（普通通道）；通过平台公开的 lazy 注册标志验证接线。
-        val highlightWithLazyFix = myFixture.doHighlighting(HighlightSeverity.ERROR).singleOrNull { highlight ->
+        val highlightWithLazyFix = highlightErrors().singleOrNull { highlight ->
             highlight.description?.contains("ABSTRACT_MEMBER_NOT_IMPLEMENTED") == true
         }
         assertNotNull(highlightWithLazyFix, "高亮必须包含 ABSTRACT_MEMBER_NOT_IMPLEMENTED 条目")

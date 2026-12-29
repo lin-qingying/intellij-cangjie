@@ -28,7 +28,8 @@ import com.intellij.openapi.util.SystemInfo
 import org.cangnova.cangjie.toolchain.CangJieSdkVersion
 import org.cangnova.cangjie.toolchain.env.CangJieEnv
 import java.nio.file.Path
-import kotlin.io.path.exists
+import java.nio.file.Files
+import kotlin.io.path.isRegularFile
 
 /**
  * 仓颉 SDK 信息
@@ -73,40 +74,25 @@ data class CjSdk(
     /**
      * 获取标准库路径
      *
-     * 标准库位于 {sdkHome}/modules/{platform} 目录
-     * platform 格式: {os}_{arch}_llvm
-     *
-     * 支持的平台:
-     * - windows_x86_64_llvm
-     * - linux_x86_64_llvm
-     * - linux_aarch64_llvm
-     * - darwin_x86_64_llvm (macOS Intel)
-     * - darwin_aarch64_llvm (macOS Apple Silicon)
+     * 以 SDK 安装内容中的 std.cjo 确定库根，保留发行包的 llvm / cjnative 目标目录。
+     * 单目标 SDK 的身份由发行包决定；多目标 SDK 只选择当前操作系统和架构的唯一目标。
+     * 同时支持标准库直接放在 modules 下的平铺发行布局，歧义和缺失必须明确报错。
      */
     val stdlibPath: Path
         get() {
             val modulesDir = homePath.resolve("modules")
-            val platform = detectPlatform()
-            val platformDir = modulesDir.resolve(platform)
-
-            // 如果平台特定目录存在，返回它；否则回退到 modules 目录
-            return if (platformDir.exists()) {
-                platformDir
-            } else {
-                modulesDir
+            if (modulesDir.resolve("std.cjo").isRegularFile()) return modulesDir
+            val roots = Files.list(modulesDir).use { entries ->
+                entries.filter { it.resolve("std.cjo").isRegularFile() }.toList()
             }
+            if (roots.size == 1) return roots.single()
+            val targetPrefix = "${detectOS()}_${detectArch()}_"
+            val matching = roots.filter { it.fileName.toString().startsWith(targetPrefix) }
+            require(matching.size == 1) {
+                "SDK $homePath 必须包含唯一标准库目标；当前目标=$targetPrefix，发行包库根=$roots"
+            }
+            return matching.single()
         }
-
-    /**
-     * 检测当前平台的标识符
-     *
-     * @return 平台标识符，格式: {os}_{arch}_llvm
-     */
-    private fun detectPlatform(): String {
-        val os = detectOS()
-        val arch = detectArch()
-        return "${os}_${arch}_llvm"
-    }
 
     /**
      * 检测操作系统

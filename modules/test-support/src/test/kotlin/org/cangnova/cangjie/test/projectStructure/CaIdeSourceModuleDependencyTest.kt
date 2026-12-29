@@ -15,6 +15,7 @@ package org.cangnova.cangjie.test.projectStructure
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.psi.PsiManager
+import com.intellij.testFramework.IndexingTestUtil
 import org.cangnova.cangjie.analysis.api.components.CaDiagnosticCheckerFilter
 import org.cangnova.cangjie.analysis.api.diagnostics.CaDiagnostic
 import org.cangnova.cangjie.analysis.api.diagnostics.getDefaultMessageWithFactoryName
@@ -124,6 +125,9 @@ class CaIdeSourceModuleDependencyTest : AbstractCangJieAnalysisStructureTest() {
             classesRoot = dependencyRoot,
             sourcesRoot = dependencySrcRoot,
         )
+
+        // 库源码依赖通过真实 StubIndex 查询，不能在新库尚未索引时创建并缓存解析 session。
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
 
         val mainFile = sourceFileOf(appModule, "app/main.cj") as CjFile
         val report = collectDiagnostics(mainFile)
