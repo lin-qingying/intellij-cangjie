@@ -28,6 +28,11 @@ on:
         required: true
         type: boolean
         default: false
+      frontendReleaseRunId:
+        description: '关联的主仓正式发布运行编号，填写后等待该运行成功再验收与发布插件'
+        required: false
+        type: string
+        default: ''
 
 concurrency:
   group: production-release
@@ -78,8 +83,54 @@ jobs:
             echo "- **Commit**: \`${GITHUB_SHA}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  gate-real-macro:
+  gate-frontend:
+    name: Gate - Frontend Release
     needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Wait for the associated frontend publication
+        env:
+          FRONTEND_RELEASE_RUN_ID: ${{ inputs.frontendReleaseRunId }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import time
+          import urllib.request
+
+          # 关联主仓的完成状态，完整工件身份仍由后续 validateFrontendReleaseSet 校验。
+          run_id = os.environ["FRONTEND_RELEASE_RUN_ID"].strip()
+          if not run_id:
+              print("未指定关联主仓运行，后续构建将按 profile 校验完整发布集。")
+              sys.exit(0)
+          if not run_id.isdecimal():
+              raise SystemExit("主仓发布运行编号必须是数字。")
+          endpoint = f"https://api.github.com/repos/lin-qingying/cangjie/actions/runs/{run_id}"
+          deadline = time.monotonic() + 175 * 60
+          while time.monotonic() < deadline:
+              request = urllib.request.Request(endpoint, headers={
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "cangjie-plugin-release",
+              })
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  run = json.load(response)
+              if run["workflow_id"] != 391479041:
+                  raise SystemExit("关联运行必须来自主仓 publish-github-packages 工作流。")
+              print(f"主仓运行 {run_id}: status={run['status']}, conclusion={run['conclusion']}", flush=True)
+              if run["status"] == "completed":
+                  if run["conclusion"] != "success":
+                      raise SystemExit("主仓发布失败，插件发布门禁停止。")
+                  break
+              time.sleep(120)
+          else:
+              raise SystemExit("等待主仓正式发布超时。")
+          PY
+
+  gate-real-macro:
+    needs: [prepare, gate-frontend]
     uses: ./.github/workflows/macro-acceptance.yml
     secrets: inherit
 
@@ -89,7 +140,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ['261', '262', '263']
-    needs: prepare
+    needs: [prepare, gate-frontend]
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -133,7 +184,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ['261', '262', '263']
-    needs: prepare
+    needs: [prepare, gate-frontend]
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -178,6 +229,7 @@ jobs:
         platform: ['261', '262', '263']
     needs:
       - prepare
+      - gate-frontend
       - gate-tests
       - gate-verify
       - gate-real-macro

@@ -6,6 +6,8 @@
 
 真实宏验收由 `macro-acceptance.yml` 在 Windows runner 上执行，使用 `.github/actions/setup-macro-acceptance-sdk` 固定的官方 1.1.3 SDK；必须得到两项用例实际通过的 XML 报告。PR 测试、正式发布和夜间发布都接入此门槛，Linux 上未配置 SDK 的跳过结果不能代替产品验收。
 
+同时触发两仓正式发布时，为宿主 `Release` 填写主仓 `publish-github-packages` 的 `frontendReleaseRunId`。宿主会先等待该运行成功，再执行完整发布集校验、产品测试及 Marketplace 发布。主仓失败时，插件发布门禁停止。
+
 ```powershell
 .\gradlew-queue.bat validateFrontendReleaseSet buildPlugin -PplatformVersion=262 -PcangjieFrontendVersion=1.2.0-ij262 -PcangjieLocalRepository=D:/code/intellij/cangjie/build/ide-acceptance/maven --no-configuration-cache
 ```
