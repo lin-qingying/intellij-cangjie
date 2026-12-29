@@ -1,0 +1,12 @@
+{
+  "Linux": {
+    "package": "cangjie-stdx-linux-x64-1.1.3.1.zip",
+    "url": "https://gitcode.com/Cangjie/cangjie_stdx/releases/download/v1.1.3.1/cangjie-stdx-linux-x64-1.1.3.1.zip",
+    "sha256": "41653244d6e4706359b906b1e1092db601d6fd8b07d72f03a0a2bfa33886a26f"
+  },
+  "Windows": {
+    "package": "cangjie-stdx-windows-x64-1.1.3.1.zip",
+    "url": "https://gitcode.com/Cangjie/cangjie_stdx/releases/download/v1.1.3.1/cangjie-stdx-windows-x64-1.1.3.1.zip",
+    "sha256": "32710143e48e955bf13c2af8d02bf02dd57e5b7972a130e63b6710aea424100c"
+  }
+}

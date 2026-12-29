@@ -631,25 +631,25 @@ class CaIdeProjectStructureState(
         }
     }
 
-    private fun danglingFileModuleFor(file: CjFile): CaDanglingFileModuleImpl {
-        val contextModule = danglingFileContextModuleFor(file)
+    /** 复用上游已确定上下文和解析模式的游离模块，不重写显式模块或编译产品的归属规则。 */
+    internal fun cacheDanglingFileModule(
+        file: CjFile,
+        contextModule: CaModule,
+        resolutionMode: CaDanglingFileResolutionMode,
+    ): CaDanglingFileModuleImpl {
         var changed = false
         val resolved = danglingFileModules.compute(file) { _, existingModule ->
             if (
                 existingModule != null &&
                 existingModule.isValid &&
                 existingModule.contextModule == contextModule &&
-                existingModule.resolutionMode == CaDanglingFileResolutionMode.PREFER_SELF &&
+                existingModule.resolutionMode == resolutionMode &&
                 existingModule.files.singleOrNull() == file
             ) {
                 existingModule
             } else {
                 changed = true
-                CaDanglingFileModuleImpl(
-                    files = listOf(file),
-                    contextModule = contextModule,
-                    resolutionMode = CaDanglingFileResolutionMode.PREFER_SELF,
-                )
+                CaDanglingFileModuleImpl(listOf(file), contextModule, resolutionMode)
             }
         } ?: error("无法为 `${file.name}` 构建 dangling file module。")
         if (changed) {

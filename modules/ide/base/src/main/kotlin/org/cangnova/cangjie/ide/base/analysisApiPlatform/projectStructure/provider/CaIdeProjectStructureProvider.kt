@@ -1,4 +1,7 @@
-@file:OptIn(org.cangnova.cangjie.analysis.api.CaPlatformInterface::class)
+@file:OptIn(
+    org.cangnova.cangjie.analysis.api.CaPlatformInterface::class,
+    org.cangnova.cangjie.analysis.api.CaExperimentalApi::class,
+)
 
 package org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.provider
 
@@ -22,6 +25,10 @@ import org.cangnova.cangjie.analysis.api.projectStructure.CaLibraryModule
 import org.cangnova.cangjie.analysis.api.projectStructure.CaModule
 import org.cangnova.cangjie.analysis.api.projectStructure.CaNotUnderContentRootModule
 import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
+import org.cangnova.cangjie.analysis.api.projectStructure.explicitModule
+import org.cangnova.cangjie.analysis.api.projectStructure.danglingFileResolutionMode
+import org.cangnova.cangjie.parsing.compilationParsingResultOrNull
+import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.CaNotUnderContentRootModuleFactory
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.LanguageVersionSettingsProvider
 import org.cangnova.cangjie.ide.base.facet.implementingModules
@@ -97,6 +104,17 @@ class CaIdeProjectStructureProvider(
         val containingItem = containingFile as? PsiFileSystemItem
             ?: error("无法为 `${element::class.simpleName}` 选择 Analysis API use-site module：元素不位于 PSI 文件中。")
 
+        // 显式归属与编译产品继续由上游判断；真实游离文件复用上游的上下文及默认解析模式。
+        // 查询命中时不再创建 smart pointer，避免一次性特殊模块进入 LL 会话构造链。
+        if (containingFile is CjFile && containingFile.explicitModule == null &&
+            containingFile.compilationParsingResultOrNull() == null && isDangling(containingFile)
+        ) {
+            return state.cacheDanglingFileModule(
+                containingFile,
+                computeContextModule(containingFile),
+                containingFile.danglingFileResolutionMode ?: computeDefaultDanglingFileResolutionMode(containingFile),
+            )
+        }
         computeSpecialModule(containingFile)?.let { return it }
         return cachedCaModule(containingItem, useSiteModule)
     }

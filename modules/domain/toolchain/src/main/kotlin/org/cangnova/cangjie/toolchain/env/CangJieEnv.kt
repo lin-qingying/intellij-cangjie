@@ -62,7 +62,7 @@ sealed class CangJieEnv(val cangjieHome: Path) {
      */
     class WindowsCangJieEnv(cangjieHome: Path) : CangJieEnv(cangjieHome) {
         override fun getEnvVars(): Map<String, String> {
-            ENV["PATH"] = (existingRuntimeVariants(cangjieHome, "windows") + listOf(
+            ENV["PATH"] = (existingRuntimeVariants(cangjieHome, "windows") + listOfNotNull(
                 "${cangjieHome}\\bin",
                 "${cangjieHome}\\tools\\bin",
                 "${cangjieHome}\\tools\\lib",
@@ -75,14 +75,15 @@ sealed class CangJieEnv(val cangjieHome: Path) {
 
     class UnixCangJieEnv(cangjieHome: Path) : CangJieEnv(cangjieHome) {
         override fun getEnvVars(): Map<String, String> {
-            ENV["PATH"] = listOf(
+            ENV["PATH"] = listOfNotNull(
                 "$cangjieHome/bin",
                 "$cangjieHome/tools/bin",
                 "$userHome/.cjpm/bin",
                 System.getenv("PATH")
             ).joinToString(":") { it }
 
-            ENV["LD_LIBRARY_PATH"] = (existingRuntimeVariants(cangjieHome, "linux") + listOf(
+            // 未设置继承变量表示没有额外库路径；SDK 自身的库目录仍完整加入。
+            ENV["LD_LIBRARY_PATH"] = (existingRuntimeVariants(cangjieHome, "linux") + listOfNotNull(
                 "${cangjieHome}/tools/lib",
                 System.getenv("LD_LIBRARY_PATH")
             )).joinToString(":") { it }
@@ -93,14 +94,14 @@ sealed class CangJieEnv(val cangjieHome: Path) {
 
     class MacCangJieEnv(cangjieHome: Path) : CangJieEnv(cangjieHome) {
         override fun getEnvVars(): Map<String, String> {
-            ENV["PATH"] = listOf(
+            ENV["PATH"] = listOfNotNull(
                 "$cangjieHome/bin",
                 "$cangjieHome/tools/bin",
                 "$userHome/.cjpm/bin",
                 System.getenv("PATH")
             ).joinToString(":") { it }
 
-            ENV["DYLD_LIBRARY_PATH"] = (existingRuntimeVariants(cangjieHome, "darwin") + listOf(
+            ENV["DYLD_LIBRARY_PATH"] = (existingRuntimeVariants(cangjieHome, "darwin") + listOfNotNull(
                 "${cangjieHome}/tools/lib",
                 System.getenv("DYLD_LIBRARY_PATH")
             )).joinToString(":") { it }

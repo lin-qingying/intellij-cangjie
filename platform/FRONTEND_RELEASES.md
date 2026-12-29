@@ -8,7 +8,7 @@
 
 全量测试和真实宏 CI 显式检出固定主仓提交中的 `cfir/cfir-serialization/testResources`，并将宿主置于 `intellij-ide` 子目录，保持已有测试夹具的数据路径。这个输入只提供标准库和 CJO 数据；编译、打包及发布全部消费 Maven 完整发布集。更新测试输入时须核对 Git 子模块配置和数据目录的 tree 身份，不能以工作分支的变动替换已验证输入。测试重试器统一为 1.6.6，以支持 JVM 25 与当前 Gradle。
 
-Linux 全量发布门禁还安装官方固定 SDK 1.1.3 与 stdx 1.1.3.1，校验发行 ZIP 摘要和包内 `cjc_version`、`version`，向测试提供完整的 `CANGJIE_HOME` 和 `CANGJIE_STDX_PATH`。SDK 的标准库根由实际 `std.cjo` 布局确定，保留 llvm / cjnative 目标身份；不得假定库根与 CI runner 的操作系统相同。真实宏导航用测试自身源码调用 cjc 编译 CJO，不消费开发机的预构建文件。
+全量发布门禁在 Windows 上安装官方固定 SDK 1.1.3 与 stdx 1.1.3.1，校验发行 ZIP 摘要和包内 `cjc_version`、`version`，向测试提供完整的 `CANGJIE_HOME` 和 `CANGJIE_STDX_PATH`，实际运行要求 Windows SDK 的产品用例。Verifier 继续在 Linux 上检查三个匹配平台。SDK 的标准库根由实际 `std.cjo` 布局确定，保留 llvm / cjnative 目标身份；不得假定库根与 CI runner 的操作系统相同。真实宏导航用测试自身源码调用 cjc 编译 CJO，不消费开发机的预构建文件。
 
 宏测试的发布屏障必须在 EDT 写动作内执行，等待构造、取消和刷新时必须允许派发该写动作。产品 quick-fix 的 fixture 高亮在真实宏构造和刷新完成后执行，保留平台禁止高亮期间修改 dirty scope 的断言。
 
