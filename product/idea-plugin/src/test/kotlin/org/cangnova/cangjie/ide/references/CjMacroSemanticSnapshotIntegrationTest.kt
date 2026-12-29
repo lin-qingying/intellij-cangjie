@@ -1348,11 +1348,21 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                 assertEquals(changedMacroText, macroDocument.text)
                 assertTrue(FileDocumentManager.getInstance().isDocumentUnsaved(macroDocument),
                     "真实源码编辑必须进入平台待保存文档集合。")
+                assertTrue(FileDocumentManager.getInstance().isFileModified(macroVirtualFile),
+                    "待保存源码必须具有实际文件修改资格；document=${macroDocument.modificationStamp}, " +
+                        "vfs=${macroVirtualFile.modificationStamp}, filesystem=${macroVirtualFile.fileSystem}, type=${macroVirtualFile.javaClass}")
                 FileDocumentManager.getInstance().saveDocument(macroDocument)
                 assertFalse(FileDocumentManager.getInstance().isDocumentUnsaved(macroDocument),
                     "平台保存必须完成后才能验证磁盘输入并触发宏工件重编译。")
+                // IJ262/263 的本地 VFS 异步写盘；同步刷新先完成 fsync，再暴露磁盘输入。
+                LocalFileSystem.getInstance().refreshNioFiles(
+                    listOf(Path.of(macroVirtualFile.path)), false, false, null,
+                )
             }
-            assertEquals(changedMacroText, Files.readString(Path.of(macroVirtualFile.path)))
+            kotlin.test.assertEquals(changedMacroText, Files.readString(Path.of(macroVirtualFile.path)),
+                "平台保存后磁盘必须包含完整新源码；document=${macroDocument.modificationStamp}, " +
+                    "vfs=${macroVirtualFile.modificationStamp}, filesystem=${macroVirtualFile.fileSystem}, " +
+                    "vfsMatches=${macroVirtualFile.contentsToByteArray().toString(Charsets.UTF_8) == changedMacroText}")
 
             awaitSessionInvalidation(session, "已保存的宏源码变更必须使旧 LL session 与宏快照失效。")
             val artifactUpdatedSession = runProjectStructureReadAction {
@@ -2754,6 +2764,18 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                 )
 
                 EditorTestUtil.executeAction(editor, IdeActions.ACTION_GOTO_DECLARATION, true)
+
+                // 平台导航动作在后台解析后派发编辑器跳转，必须等待真实动作完成。
+                PlatformTestUtil.waitWithEventsDispatching(
+                    "等待 Go to Declaration 跳转到宏来源",
+                    {
+                        fileEditorManager.selectedTextEditor?.let { selected ->
+                            selected.virtualFile == sourceVirtualFile &&
+                                macroInvocationRange.contains(selected.caretModel.offset)
+                        } == true
+                    },
+                    30,
+                )
 
                 val selectedEditor = assertNotNull(
                     (fileEditorManager as FileEditorManagerEx).selectedTextEditor,
