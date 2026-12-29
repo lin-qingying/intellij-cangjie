@@ -141,9 +141,24 @@ class CaIdeProjectStructureState(
         // WorkspaceModel，且 dumb mode 期间（例如宏展开预分析）构建的 LLSession 可能缓存残缺符号表。
         // 统一将外部 WorkspaceModel 变更与退出 dumb mode 桥接到 Analysis API 失效事件，并重启代码分析。
         val projectBus = project.messageBus.connect(this)
-        // 公开事件流在服务装配时立即订阅，避免漏掉冷启动更新；生命周期由平台注入的作用域管理。
+        // 公开事件流会重放订阅前的最后一次变更。当前快照已经包含这段历史，不能再次失效基于它
+        // 创建的 Analysis session；先沿事件链对齐订阅基线，再处理基线之后的真实变更。
+        // 立即订阅保留冷启动期间的新更新；生命周期由平台注入的作用域管理。
+        val initialWorkspaceSnapshot = project.workspaceModel.currentSnapshot
         coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            project.workspaceModel.eventLog.collect(::handleWorkspaceModelChanged)
+            var initialSnapshotReached = false
+            project.workspaceModel.eventLog.collect { event ->
+                if (!initialSnapshotReached) {
+                    if (event.storageAfter === initialWorkspaceSnapshot) {
+                        initialSnapshotReached = true
+                        return@collect
+                    }
+                    // 发射协程可能仍在传递更早的历史；基线快照覆盖了这些变更。
+                    if (event.storageBefore !== initialWorkspaceSnapshot) return@collect
+                    initialSnapshotReached = true
+                }
+                handleWorkspaceModelChanged(event)
+            }
         }
         projectBus.subscribe(
             DumbService.DUMB_MODE,

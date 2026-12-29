@@ -18,3 +18,5 @@
 `release.yml` 向全量测试、复用宏测试和最终 ZIP 传递同一个发布版本。Unix 信号测试在 Linux Verifier 作业内执行；测试失败或任一平台发现内部 API，三平台发布作业均不能启动。
 
 文档链接按已解析 PSI 的动作语义提供 `PROJECT` 和 `PSI_ELEMENT`，由平台标准数据规则返回原始 target。该动作没有编辑器使用点，现代 provider 的 `originalElement` 按公开合同为 `null`；原 CDoc 源以智能指针控制异步请求生命周期。图片、外部文档、提示、文件说明和展示继续由同一个平台 target 提供。
+
+WorkspaceModel 订阅以装配时的 `currentSnapshot` 为基线。公开 `eventLog` 会重放历史更新，发射协程也可能尚未交付基线以前的事件；这些更新已体现在初始模块图中。观察者沿 `storageBefore/storageAfter` 对齐基线后才发布新的分析失效，保留后续外部库、模块与源码根的全部变更，并防止冷启动历史重放取消刚创建的宏源码会话。
