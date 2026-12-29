@@ -52,14 +52,15 @@ class IdeBuiltinsVirtualFileProviderImpl : BuiltinsVirtualFileProviderBaseImpl()
     }
 
     private fun resolveStdlibRoot(project: Project): VirtualFile? {
-        val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk() ?: return null
+        // SDK 有效性先于缓存命中判定；失效 SDK 不能继续贡献先前缓存的 builtins 根。
+        val sdk = CjProjectSdkConfig.getInstance(project).getProjectSdk()?.takeIf { it.isValid } ?: return null
         val cacheKey = StdlibRootCacheKey(sdk.id, sdk.homePath)
         stdlibRootCache[cacheKey]?.let { cached ->
             if (cached.isValid) return cached
             stdlibRootCache.remove(cacheKey, cached)
         }
 
-        val path = sdk.stdlibPath.pathString
+        val path = sdk.stdlibPathOrNull?.pathString ?: return null
         // 解析失败不写缓存：SDK 目录刚落地时 VFS 可能尚未就绪，缓存 null 会把一次性的
         // 未就绪固化成永久缺失。代价只是重复一次失败解析，而成功路径才是热路径。
         val root = resolveLocalRootVirtualFile(path) ?: run {

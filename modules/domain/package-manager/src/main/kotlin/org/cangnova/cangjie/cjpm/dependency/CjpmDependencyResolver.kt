@@ -1084,8 +1084,11 @@ class CjpmDependencyResolver : CjDependencyResolver {
             )
         }
 
-        // 标准库路径: {sdkHome}/modules
-        val stdlibPath = sdk.stdlibPath
+        // SDK 的可执行文件有效性与标准库安装完整性分别判定；缺失标准库属于依赖解析失败。
+        val stdlibPath = sdk.stdlibPathOrNull ?: return CjPackage.Failed(
+            PackageId(dependency.name, CjVersion(), SourceId.Stdlib),
+            "Standard library not found in SDK: ${sdk.homePath}. SDK may be corrupted.",
+        )
 
         if (!stdlibPath.exists() || !stdlibPath.isDirectory()) {
             return CjPackage.Failed(

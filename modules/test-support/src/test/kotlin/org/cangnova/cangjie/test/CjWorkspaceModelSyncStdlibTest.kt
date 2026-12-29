@@ -922,13 +922,15 @@ class CjWorkspaceModelSyncStdlibTest : AbstractCangJieMultiModuleTest() {
 
         private fun resolveStdlibPackage(dependency: CjDependency.Stdlib): CjPackage.Stdlib? {
             val sdk = project.cjSdk ?: return null
+            if (!sdk.isValid) return null
+            val stdlibPath = sdk.stdlibPathOrNull ?: return null
             return CjPackage.Stdlib(
                 id = PackageId(
                     name = dependency.name,
                     version = CjVersion(sdk.version?.semver?.parsedVersion),
                     sourceId = SourceId.Stdlib,
                 ),
-                path = sdk.stdlibPath,
+                path = stdlibPath,
             )
         }
     }

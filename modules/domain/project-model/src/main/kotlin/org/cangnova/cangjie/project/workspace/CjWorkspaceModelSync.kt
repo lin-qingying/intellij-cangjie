@@ -547,7 +547,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
     private fun syncProjectStdlibLibrary(builder: MutableEntityStorage, project: CjProject): Set<LibraryRoot> {
         val sdk = intellijProject.cjSdk
         val validSdk = sdk?.takeIf { it.isValid }
-        val stdlibDirectory = validSdk?.stdlibPath?.toFile()
+        val stdlibDirectory = validSdk?.stdlibPathOrNull?.toFile()
         val expectedLibraryName = validSdk?.let(::stdlibLibraryName)
         val projectLibraryTableId = LibraryTableId.ProjectLibraryTableId
 
@@ -576,7 +576,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         }
 
         if (stdlibDirectory == null || !stdlibDirectory.exists() || !stdlibDirectory.isDirectory) {
-            LOG.warn("Stdlib directory does not exist for SDK `${sdk.name}`: ${sdk.stdlibPath}")
+            LOG.warn("Stdlib directory does not exist for SDK `${sdk.name}` at ${sdk.homePath}")
             val removedRoots = projectStdlibLibraries
                 .filterNot { it in staleStdlibLibraries }
                 .flatMapTo(mutableSetOf()) { it.roots }

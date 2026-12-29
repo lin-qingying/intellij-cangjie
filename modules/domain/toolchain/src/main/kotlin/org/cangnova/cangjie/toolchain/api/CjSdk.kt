@@ -30,6 +30,7 @@ import org.cangnova.cangjie.toolchain.env.CangJieEnv
 import java.nio.file.Path
 import java.nio.file.Files
 import kotlin.io.path.isRegularFile
+import kotlin.io.path.isDirectory
 
 /**
  * 仓颉 SDK 信息
@@ -79,12 +80,18 @@ data class CjSdk(
      * 同时支持标准库直接放在 modules 下的平铺发行布局，歧义和缺失必须明确报错。
      */
     val stdlibPath: Path
+        get() = requireNotNull(stdlibPathOrNull) { "SDK $homePath 没有可用的标准库根" }
+
+    /** SDK 尚未安装或标准库缺失时返回 null；多目标歧义仍必须明确报错。 */
+    val stdlibPathOrNull: Path?
         get() {
             val modulesDir = homePath.resolve("modules")
+            if (!modulesDir.isDirectory()) return null
             if (modulesDir.resolve("std.cjo").isRegularFile()) return modulesDir
             val roots = Files.list(modulesDir).use { entries ->
                 entries.filter { it.resolve("std.cjo").isRegularFile() }.toList()
             }
+            if (roots.isEmpty()) return null
             if (roots.size == 1) return roots.single()
             val targetPrefix = "${detectOS()}_${detectArch()}_"
             val matching = roots.filter { it.fileName.toString().startsWith(targetPrefix) }
