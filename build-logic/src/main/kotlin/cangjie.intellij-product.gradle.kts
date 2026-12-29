@@ -206,6 +206,7 @@ intellijPlatform {
             FailureLevel.INVALID_PLUGIN,
             FailureLevel.MISSING_DEPENDENCIES,
             FailureLevel.INTERNAL_API_USAGES,
+            FailureLevel.OVERRIDE_ONLY_API_USAGES,
         ))
         // 使用完整官方 IDE 的本地依赖，避免 Marketplace 查询影响同一套离线兼容性判据。
         freeArgs.add("-offline")

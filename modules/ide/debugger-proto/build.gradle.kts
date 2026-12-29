@@ -1,3 +1,5 @@
+import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+
 plugins {
     id("cangjie.intellij-module-protobuf")
 }
@@ -13,6 +15,10 @@ dependencies {
     compileOnly(libs.cangjieCommonForIde)
     // PTY4J 由目标 IDE 提供；263 已拆成独立平台插件，由 profile 显式声明。
     implementation(libs.bundles.protobuf)
+    // 此模块的真实进程信号测试需要平台 Application/fixture，与普通协议依赖分开声明。
+    intellijPlatform { testFramework(TestFrameworkType.Platform) }
+    testImplementation(kotlin("test"))
+    testImplementation(libs.junit4)
 }
 
 protobuf {

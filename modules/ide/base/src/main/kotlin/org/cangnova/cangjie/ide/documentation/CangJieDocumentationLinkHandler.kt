@@ -24,7 +24,6 @@
 package org.cangnova.cangjie.ide.documentation
 
 import com.intellij.codeInsight.documentation.DocumentationManagerProtocol
-import com.intellij.platform.backend.documentation.PsiDocumentationTargetProvider
 import com.intellij.platform.backend.documentation.DocumentationLinkHandler
 import com.intellij.platform.backend.documentation.DocumentationTarget
 import com.intellij.platform.backend.documentation.LinkResolveResult
@@ -44,6 +43,11 @@ import org.cangnova.cangjie.psi.packgae.CangJiePackage
 /** K2 documentation target 的 CDoc 链接处理器，对位 Kotlin `KotlinDocumentationLinkHandler`。 */
 class CangJieDocumentationLinkHandler : DocumentationLinkHandler {
     override fun resolveLink(target: DocumentationTarget, url: String): LinkResolveResult? {
+        return createRequest(target, url)?.asLinkResult()
+    }
+
+    /** 链接解析与异步文档请求共用同一 PSI 输入，允许独立验收平台 target 的完整分发和指针生命周期。 */
+    internal fun createRequest(target: DocumentationTarget, url: String): PsiDocumentationLinkRequest? {
         val cangJieTarget = target as? CangJieDocumentationTarget ?: return null
         if (!url.startsWith(DocumentationManagerProtocol.PSI_ELEMENT_PROTOCOL)) return null
 
@@ -58,11 +62,7 @@ class CangJieDocumentationLinkHandler : DocumentationLinkHandler {
             ?: CangJiePsiFacade.getInstance(project).findPackage(linkText)
             ?: resolveBasicTypeTarget(linkText, project)
             ?: return null
-        // 保留扩展顺序与跨语言现代 provider；未提供现代 target 的语言走公开 legacy 文档适配协议。
-        val documentationTarget = PsiDocumentationTargetProvider.EP_NAME.extensionList.firstNotNullOfOrNull { provider ->
-            provider.documentationTargets(resolvedElement, resolvedElement).firstOrNull()
-        } ?: LegacyPsiDocumentationTarget(resolvedElement, resolvedElement)
-        return LinkResolveResult.resolvedTarget(documentationTarget)
+        return PsiDocumentationLinkRequest(resolvedElement, cangJieTarget.originalElement ?: rawTarget)
     }
 
     /**

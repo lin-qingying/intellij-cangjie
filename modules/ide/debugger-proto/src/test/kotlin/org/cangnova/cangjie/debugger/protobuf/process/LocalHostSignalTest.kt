@@ -2,6 +2,8 @@ package org.cangnova.cangjie.debugger.protobuf.process
 
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.testFramework.PlatformTestUtil
+import com.intellij.openapi.application.ApplicationManager
+import java.util.concurrent.Callable
 import com.intellij.util.system.OS
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
@@ -20,10 +22,10 @@ class LocalHostSignalTest : BasePlatformTestCase() {
         val process = java.lang.ProcessBuilder("/bin/sleep", "60").start()
         try {
             val pid = Math.toIntExact(process.pid())
-            assertEquals(0, LocalHost.sendSignal(pid, "SIGSTOP"))
+            assertEquals(0, sendSignal(pid, "SIGSTOP"))
             PlatformTestUtil.waitWithEventsDispatching("真实子进程进入暂停状态", { processState(pid).startsWith("T") }, 5)
             assertTrue(process.isAlive, "SIGSTOP 必须暂停并保留子进程")
-            assertEquals(0, LocalHost.sendSignal(pid, "SIGCONT"))
+            assertEquals(0, sendSignal(pid, "SIGCONT"))
             PlatformTestUtil.waitWithEventsDispatching("真实子进程恢复运行", { !processState(pid).startsWith("T") }, 5)
             assertTrue(process.isAlive, "SIGCONT 必须恢复原子进程")
         } finally {
@@ -52,9 +54,9 @@ class LocalHostSignalTest : BasePlatformTestCase() {
             val process = java.lang.ProcessBuilder("/bin/sleep", "60").start()
             try {
                 val pid = Math.toIntExact(process.pid())
-                assertEquals(-1, LocalHost.sendSignal(pid, "CANGJIE_INVALID_SIGNAL"))
+                assertEquals(-1, sendSignal(pid, "CANGJIE_INVALID_SIGNAL"))
                 assertTrue(process.isAlive)
-                assertEquals(0, LocalHost.sendSignal(pid, name))
+                assertEquals(0, sendSignal(pid, name))
                 assertTrue(process.waitFor(10, TimeUnit.SECONDS), "信号必须结束实际子进程：$name")
             } finally {
                 if (process.isAlive) {
@@ -63,5 +65,11 @@ class LocalHostSignalTest : BasePlatformTestCase() {
                 }
             }
         }
+    }
+
+    /** CapturingProcessHandler 要求后台执行；等待时派发 EDT，保留实际进程返回值与信号断言。 */
+    private fun sendSignal(pid: Int, name: String): Int {
+        val future = ApplicationManager.getApplication().executeOnPooledThread(Callable { LocalHost.sendSignal(pid, name) })
+        return PlatformTestUtil.waitForFuture(future, TimeUnit.SECONDS.toMillis(10))
     }
 }

@@ -7,7 +7,7 @@
 ### Fixed
 
 - 使用平台公开协议提供插件元数据、Workspace Model 变更监听、控制流异常传播和 POSIX 信号发送。
-- 文档链接通过公开的现代 provider 与 legacy 文档桥分发，保留图片、外部文档、主题展示及完整文件说明。
+- 文档链接通过公开的文档动作数据协议分发原始平台 target，保留现代 provider、legacy 文档、图片、外部文档、主题展示及完整文件说明。
 
 ### Changed
 

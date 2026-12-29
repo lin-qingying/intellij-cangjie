@@ -27,7 +27,7 @@ import java.util.concurrent.CancellationException
 /** IntelliJ DocumentationTarget 到共享文档解析与 HTML 输出的宿主适配器。 */
 internal class CangJieDocumentationTarget(
     val element: PsiElement,
-    private val originalElement: PsiElement?,
+    internal val originalElement: PsiElement?,
 ) : DocumentationTarget {
     override fun createPointer(): Pointer<out DocumentationTarget> {
         val elementPointer = element.createSmartPointer()

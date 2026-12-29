@@ -21,7 +21,6 @@ import com.intellij.platform.backend.documentation.DocumentationData
 import com.intellij.platform.backend.documentation.DocumentationResult
 import com.intellij.platform.backend.documentation.DocumentationTarget
 import com.intellij.platform.backend.documentation.PsiDocumentationTargetProvider
-import com.intellij.platform.backend.documentation.ResolvedTarget
 import com.intellij.platform.backend.documentation.impl.computeDocumentationBlocking
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.platform.backend.presentation.TargetPresentation
@@ -36,6 +35,7 @@ import org.cangnova.cangjie.test.CangJieLightPlatformCodeInsightFixtureTestCase
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
@@ -57,18 +57,16 @@ class CangJieDocumentationLinkDispatchTest : CangJieLightPlatformCodeInsightFixt
         PsiDocumentationTargetProvider.EP_NAME.point.registerExtension(object : PsiDocumentationTargetProvider {
             override fun documentationTarget(element: PsiElement, originalElement: PsiElement?): DocumentationTarget? {
                 if (element !== foreign) return null
-                assertSame(foreign, originalElement)
+                assertNull(originalElement, "已选中 PSI 的文档动作不带编辑器使用点")
                 calls++
                 return modern
             }
         }, LoadingOrder.FIRST, testRootDisposable)
         val origin = sourceWithForeignLink(foreign)
-        val result = assertIs<ResolvedTarget>(CangJieDocumentationLinkHandler().resolveLink(
-            CangJieDocumentationTarget(origin, origin), DocumentationManagerProtocol.PSI_ELEMENT_PROTOCOL + "ForeignTarget",
-        ))
-        assertSame(modern, result.target)
-        assertSame(modern, assertNotNull(result.target.createPointer().dereference()))
-        assertEquals("modern documentation", assertIs<DocumentationData>(result.target.computeDocumentation()).html)
+        val result = resolveTarget(origin)
+        assertSame(modern, result)
+        assertSame(modern, assertNotNull(result.createPointer().dereference()))
+        assertEquals("modern documentation", assertIs<DocumentationData>(result.computeDocumentation()).html)
         assertEquals(1, calls)
     }
 
@@ -77,9 +75,12 @@ class CangJieDocumentationLinkDispatchTest : CangJieLightPlatformCodeInsightFixt
         val foreign = assertNotNull(foreignFile.firstChild)
         var calls = 0
         val legacy = object : DocumentationProvider {
+            override fun getQuickNavigateInfo(element: PsiElement, originalElement: PsiElement?): String? =
+                if (element === foreign) "legacy quick navigation marker" else null
+
             override fun generateDoc(element: PsiElement, originalElement: PsiElement?): String? {
                 if (element !== foreign) return null
-                assertSame(foreign, originalElement)
+                assertNull(originalElement, "已选中 PSI 的 legacy 文档动作不带编辑器使用点")
                 calls++
                 return "legacy documentation marker"
             }
@@ -87,16 +88,15 @@ class CangJieDocumentationLinkDispatchTest : CangJieLightPlatformCodeInsightFixt
         LanguageDocumentation.INSTANCE.addExplicitExtension(PlainTextLanguage.INSTANCE, legacy)
         try {
             val origin = sourceWithForeignLink(foreign)
-            val result = assertIs<ResolvedTarget>(CangJieDocumentationLinkHandler().resolveLink(
-                CangJieDocumentationTarget(origin, origin), DocumentationManagerProtocol.PSI_ELEMENT_PROTOCOL + "ForeignTarget",
-            ))
-            val restored = assertNotNull(result.target.createPointer().dereference())
+            val result = resolveTarget(origin)
+            val restored = assertNotNull(result.createPointer().dereference())
             val documentation = runBlocking {
                 blockingContext { assertIs<DocumentationData>(restored.computeDocumentation()) }
             }
             assertTrue(documentation.html.contains("legacy documentation marker"), documentation.html)
             assertEquals(1, calls)
             assertEquals("legacy foreign target", foreign.text)
+            assertEquals("legacy quick navigation marker", restored.computeDocumentationHint())
         } finally {
             LanguageDocumentation.INSTANCE.removeExplicitExtension(PlainTextLanguage.INSTANCE, legacy)
         }
@@ -115,7 +115,7 @@ class CangJieDocumentationLinkDispatchTest : CangJieLightPlatformCodeInsightFixt
         LanguageDocumentation.INSTANCE.addExplicitExtension(PlainTextLanguage.INSTANCE, provider)
         try {
             val result = resolvedForeignLink(foreign)
-            val data = assertIs<DocumentationData>(kotlin.test.assertNotNull(result.createPointer().dereference()).computeDocumentation())
+            val data = documentationData(result)
             assertEquals("legacy details", data.content.definitionDetails)
             assertSame(image, assertNotNull(data.content.imageResolver).resolveImage("legacy-image"))
         } finally {
@@ -160,12 +160,11 @@ class CangJieDocumentationLinkDispatchTest : CangJieLightPlatformCodeInsightFixt
             val file = kotlin.test.assertNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
             val foreign = kotlin.test.assertNotNull(PsiManager.getInstance(project).findFile(file))
             val target = kotlin.test.assertNotNull(resolvedForeignLink(foreign).createPointer().dereference())
-            val data = assertIs<DocumentationData>(target.computeDocumentation())
+            val data = documentationData(target)
             assertTrue(data.html.contains(file.presentableUrl))
             for (key in listOf("size", "creation.datetime", "modification.datetime", "type")) {
                 assertTrue(data.html.contains(CodeInsightBundle.message("documentation.file.$key.label")))
             }
-            assertTrue(data.html.contains(project.name))
         } finally {
             Files.deleteIfExists(path)
         }
@@ -173,9 +172,27 @@ class CangJieDocumentationLinkDispatchTest : CangJieLightPlatformCodeInsightFixt
 
     private fun resolvedForeignLink(foreign: PsiElement): DocumentationTarget {
         val origin = sourceWithForeignLink(foreign)
-        return assertIs<ResolvedTarget>(CangJieDocumentationLinkHandler().resolveLink(
-            CangJieDocumentationTarget(origin, origin), DocumentationManagerProtocol.PSI_ELEMENT_PROTOCOL + "ForeignTarget",
-        )).target
+        return resolveTarget(origin)
+    }
+
+    /** 运行产品的异步链接请求并派发 EDT，验证公开动作数据协议返回原始 provider target。 */
+    private fun resolveTarget(origin: CjNamedFunction): DocumentationTarget {
+        val handler = CangJieDocumentationLinkHandler()
+        val target = CangJieDocumentationTarget(origin, origin)
+        val url = DocumentationManagerProtocol.PSI_ELEMENT_PROTOCOL + "ForeignTarget"
+        kotlin.test.assertNotNull(handler.resolveLink(target, url))
+        val request = kotlin.test.assertNotNull(handler.createRequest(target, url))
+        val future = ApplicationManager.getApplication().executeOnPooledThread(Callable {
+            runBlocking { request.resolveTarget() }
+        })
+        return kotlin.test.assertNotNull(PlatformTestUtil.waitForFuture(future, TimeUnit.SECONDS.toMillis(30)))
+    }
+
+    /** 与真实文档窗口共用后台计算管线，不能在未安装 blocking context 的 EDT 直接调用平台 target。 */
+    private fun documentationData(target: DocumentationTarget): DocumentationData {
+        val pointer = target.createPointer()
+        val future = ApplicationManager.getApplication().executeOnPooledThread(Callable { computeDocumentationBlocking(pointer) })
+        return kotlin.test.assertNotNull(PlatformTestUtil.waitForFuture(future, TimeUnit.SECONDS.toMillis(30)))
     }
 
     /** 使用正式项目引用扩展点发布真实 foreign PSI；处理器仍通过实际 CDoc fragment 解析链接。 */

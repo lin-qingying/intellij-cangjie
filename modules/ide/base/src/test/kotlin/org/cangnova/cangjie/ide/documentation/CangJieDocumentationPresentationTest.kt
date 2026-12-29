@@ -48,17 +48,15 @@ class CangJieDocumentationPresentationTest : CangJieLightPlatformCodeInsightFixt
         val attributes = TextAttributes().apply { foregroundColor = Color(17, 41, 83) }
         val key = TextAttributesKey.createTextAttributesKey("CangJieDocumentationPresentationTest.name", attributes)
         val element = PresentedElement(file, key)
-        for (target in listOf(CangJieDocumentationTarget(element, element), LegacyPsiDocumentationTarget(element, element))) {
-            val presentation = target.computePresentation()
-            assertEquals("greet(value: Int64)", presentation.presentableText)
-            assertSame(AllIcons.Nodes.Function, presentation.icon)
-            assertEquals("sample.docs.Greeter", presentation.containerText)
-            assertEquals(EditorColorsManager.getInstance().schemeForCurrentUITheme.getAttributes(key), presentation.presentableTextAttributes)
-            assertEquals(fileStatusAttributes(project, file.virtualFile), presentation.containerTextAttributes)
-            val location = assertNotNull(fileLocation(project, file.virtualFile))
-            assertEquals(location.text, presentation.locationText)
-            assertEquals(location.icon, presentation.locationIcon)
-        }
+        val presentation = CangJieDocumentationTarget(element, element).computePresentation()
+        assertEquals("greet(value: Int64)", presentation.presentableText)
+        assertSame(AllIcons.Nodes.Function, presentation.icon)
+        assertEquals("sample.docs.Greeter", presentation.containerText)
+        assertEquals(EditorColorsManager.getInstance().schemeForCurrentUITheme.getAttributes(key), presentation.presentableTextAttributes)
+        assertEquals(fileStatusAttributes(project, file.virtualFile), presentation.containerTextAttributes)
+        val location = assertNotNull(fileLocation(project, file.virtualFile))
+        assertEquals(location.text, presentation.locationText)
+        assertEquals(location.icon, presentation.locationIcon)
     }
 
     private class PresentedElement(
