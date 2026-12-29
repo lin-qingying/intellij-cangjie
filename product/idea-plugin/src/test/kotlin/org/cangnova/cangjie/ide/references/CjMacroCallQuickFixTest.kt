@@ -89,6 +89,6 @@ class CjMacroCallQuickFixTest : CangJieLightCodeInsightFixtureTestCase() {
     private fun addMacroPackage() =
         myFixture.addFileToProject(
             "macroPackage.cj",
-            "macro package macro_pkg\npublic macro Build(input: Tokens): Tokens { return input }",
+            "macro package macro_pkg\nimport std.ast.*\npublic macro Build(input: Tokens): Tokens { return input }",
         )
 }
