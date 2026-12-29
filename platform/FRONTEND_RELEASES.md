@@ -6,6 +6,8 @@
 
 真实宏验收由 `macro-acceptance.yml` 在 Windows runner 上执行，使用 `.github/actions/setup-macro-acceptance-sdk` 固定的官方 1.1.3 SDK；必须得到两项用例实际通过的 XML 报告。PR 测试、正式发布和夜间发布都接入此门槛，Linux 上未配置 SDK 的跳过结果不能代替产品验收。
 
+全量测试和真实宏 CI 显式检出固定主仓提交中的 `cfir/cfir-serialization/testResources`，并将宿主置于 `intellij-ide` 子目录，保持已有测试夹具的数据路径。这个输入只提供标准库和 CJO 数据；编译、打包及发布全部消费 Maven 完整发布集。更新测试输入时须核对 Git 子模块配置和数据目录的 tree 身份，不能以工作分支的变动替换已验证输入。测试重试器统一为 1.6.6，以支持 JVM 25 与当前 Gradle。
+
 同时触发两仓正式发布时，为宿主 `Release` 填写主仓 `publish-github-packages` 的 `frontendReleaseRunId`。宿主会先等待三平台 Maven 完成契约，并核对平台、SDK、版本及关联运行的 `buildId`，再执行完整发布集校验、产品测试及 Marketplace 发布。完成契约缺失时，插件发布门禁等待至超时并停止。
 
 ```powershell

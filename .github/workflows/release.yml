@@ -188,7 +188,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: lin-qingying/cangjie
-          ref: c7fd97bca26f08093f254ed711e58ae82427ce5c
+          ref: 5e66298e193098a9a6a6def2dcb4f85c11b9f734
           sparse-checkout: cfir/cfir-serialization/testResources
           persist-credentials: false
       - name: Checkout repository
