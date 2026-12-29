@@ -5,7 +5,7 @@
       "sectionTypes": ["ParametersSection", "ReturnsSection"],
       "sectionTitles": ["Params", "Returns"],
       "subjects": ["payload"],
-      "definitionText": "public func convert(local payload: Payload): Payload",
+      "definitionText": "public func convert(payload: Payload): Payload",
       "summary": "Converts a payload."
     },
     {

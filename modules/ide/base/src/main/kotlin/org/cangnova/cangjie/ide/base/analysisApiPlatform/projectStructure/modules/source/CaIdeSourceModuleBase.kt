@@ -11,8 +11,6 @@ import com.intellij.platform.backend.workspace.workspaceModel
 import com.intellij.platform.workspace.jps.entities.ModuleId
 import com.intellij.psi.PsiFileSystemItem
 import com.intellij.psi.PsiManager
-import com.intellij.workspaceModel.ide.impl.legacyBridge.module.findModuleEntity
-import com.intellij.workspaceModel.ide.legacyBridge.ModuleBridge
 import com.intellij.workspaceModel.ide.legacyBridge.findModule
 import org.cangnova.cangjie.LanguageVersionSettings
 import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
@@ -97,6 +95,5 @@ private fun Module.sourceModuleKindForRoot(root: com.intellij.openapi.vfs.Virtua
 }
 
 private fun Module.workspaceModuleId(project: Project): ModuleId? {
-    if (this !is ModuleBridge) return null
-    return findModuleEntity(project.workspaceModel.currentSnapshot)?.symbolicId
+    return project.workspaceModel.currentSnapshot.resolve(ModuleId(name))?.symbolicId
 }

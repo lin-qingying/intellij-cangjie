@@ -41,8 +41,8 @@ import org.cangnova.cangjie.result.CjResult
  * 通过 [compilationMutex] 保证同一时刻只有一个编译任务执行，
  * 通过 [compilationGate] 让展开任务等待当前编译完成。
  *
- * 由两个 Registry Key 分别控制：
- * - `cangjie.macro.expansion.auto.compile`：是否自动编译宏包
+ * 自动编译由项目级 [MacroExpansionSettings.autoCompileMacroSource] 明确控制：
+ * - 默认为 false，编辑或项目同步不能自动成为构建操作。
  * - `cangjie.macro.expansion.analysis.enabled`：是否自动展开宏并注入分析结果
  *
  * 展开依赖编译：如果启用了展开但未启用编译，展开仍会执行（LspMacroServer 可独立工作），
@@ -56,7 +56,6 @@ internal class MacroPipelineCoordinatorImpl(
         private val LOG = Logger.getInstance(MacroPipelineCoordinatorImpl::class.java)
 
         /** 是否自动编译宏包 */
-        private const val KEY_AUTO_COMPILE = "cangjie.macro.expansion.auto.compile"
 
         /** 是否自动展开宏并注入分析结果 */
         private const val KEY_EXPANSION_ANALYSIS = "cangjie.macro.expansion.analysis.enabled"
@@ -299,13 +298,8 @@ internal class MacroPipelineCoordinatorImpl(
         return Pair(macroFiles, normalFiles)
     }
 
-    private fun isAutoCompileEnabled(): Boolean {
-        return try {
-            Registry.`is`(KEY_AUTO_COMPILE, true)
-        } catch (e: Exception) {
-            true
-        }
-    }
+    /** 项目同步/编辑与语义展开使用同一显式编译许可，不因注册表缺失默认启动编译器。 */
+    private fun isAutoCompileEnabled(): Boolean = MacroExpansionSettings.getInstance(project).autoCompileMacroSource
 
     private fun isExpansionAnalysisEnabled(): Boolean {
         return try {

@@ -69,6 +69,7 @@ internal class FullProjectMacroDeclarationLocator : MacroDeclarationLocator {
         val psiManager = PsiManager.getInstance(project)
 
         return FileTypeIndex.getFiles(CangJieFileType.INSTANCE, scope)
+            .filterNot { org.cangnova.cangjie.CjSourceKind.isMacroCallOutputFileName(it.name) }
             .mapNotNull { virtualFile ->
                 com.intellij.openapi.progress.ProgressManager.checkCanceled()
                 val cjFile = psiManager.findFile(virtualFile) as? CjFile ?: return@mapNotNull null

@@ -1,0 +1,13 @@
+name: Set up Windows macro acceptance SDK
+description: Install the pinned official SDK and require its real compiler, macro server and runtime.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/cangjie-macro-sdk/archive
+        key: macro-sdk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-macro-acceptance-sdk/sdk.json') }}
+    - name: Verify and install real Windows SDK
+      shell: pwsh
+      run: |
+        & "$env:GITHUB_ACTION_PATH/setup.ps1" -ArchiveDirectory "$env:RUNNER_TEMP/cangjie-macro-sdk/archive" -InstallDirectory "$env:RUNNER_TEMP/cangjie-macro-sdk/install"

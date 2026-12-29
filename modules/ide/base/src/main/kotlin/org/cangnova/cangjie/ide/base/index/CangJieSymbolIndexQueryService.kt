@@ -24,6 +24,7 @@ import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.stubs.StubIndex
 import com.intellij.psi.stubs.StubIndexKey
 import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.psi.PsiNameIdentifierOwner
 import org.cangnova.cangjie.analysis.api.platform.index.CaSymbolIndexEntry
 import org.cangnova.cangjie.analysis.api.platform.index.CaSymbolIndexEntryKind
 import org.cangnova.cangjie.analysis.api.platform.index.CaSymbolIndexNameFilter
@@ -32,7 +33,7 @@ import org.cangnova.cangjie.analysis.api.platform.index.CaSymbolIndexQuery
 import org.cangnova.cangjie.analysis.api.platform.index.CaSymbolIndexQueryService
 import org.cangnova.cangjie.name.Name
 import org.cangnova.cangjie.psi.CjClassLikeDeclaration
-import org.cangnova.cangjie.psi.CjDeclaration
+import org.cangnova.cangjie.psi.CjElement
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -66,10 +67,9 @@ class CangJieSymbolIndexQueryService(
         get() = queryCountAtomic.get()
 
     /**
-     * 累计扫描过的索引键数（含被前缀筛掉的）。
+     * 累计实际读取的索引键数：一次查询在四个语义索引中各定位一个有限名称片段键。
      *
-     * 这是「没有退化成全工作区扫描」的机械判据：它只随**索引键集合**增长，
-     * 不随项目文件数增长。
+     * 查询不枚举项目或库的全部名称，因此数量不随项目文件数或 SDK 声明数增长。
      */
     val scannedKeyCount: Int
         get() = scannedKeyCountAtomic.get()
@@ -101,24 +101,26 @@ class CangJieSymbolIndexQueryService(
             if (DumbService.isDumb(project)) return emptyList()
 
             val result = linkedSetOf<CaSymbolIndexEntry>()
+            val discoveryKey = CangJieStubIndexKeys.discoveryQueryKey(filter)
             for ((key, kind) in INDEXED_KEYS) {
                 ProgressManager.checkCanceled()
-                for (candidate in StubIndex.getInstance().getAllKeys(key, project)) {
+                // 每个语义索引只读一个精确名称片段键；不枚举全局名称，也不扫描文件。
+                scannedKeyCountAtomic.incrementAndGet()
+                for (target in StubIndex.getElements(key, discoveryKey, project, analysisScope, CjElement::class.java)) {
                     ProgressManager.checkCanceled()
-                    scannedKeyCountAtomic.incrementAndGet()
-                    // 过滤口径与无平台实现完全一致（同一个 `matches`，不另写规则）。
-                    if (!filter.matches(Name.identifier(candidate))) continue
-                    for (declaration in StubIndex.getElements(key, candidate, project, analysisScope, CjDeclaration::class.java)) {
-                        ProgressManager.checkCanceled()
-                        val target = declaration as? CjDeclaration ?: continue
-                        val name = Name.identifier(candidate)
-                        result += CaSymbolIndexEntry(
-                            packageFqName = target.containingCjFile?.packageFqName ?: continue,
-                            name = name,
-                            kind = kind,
-                            ownerClassId = target.ownerClassIdOrNull(kind),
-                        )
-                    }
+                    val containingFile = target.containingCjFile
+                    if (containingFile.sourceKind == org.cangnova.cangjie.CjSourceKind.MACRO_CALL ||
+                        org.cangnova.cangjie.CjSourceKind.isMacroCallOutputFileName(containingFile.name)
+                    ) continue
+                    val candidate = (target as? PsiNameIdentifierOwner)?.name ?: continue
+                    val name = Name.identifier(candidate)
+                    if (!filter.matches(name)) continue
+                    result += CaSymbolIndexEntry(
+                        packageFqName = containingFile.packageFqName,
+                        name = name,
+                        kind = kind,
+                        ownerClassId = target.ownerClassIdOrNull(kind),
+                    )
                 }
             }
             queryNanosAtomic.addAndGet(System.nanoTime() - startedNanos)
@@ -134,7 +136,7 @@ class CangJieSymbolIndexQueryService(
      * 所以这一条不是可选信息——缺了它整类候选会被静默丢掉。
      * 其余 kind 是顶层声明，`ownerClassId` 保持 `null`。
      */
-    private fun CjDeclaration.ownerClassIdOrNull(kind: CaSymbolIndexEntryKind) =
+    private fun CjElement.ownerClassIdOrNull(kind: CaSymbolIndexEntryKind) =
         if (kind == CaSymbolIndexEntryKind.ENUM_CONSTRUCTOR) {
             PsiTreeUtil.getParentOfType(this, CjClassLikeDeclaration::class.java, false)?.getClassId()
         } else {
@@ -145,7 +147,7 @@ class CangJieSymbolIndexQueryService(
         /**
          * 键 → 种类的映射。与 [CangJieStubIndexKeys] 一一对应，改一处必须改两处。
          */
-        private val INDEXED_KEYS: List<Pair<StubIndexKey<String, CjDeclaration>, CaSymbolIndexEntryKind>> = listOf(
+        private val INDEXED_KEYS: List<Pair<StubIndexKey<String, CjElement>, CaSymbolIndexEntryKind>> = listOf(
             CangJieStubIndexKeys.TOP_LEVEL_CLASS_LIKE to CaSymbolIndexEntryKind.CLASS_LIKE,
             CangJieStubIndexKeys.TOP_LEVEL_TYPE_ALIAS to CaSymbolIndexEntryKind.TYPE_ALIAS,
             CangJieStubIndexKeys.TOP_LEVEL_CALLABLE to CaSymbolIndexEntryKind.CALLABLE,

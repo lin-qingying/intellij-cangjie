@@ -35,8 +35,8 @@ import com.intellij.util.ArrayUtil
 import com.intellij.util.io.BaseDataReader.SleepingPolicy
 import com.intellij.util.io.BaseOutputReader
 import com.intellij.util.system.OS
-import com.pty4j.unix.Pty
 import org.cangnova.cangjie.debugger.protobuf.pty.NamedPipe
+import org.cangnova.cangjie.debugger.protobuf.pty.UnixPtyOutput
 import org.cangnova.cangjie.debugger.protobuf.pty.WindowsPipe
 import org.cangnova.cangjie.debugger.protobuf.services.impl.IOResourceManager
 import java.io.File
@@ -132,8 +132,15 @@ abstract class ProcessOutputReaders(
      * 创建Unix PTY读取器
      */
     private fun createUnixPtyReaders(readerArray: Array<OutputReader?>) {
-        readerArray[STDOUT_INDEX] = UnixPtyOutputReader(ProcessOutputTypes.STDOUT)
-        readerArray[STDERR_INDEX] = UnixPtyOutputReader(ProcessOutputTypes.STDERR)
+        val stdout = UnixPtyOutputReader(ProcessOutputTypes.STDOUT)
+        val stderr = try {
+            UnixPtyOutputReader(ProcessOutputTypes.STDERR)
+        } catch (failure: Throwable) {
+            runCatching { stdout.close() }.onFailure(failure::addSuppressed)
+            throw failure
+        }
+        readerArray[STDOUT_INDEX] = stdout
+        readerArray[STDERR_INDEX] = stderr
     }
 
     /**
@@ -351,16 +358,14 @@ abstract class ProcessOutputReaders(
      * Unix PTY输出读取器
      */
     protected inner class UnixPtyOutputReader private constructor(
-        private val pty: Pty,
+        private val terminal: UnixPtyOutput,
         type: Key<*>
-    ) : OutputReader(type, pty.slaveName, pty.inputStream, SleepingPolicy.BLOCKING) {
+    ) : OutputReader(type, terminal.slaveName, terminal.inputStream, SleepingPolicy.BLOCKING) {
 
-        constructor(type: Key<*>) : this(Pty(true), type)
+        constructor(type: Key<*>) : this(UnixPtyOutput.open(), type)
 
-        override fun close() {
-            runCatching { super.close() }
-                .also { runCatching { pty.close() } }
-                .getOrThrow()
+        public override fun close() {
+            terminal.use { super.close() }
         }
     }
 

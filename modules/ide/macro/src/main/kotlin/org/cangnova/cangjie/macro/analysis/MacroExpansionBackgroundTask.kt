@@ -141,6 +141,7 @@ class MacroExpansionBackgroundTask(
         return try {
             ReadAction.compute<Collection<VirtualFile>, Exception> {
                 FileTypeIndex.getFiles(CangJieFileType.INSTANCE, GlobalSearchScope.projectScope(project))
+                    .filterNot { org.cangnova.cangjie.CjSourceKind.isMacroCallOutputFileName(it.name) }
             }
         } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
             throw e

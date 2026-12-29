@@ -19,6 +19,7 @@ package org.cangnova.cangjie.ide.references
 import com.intellij.lang.annotation.HighlightSeverity
 import kotlin.test.assertEquals
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
+import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.test.CANGJIE_WITH_STDLIB
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
 import org.cangnova.cangjie.test.ProjectDescriptorKind
@@ -64,12 +65,13 @@ class CjMacroContextAnnotatorTest : CangJieLightCodeInsightFixtureTestCase() {
             """.trimIndent(),
         )
 
+        awaitMacroSnapshotRefresh(myFixture.file as CjFile)
         val descriptions = myFixture.doHighlighting(HighlightSeverity.INFORMATION)
             .mapNotNull { it.description }
         val parentHint = CangJieMacroBundle.message("macro.context.parent.check", "Outer")
         val childHint = CangJieMacroBundle.message("macro.context.child.messages", "Inner")
 
-        assertEquals(2, descriptions.count { it == parentHint })
-        assertEquals(2, descriptions.count { it == childHint })
+        assertEquals(2, descriptions.count { it == parentHint }, descriptions.joinToString())
+        assertEquals(2, descriptions.count { it == childHint }, descriptions.joinToString())
     }
 }

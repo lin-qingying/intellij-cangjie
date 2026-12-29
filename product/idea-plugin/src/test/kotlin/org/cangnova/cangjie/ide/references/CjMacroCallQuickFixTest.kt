@@ -20,6 +20,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertFalse
 import org.cangnova.cangjie.macro.service.MacroCompilationService
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
+import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.test.CANGJIE_WITH_STDLIB
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
 import org.cangnova.cangjie.test.ProjectDescriptorKind
@@ -34,6 +35,7 @@ class CjMacroCallQuickFixTest : CangJieLightCodeInsightFixtureTestCase() {
             "consumer.cj",
             "package consumer\nfunc useMacro() { @<caret>Build(42) }",
         )
+        awaitMacroSnapshotRefresh(myFixture.file as CjFile)
         myFixture.doHighlighting()
 
         val action = myFixture.findSingleIntention(
@@ -41,7 +43,7 @@ class CjMacroCallQuickFixTest : CangJieLightCodeInsightFixtureTestCase() {
         )
         myFixture.launchAction(action)
 
-        assertContains(myFixture.file.text, "import macro_pkg.*")
+        assertContains(myFixture.file.text, "import macro_pkg.Build")
     }
 
     @ProjectDescriptorKind(CANGJIE_WITH_STDLIB)
@@ -51,6 +53,7 @@ class CjMacroCallQuickFixTest : CangJieLightCodeInsightFixtureTestCase() {
             "consumer.cj",
             "package consumer\nfunc useMacro() { @Buid<caret>(42) }",
         )
+        awaitMacroSnapshotRefresh(myFixture.file as CjFile)
         myFixture.doHighlighting()
 
         val action = myFixture.findSingleIntention(
@@ -59,7 +62,7 @@ class CjMacroCallQuickFixTest : CangJieLightCodeInsightFixtureTestCase() {
         myFixture.launchAction(action)
 
         assertContains(myFixture.file.text, "@Build(42)")
-        assertContains(myFixture.file.text, "import macro_pkg.*")
+        assertContains(myFixture.file.text, "import macro_pkg.Build")
     }
 
     @ProjectDescriptorKind(CANGJIE_WITH_STDLIB)
@@ -69,6 +72,7 @@ class CjMacroCallQuickFixTest : CangJieLightCodeInsightFixtureTestCase() {
             "consumer.cj",
             "package consumer\nimport macro_pkg.*\nfunc useMacro() { @<caret>Build(42) }",
         )
+        awaitMacroSnapshotRefresh(myFixture.file as CjFile)
         myFixture.doHighlighting()
 
         val compileService = MacroCompilationService.getInstance(project)

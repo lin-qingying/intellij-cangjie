@@ -60,8 +60,8 @@ class PlatformMatrixDeclarationTest : CangJieLightPlatformCodeInsightFixtureTest
         val properties = Properties().apply {
             root.resolve("gradle.properties").bufferedReader(Charsets.UTF_8).use { load(it) }
         }
-        val platformVersion = requireNotNull(properties.getProperty("platformVersion")) {
-            "gradle.properties 必须声明 platformVersion"
+        val platformVersion = requireNotNull(System.getProperty("cangjie.intellij.platform")) {
+            "测试任务必须传入所选择的平台，不能读取 gradle.properties 默认值代替当前构建"
         }
         // net.saliman.properties 由 platformVersion 选择正式平台 profile，产品 convention 消费该声明。
         assertEquals("platformVersion", properties.getProperty("propertiesPluginEnvironmentNameProperty"))
@@ -93,7 +93,7 @@ class PlatformMatrixDeclarationTest : CangJieLightPlatformCodeInsightFixtureTest
         // JUnit3 的 `assertEquals` 是 (message, expected, actual)：位置参数会把消息当成期望值，
         // 因此这里一律用命名参数走 kotlin.test 的重载（同仓其它测试也有同样的注记）。
         assertEquals(
-            expected = sinceBuild,
+            expected = sinceBuild.substringBefore('.'),
             actual = platformVersion,
             message = "构建目标平台必须就是声明的兼容基线：改了声明就必须同时改构建目标",
         )
@@ -102,14 +102,14 @@ class PlatformMatrixDeclarationTest : CangJieLightPlatformCodeInsightFixtureTest
             "每个声明兼容的平台都必须有 platform/<版本>/ 差异目录（平台 API 差异只放那里）",
         )
         assertTrue(
-            untilBuild.startsWith("$sinceBuild.") || untilBuild == sinceBuild,
+            untilBuild == "$platformVersion.*",
             "兼容上限必须落在已测基线之内（当前 sinceBuild=$sinceBuild, untilBuild=$untilBuild）：" +
                 "未测平台不得声明兼容",
         )
 
         val runningBaseline = ApplicationInfo.getInstance().build.baselineVersion
         assertEquals(
-            expected = sinceBuild.toInt(),
+            expected = platformVersion.toInt(),
             actual = runningBaseline,
             message = "跑测试的平台必须就是声明兼容的平台（未测平台不得声明兼容）",
         )

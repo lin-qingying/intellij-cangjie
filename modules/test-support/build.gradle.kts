@@ -18,6 +18,8 @@ dependencies {
     testFixturesImplementation(libs.cangjieCommonForIde)
     testFixturesImplementation(libs.cangjiePsiForIde)
     testFixturesImplementation(libs.cangjieCfirForIde)
+    // 轻量 SDK 通过发布包中的 FlatBuffers schema 读取 CJO 导入表。
+    testFixturesImplementation(libs.cangjieMacroForIde)
     testFixturesImplementation(libs.cangjieAnalysisApiForIde)
     testFixturesImplementation(libs.cangjieAnalysisApiCfirForIde)
     testFixturesImplementation(libs.cangjieAnalysisApiStandaloneForIde)

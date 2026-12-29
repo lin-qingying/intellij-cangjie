@@ -79,8 +79,9 @@ abstract class CangJieSharedInlayHintsProvider : InlayHintsProvider {
      * 任何失败只记日志：inlay hint 是辅助信息，不能因为一条提示算不出来就影响编辑器渲染。
      */
     private fun collectHints(file: CjFile, sink: InlayTreeSink) {
+        val effectiveOptions = resolveEffectiveOptions(sink) ?: return
         val hints = try {
-            analyze(file) { CangJieInlayHintCollector.collect(file, null, this, options) }
+            analyze(file) { CangJieInlayHintCollector.collect(file, null, this, effectiveOptions) }
         } catch (cancelled: ProcessCanceledException) {
             throw cancelled
         } catch (cancelled: CancellationException) {
@@ -91,6 +92,7 @@ abstract class CangJieSharedInlayHintsProvider : InlayHintsProvider {
         }
 
         for (hint in hints) {
+            ProgressManager.checkCanceled()
             val optionId = optionIdOf(hint.target)
             if (optionId == null) {
                 addHintPresentation(sink, hint)
@@ -102,6 +104,38 @@ abstract class CangJieSharedInlayHintsProvider : InlayHintsProvider {
                 }
             }
         }
+    }
+
+    /**
+     * 先经声明式 `whenOptionEnabled` 探测当前实际开启的子项开关，避免所有子项关闭时仍启动 `analyze(file)`。
+     */
+    private fun resolveEffectiveOptions(sink: InlayTreeSink): CangJieInlayHintOptions? {
+        fun isEnabled(optionId: String): Boolean {
+            var enabled = false
+            sink.whenOptionEnabled(optionId) { enabled = true }
+            return enabled
+        }
+
+        val effective = CangJieInlayHintOptions(
+            showPropertyTypes = options.showPropertyTypes && isEnabled("hints.type.property"),
+            showLocalVariableTypes = options.showLocalVariableTypes &&
+                (isEnabled("hints.type.local.variable") || isEnabled("hints.type.variable")),
+            showFunctionReturnTypes = options.showFunctionReturnTypes && isEnabled("hints.type.function.return"),
+            showParameterNames = options.showParameterNames,
+            showRangeValues = options.showRangeValues && isEnabled("cangjie.values.ranges"),
+            showLambdaReturns = options.showLambdaReturns && isEnabled("hints.lambda.return"),
+            showCallChainTypes = options.showCallChainTypes,
+            showAnnotationArgumentNames = options.showAnnotationArgumentNames && isEnabled("hints.annotation.parameter.name"),
+        )
+        val hasAnyEnabled = effective.showPropertyTypes ||
+            effective.showLocalVariableTypes ||
+            effective.showFunctionReturnTypes ||
+            effective.showParameterNames ||
+            effective.showRangeValues ||
+            effective.showLambdaReturns ||
+            effective.showCallChainTypes ||
+            effective.showAnnotationArgumentNames
+        return effective.takeIf { hasAnyEnabled }
     }
 
     /**

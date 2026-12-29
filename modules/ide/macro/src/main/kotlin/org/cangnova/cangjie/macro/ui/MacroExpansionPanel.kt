@@ -361,8 +361,8 @@ class MacroExpansionPanel(
         val row = newRow()
         row += caption(CangJieMacroBundle.message("macro.expansion.panel.contribution.legend"))
 
-        val visibleCount = if (responsiveMode == ResponsiveMode.WIDE) items.size else minOf(2, items.size)
-        items.take(visibleCount).forEach { contribution ->
+        // 信息区已有纵向滚动视口；所有来源层均保持可读，窄窗由真实行高触发滚动。
+        items.forEach { contribution ->
             row += JBLabel(
                 CangJieMacroBundle.message(
                     "macro.expansion.panel.contribution",
@@ -377,27 +377,6 @@ class MacroExpansionPanel(
             }
         }
 
-        if (visibleCount < items.size) {
-            row += InplaceButton(
-                CangJieMacroBundle.message("macro.expansion.panel.contribution.legend.more"),
-                MacroExpansionStyle.chevronDownIcon,
-            ) {
-                showEntriesPopup(
-                    row,
-                    CangJieMacroBundle.message("macro.expansion.panel.contribution.legend"),
-                    items.map { contribution ->
-                        PopupEntry(
-                            CangJieMacroBundle.message(
-                                "macro.expansion.panel.contribution",
-                                contribution.macroName,
-                                contribution.expansionDepth + 1,
-                            ),
-                            ContributionDotIcon(MacroExpansionStyle.contributionAccent(contribution.expansionDepth)),
-                        )
-                    },
-                )
-            }
-        }
         return row
     }
 
@@ -415,35 +394,10 @@ class MacroExpansionPanel(
         val row = newRow()
         row += caption(CangJieMacroBundle.message("macro.expansion.panel.contribution.drilldown.label"))
 
-        val visibleCount = when (responsiveMode) {
-            ResponsiveMode.WIDE -> nested.size
-            ResponsiveMode.TABLET -> minOf(2, nested.size)
-            ResponsiveMode.COMPACT -> 1
-        }
-        nested.take(visibleCount).forEach { contribution ->
+        nested.forEach { contribution ->
             row += drilldownButton(contribution)
         }
 
-        if (visibleCount < nested.size) {
-            row += InplaceButton(
-                CangJieMacroBundle.message("macro.expansion.panel.contribution.drilldown.more"),
-                MacroExpansionStyle.chevronDownIcon,
-            ) {
-                showEntriesPopup(
-                    row,
-                    CangJieMacroBundle.message("macro.expansion.panel.contribution.drilldown.label"),
-                    nested.drop(visibleCount).map { contribution ->
-                        PopupEntry(
-                            CangJieMacroBundle.message(
-                                "macro.expansion.panel.contribution.drilldown.enter",
-                                contribution.macroName,
-                            ),
-                            MacroExpansionStyle.drilldownIcon,
-                        ) { enterNestedContribution(contribution) }
-                    },
-                )
-            }
-        }
         return row
     }
 

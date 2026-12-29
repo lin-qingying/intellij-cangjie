@@ -4,7 +4,6 @@ import com.intellij.openapi.module.Module
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.search.GlobalSearchScope
-import com.intellij.psi.search.impl.VirtualFileEnumeration
 import it.unimi.dsi.fastutil.objects.Object2IntMap
 
 /**
@@ -42,8 +41,6 @@ class CombinedSourceAndClassRootsScope private constructor(
     override fun isSearchInModuleContent(aModule: Module): Boolean = aModule in modules
 
     override fun isSearchInLibraries(): Boolean = includesLibraryClassRoots || includesLibrarySourceRoots
-
-    override fun computeFileEnumeration(): VirtualFileEnumeration? = null
 
     override fun equals(other: Any?): Boolean =
         this === other || other is CombinedSourceAndClassRootsScope && roots == other.roots

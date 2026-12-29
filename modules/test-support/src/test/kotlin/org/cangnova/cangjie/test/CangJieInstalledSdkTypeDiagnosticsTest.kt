@@ -11,8 +11,16 @@ import com.google.gson.JsonParser
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.testFramework.LightProjectDescriptor
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
+import org.cangnova.cangjie.analysis.api.analyze
+import org.cangnova.cangjie.analysis.api.permissions.allowAnalysisOnEdt
+import org.cangnova.cangjie.analysis.api.resolution.CaFunctionCall
+import org.cangnova.cangjie.analysis.api.resolution.calls
+import org.cangnova.cangjie.analysis.api.symbols.name
+import org.cangnova.cangjie.psi.CjCallExpression
+import org.cangnova.cangjie.psi.CjFile
 import org.junit.Assume.assumeTrue
 import java.nio.file.Files
 import java.nio.file.Path
@@ -175,9 +183,27 @@ class CangJieInstalledSdkTypeDiagnosticsTest : CangJieLightPlatformCodeInsightFi
             val end = error.actualEndOffset.coerceIn(start, source.length)
             "[" + error.description + "]@" + start + ".." + end + ": " + source.substring(start, end)
         }
+        val callSignatures = if (errors.isEmpty()) "" else allowAnalysisOnEdt {
+            analyze(myFixture.file as CjFile) {
+                PsiTreeUtil.findChildrenOfType(myFixture.file, CjCallExpression::class.java)
+                    .filter { it.text.contains("client(") || it.text.contains("handshake(") }
+                    .joinToString("\n") { call ->
+                        val info = call.resolveToCall()
+                        "${call.text}: ${info?.javaClass?.name}; " + info?.calls
+                            ?.filterIsInstance<CaFunctionCall<*>>()
+                            ?.joinToString { candidate ->
+                                val signature = candidate.partiallyAppliedSymbol.signature
+                                "${signature.symbol.name}: " + signature.valueParameters.joinToString { parameter ->
+                                    "${parameter.symbol.name}:${parameter.returnType.presentation}" +
+                                        ", named=${parameter.symbol.isNamed}, default=${parameter.symbol.hasDefaultValue}"
+                                }
+                            }
+                    }
+            }
+        }
         assertTrue(
             errors.isEmpty(),
-            "$scenario should have no error highlights: $renderedErrors",
+            "$scenario should have no error highlights: $renderedErrors\n$callSignatures",
         )
     }
 }

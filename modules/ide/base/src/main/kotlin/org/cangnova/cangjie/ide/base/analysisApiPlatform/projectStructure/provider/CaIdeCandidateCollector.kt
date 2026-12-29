@@ -3,6 +3,7 @@ package org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.provi
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiFileSystemItem
 import org.cangnova.cangjie.analysis.decompiled.psi.BuiltinsVirtualFileProvider
+import org.cangnova.cangjie.lang.declarations.CangJieBuiltInFileType
 
 /**
  * 对位 Kotlin `CandidateCollector`。
@@ -57,9 +58,11 @@ internal object CaIdeCandidateCollector {
             return listOf(CaModuleCandidate.LibraryBinaryFile(virtualFile))
         }
 
-        val sourceRoot = state.getSourceRootForFile(virtualFile)
-        if (sourceRoot != null && state.isInSource(virtualFile)) {
-            return listOf(CaModuleCandidate.SourceRoot(sourceRoot))
+        if (virtualFile.fileType !is CangJieBuiltInFileType) {
+            val sourceRoot = state.getSourceRootForFile(virtualFile)
+            if (sourceRoot != null && state.isInSource(virtualFile)) {
+                return listOf(CaModuleCandidate.SourceRoot(sourceRoot))
+            }
         }
 
         return listOf(CaModuleCandidate.NotUnderContentRoot(item))

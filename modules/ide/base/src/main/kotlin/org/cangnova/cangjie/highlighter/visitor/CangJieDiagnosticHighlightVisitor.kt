@@ -32,12 +32,14 @@ import com.intellij.codeInsight.daemon.impl.analysis.HighlightingLevelManager
 import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.createSmartPointer
 import com.intellij.xml.util.XmlStringUtil
 import org.cangnova.cangjie.analysis.api.CaExperimentalApi
+import org.cangnova.cangjie.analysis.api.CaSession
 import org.cangnova.cangjie.analysis.api.analyze
 import org.cangnova.cangjie.analysis.api.components.CaDiagnosticCheckerFilter
 import org.cangnova.cangjie.analysis.api.diagnostics.CaDiagnostic
@@ -53,20 +55,37 @@ import org.cangnova.cangjie.psi.CjElement
 
 internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRangeExtension {
     /**
-     * 将诊断预先按 PSI 元素分组，visit 时按元素顺序逐个吐出，避免整文件闪烁。
+     * 可见区域优先（visible-first）的按需诊断访问器：
+     *
+     * `GeneralHighlightingPass` 会按「当前可见视口内（inside）→ 视口外（outside）」顺序遍历 PSI 元素。
+     * 无论是整文件更新（冷启动/首次打开大文件）还是局部脏区间更新，均不再在 `action.run()` 前阻塞跑全文件
+     * `file.collectDiagnostics()`，而是在单个 `analyze(contextFile)` 会话内直接沿平台遍历顺序调用
+     * `element.diagnostics(ONLY_COMMON_CHECKERS)`：
+     * - 可见视口内的函数/声明会第一时间解析并呈现诊断，避免大文件（数百行、十余个 extend）冷启动卡死当前屏幕；
+     * - 底层 `FileStructure` 按声明容器惰性缓存每个 `FileStructureElement` 的诊断，同一容器内后续元素查询
+     *   直接命中缓存，不会重复执行 body-resolve 或 checker。
      */
-    private var diagnosticsMap: Map<PsiElement, List<HighlightInfo.Builder>> = emptyMap()
+    private var activeSession: CaSession? = null
     private var holder: HighlightInfoHolder? = null
 
     override fun suitableForFile(file: PsiFile): Boolean {
         return shouldHighlightDiagnostics(file)
     }
 
+    @OptIn(CaExperimentalApi::class)
     override fun visit(element: PsiElement) {
-        val diagnostics = diagnosticsMap[element] ?: return
-        for (builder in diagnostics) {
-            val info = builder.create() ?: continue
-            holder!!.add(info)
+        val currentSession = activeSession ?: return
+        if (element !is CjElement) return
+        ProgressManager.checkCanceled()
+        val diagnostics = with(currentSession) {
+            element.diagnostics(CaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
+        }
+        if (diagnostics.isEmpty()) return
+        for (diagnostic in diagnostics) {
+            for (range in diagnostic.effectiveRanges()) {
+                val info = with(currentSession) { createHighlightInfo(diagnostic, range) }.create() ?: continue
+                holder!!.add(info)
+            }
         }
     }
 
@@ -83,37 +102,21 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
             val contextFile = holder.contextFile as? CjFile
                 ?: error("${CjFile::class.simpleName} files expected but got ${holder.contextFile::class.simpleName}")
 
-            diagnosticsMap = analyzeFile(contextFile)
-            action.run()
+            analyze(contextFile) {
+                activeSession = this
+                action.run()
+            }
         } catch (e: Throwable) {
             if (Logger.shouldRethrow(e)) throw e
             // TODO: Port CangJieHighlightingSuspender to K2 to avoid the issue with infinite highlighting loop restart
             throw e
         } finally {
             // do not leak Editor, since CangJieDiagnosticHighlightVisitor is a project-level extension
-            this.diagnosticsMap = emptyMap()
+            this.activeSession = null
             this.holder = null
         }
 
         return true
-    }
-
-    private fun analyzeFile(file: CjFile): Map<PsiElement, List<HighlightInfo.Builder>> = analyze(file) {
-        val diagnostics = file.collectDiagnostics(CaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
-        val builders = diagnostics.mapNotNull { diagnostic ->
-            val psi = diagnostic.psi
-            val ranges = diagnostic.effectiveRanges()
-            psi to ranges.map { range -> createHighlightInfo(diagnostic, range) }
-        }
-
-        val destination = LinkedHashMap<PsiElement, List<HighlightInfo.Builder>>(builders.size)
-        for ((psi, psiBuilders) in builders) {
-            destination.compute(psi) { _, old ->
-                if (old == null) psiBuilders else old + psiBuilders
-            }
-        }
-
-        destination
     }
 
     override fun clone(): HighlightVisitor {
@@ -127,6 +130,11 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
         fun shouldHighlightDiagnostics(file: PsiFile): Boolean {
             if (CangJieSemanticEngineService.getInstance(file.project).engine != CangJieSemanticEngine.CFIR) return false
             if (file !is CjFile || file.isCompiled) return false
+            if (file.sourceKind == org.cangnova.cangjie.CjSourceKind.MACRO_CALL ||
+                org.cangnova.cangjie.CjSourceKind.isMacroCallOutputFileName(file.name)
+            ) {
+                return false
+            }
 
             val viewProvider = file.viewProvider
             val isInjection = InjectedLanguageManager.getInstance(file.project).isInjectedViewProvider(viewProvider)
@@ -226,7 +234,7 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
                     .filter { it.factoryName == diagnosticFactoryName }
 
                 for (diagnostic in restoredDiagnostics) {
-                    for (result in with(quickFixService) { restoredSession.getQuickFixesWithCatchingFor(diagnostic) }) {
+                    for (result in with(quickFixService) { restoredSession.getLazyQuickFixesWithCatchingFor(diagnostic) }) {
                         // lazy 通道同样按条降级：注册成功才挂载，取消异常继续传播，其余失败记日志。
                         result.onSuccess { quickFix -> registrar.register(quickFix) }
                             .onFailure { error ->

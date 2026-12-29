@@ -2,17 +2,21 @@ package org.cangnova.cangjie.test
 
 import com.intellij.lang.documentation.ide.IdeDocumentationTargetProvider
 import com.intellij.openapi.module.ModuleManager
+import com.intellij.openapi.editor.ex.EditorEx
+import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.platform.backend.documentation.impl.computeDocumentationBlocking
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.testFramework.LightProjectDescriptor
 import org.cangnova.cangjie.analysis.api.permissions.allowAnalysisOnEdt
 import org.cangnova.cangjie.lang.CangJieFileType
+import org.cangnova.cangjie.lexer.CjTokens
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjNamedFunction
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -111,8 +115,17 @@ class CangJieStdlibQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtu
         assertEquals(CangJieFileType.INSTANCE, file.fileType)
         assertTrue(file is CjFile && file.isCompiled)
 
-        val highlights = myFixture.doHighlighting()
-        assertTrue(highlights.isNotEmpty(), "反编译视图不应丢失高亮")
+        // compiled 文件不执行源码语义 pass；编辑器仍须通过真实 lexer/highlighter 保留语法颜色。
+        val iterator = (myFixture.editor as EditorEx).highlighter.createIterator(0)
+        var highlightedFunctionKeyword = false
+        while (!iterator.atEnd()) {
+            if (iterator.tokenType == CjTokens.FUNC_KEYWORD && iterator.textAttributes.foregroundColor != null) {
+                highlightedFunctionKeyword = true
+            }
+            iterator.advance()
+        }
+        assertTrue(highlightedFunctionKeyword, "反编译视图应保留实际函数关键字的编辑器高亮")
+        assertTrue(myFixture.doHighlighting(HighlightSeverity.ERROR).isEmpty(), "反编译文件不能产生源码诊断错误")
     }
 
     fun testDecompiledDeclarationQuickDoc() {
@@ -132,6 +145,35 @@ class CangJieStdlibQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtu
 
         assertNotNull(html)
         assertContains(html!!, "copyTo")
+    }
+
+    fun testDecompiledCollectionOperatorSubscriptQuickDoc() {
+        val collectionCjo = requireNotNull(
+            LocalFileSystem.getInstance().refreshAndFindFileByNioFile(
+                requireNotNull(CjProjectSdkConfig.getInstance(project).getProjectSdk()).stdlibPath
+                    .resolve("std")
+                    .resolve("std.collection.cjo"),
+            ),
+        ) { "找不到 std.collection.cjo" }
+
+        myFixture.openFileInEditor(collectionCjo)
+        val declaration = PsiTreeUtil.findChildrenOfType(myFixture.file, CjNamedFunction::class.java)
+            .firstOrNull { it.hasModifier(CjTokens.OPERATOR_KEYWORD) && it.nameIdentifier?.text == "[]" }
+        assertNotNull(declaration, "std.collection.cjo 应包含 operator func [] 声明")
+
+        val offset = assertNotNull(declaration.nameIdentifier).textRange.startOffset
+        val html = allowAnalysisOnEdt {
+            val target = IdeDocumentationTargetProvider.getInstance(project)
+                .documentationTargets(myFixture.editor, myFixture.file, offset)
+                .firstOrNull()
+                ?: return@allowAnalysisOnEdt null
+            computeDocumentationBlocking(target.createPointer())?.html
+        }
+
+        assertNotNull(html)
+        val plain = html!!.replace(Regex("<[^>]*>"), "").replace("&nbsp;", " ")
+        assertContains(plain, "operator func []")
+        assertFalse(plain.contains("*operator_"), "反编译 operator 快速文档不应泄漏内部名称：$plain")
     }
 
     private fun configureAndRender(text: String): String? {

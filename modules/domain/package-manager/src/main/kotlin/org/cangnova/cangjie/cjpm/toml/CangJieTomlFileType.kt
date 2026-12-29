@@ -26,7 +26,7 @@ package org.cangnova.cangjie.cjpm.toml
 
 import com.intellij.openapi.fileTypes.LanguageFileType
 import org.toml.TomlBundle.message
-import org.toml.TomlIcons
+import org.cangnova.cangjie.icon.CangJieIcons
 import org.toml.lang.TomlLanguage
 import javax.swing.Icon
 
@@ -47,6 +47,6 @@ object CangJieTomlFileType : LanguageFileType(TomlLanguage) {
     }
 
     override fun getIcon(): Icon {
-        return TomlIcons.TomlFile
+        return CangJieIcons.TOML
     }
 }

@@ -169,6 +169,17 @@ internal class MacroExpansionPreviewCode(
             val startOffset = contribution.textRange.startOffset.coerceIn(0, lastOffset)
             val endOffset = (contribution.textRange.endOffset - 1).coerceIn(0, lastOffset)
             if (endOffset < startOffset) return@forEach
+            val accent = MacroExpansionStyle.contributionAccent(contribution.expansionDepth)
+            // 文本范围与 gutter 色带共用主题颜色；内层通过独立图层覆盖对应的实际输出范围。
+            editor.markupModel.addRangeHighlighter(
+                startOffset,
+                endOffset + 1,
+                HighlighterLayer.FIRST + contribution.expansionDepth,
+                TextAttributes().apply {
+                    backgroundColor = java.awt.Color(accent.red, accent.green, accent.blue, 24)
+                },
+                HighlighterTargetArea.EXACT_RANGE,
+            )
             val startLine = editor.document.getLineNumber(startOffset)
             val endLine = editor.document.getLineNumber(endOffset)
             for (line in startLine..endLine) {

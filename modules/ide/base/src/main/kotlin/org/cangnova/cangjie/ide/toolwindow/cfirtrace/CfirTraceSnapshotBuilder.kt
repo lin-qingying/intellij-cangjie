@@ -3,6 +3,8 @@ package org.cangnova.cangjie.ide.toolwindow.cfirtrace
 import org.cangnova.cangjie.cfir.CfirElement
 import org.cangnova.cangjie.cfir.CfirElementWithResolveState
 import org.cangnova.cangjie.cfir.declarations.resolvePhaseOrNull
+import org.cangnova.cangjie.cfir.expressions.CfirLazyBlock
+import org.cangnova.cangjie.cfir.expressions.CfirLazyExpression
 import org.cangnova.cangjie.cfir.renderer.CfirRenderer
 import org.cangnova.cangjie.cfir.visitors.CfirDefaultVisitor
 import java.util.ArrayDeque
@@ -22,7 +24,7 @@ internal class CfirTraceSnapshotBuilder(
     ): CfirTraceSnapshot {
         val nodes = ArrayList<CfirTraceNode>(minOf(maxNodes, 1_024))
         val parentStack = ArrayDeque<String>()
-        val siblingOrdinals = HashMap<String, Int>()
+        val idOrdinals = HashMap<String, Int>()
         var truncated = false
 
         val visitor = object : CfirDefaultVisitor<Unit, Unit>() {
@@ -33,18 +35,21 @@ internal class CfirTraceSnapshotBuilder(
                 }
 
                 val kind = element.javaClass.simpleName.ifBlank { "CfirElement" }
-                val source = element.source
+                // LazyBlock没有可读取的source槽；原始阶段保留该叶节点，不为可视化物化正文。
+                val source = if (element is CfirLazyBlock) null else element.source
                 val startOffset = source?.startOffset
                 val endOffset = source?.endOffset
                 val parentId = parentStack.lastOrNull()
-                val ordinalKey = listOf(parentId ?: target.stableId, kind, startOffset, endOffset).joinToString("|")
-                val siblingOrdinal = siblingOrdinals[ordinalKey] ?: 0
-                siblingOrdinals[ordinalKey] = siblingOrdinal + 1
-                val nodeId = if (startOffset != null && endOffset != null) {
-                    "${target.stableId}/$kind@$startOffset:$endOffset#$siblingOrdinal"
+                // 序号键必须与最终 nodeId 前缀一致：不同父节点下的同类型同偏移节点
+                // （例如合成表达式或共享源码区间的类型引用）若只按 parentId 计数，会在拼出 nodeId 时发生 ID 碰撞。
+                val baseId = if (startOffset != null && endOffset != null) {
+                    "${target.stableId}/$kind@$startOffset:$endOffset"
                 } else {
-                    "${parentId ?: target.stableId}/$kind#$siblingOrdinal"
+                    "${parentId ?: target.stableId}/$kind"
                 }
+                val ordinalForId = idOrdinals[baseId] ?: 0
+                idOrdinals[baseId] = ordinalForId + 1
+                val nodeId = "$baseId#$ordinalForId"
                 val nodeTarget = target.copy(
                     stableId = nodeId,
                     declarationKind = kind,
@@ -55,6 +60,9 @@ internal class CfirTraceSnapshotBuilder(
                 val attributes = buildMap {
                     source?.kind?.let { put("sourceKind", it.javaClass.simpleName) }
                     resolveState?.let { put("resolvePhase", it) }
+                    if (element is CfirLazyBlock || element is CfirLazyExpression) {
+                        put("materialization", "LAZY")
+                    }
                 }
                 nodes += CfirTraceNode(
                     id = nodeId,

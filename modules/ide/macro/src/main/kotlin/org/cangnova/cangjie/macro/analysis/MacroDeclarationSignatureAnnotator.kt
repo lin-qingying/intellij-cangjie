@@ -21,10 +21,8 @@ import com.intellij.lang.annotation.Annotator
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiComment
-import com.intellij.psi.PsiErrorElement
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiWhiteSpace
-import com.intellij.psi.util.PsiTreeUtil
 import org.cangnova.cangjie.lexer.CjTokens
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.psi.CjFile
@@ -69,11 +67,7 @@ class MacroDeclarationSignatureAnnotator : Annotator {
         val parameters = declaration.valueParameters
         val parameterList = declaration.valueParameterList
         val parameterCountIsSupported = parameters.size in SUPPORTED_PARAMETER_COUNTS
-        val parameterListIsSyntacticallyBroken = parameterList?.let {
-            PsiTreeUtil.findChildOfType(it, PsiErrorElement::class.java) != null
-        } ?: true
         val reportParameterCount = !parameterCountIsSupported &&
-            !parameterListIsSyntacticallyBroken &&
             parameterList?.rightParenthesis != null
         if (reportParameterCount) {
             val countAnchor = when (parameters.size) {
@@ -130,13 +124,13 @@ class MacroDeclarationSignatureAnnotator : Annotator {
         }
     }
 
-    /** 映射 cjc FuncParam.begin：先取最早修饰符，否则取参数名之后的首个语法 token。 */
+    /** 对齐实测 cjc 1.1.3 FuncParam.begin：先取最早修饰符，否则取参数名起点。 */
     private fun macroParameterBegin(parameter: CjParameter): PsiElement? {
         val modifierList = parameter.modifierList
         if (modifierList != null) {
             return firstSignificantLeaf(modifierList)
         }
-        return parameter.nameIdentifier?.nextLeaf(::isSignificantLeaf)
+        return parameter.nameIdentifier
     }
 
     private fun firstSignificantLeaf(element: PsiElement): PsiElement? {

@@ -1,18 +1,20 @@
 package org.cangnova.cangjie.ide.documentation
 
 import com.google.common.html.HtmlEscapers
+import com.intellij.codeInsight.documentation.DocumentationManagerUtil
 import com.intellij.lang.documentation.DocumentationSettings
 import com.intellij.lang.documentation.QuickDocHighlightingHelper.appendStyledFragment
 import com.intellij.openapi.editor.DefaultLanguageHighlighterColors
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.TextAttributesKey
+import org.cangnova.cangjie.builtins.PrimitiveType
 import org.cangnova.cangjie.codeinsight.highlighting.CangJieHighlightingColors
 import org.cangnova.cangjie.documentation.api.DocumentationContent
 import org.cangnova.cangjie.documentation.html.DefinitionRenderer
 import org.cangnova.cangjie.highlighter.CangJieHighlighter
 import org.cangnova.cangjie.rendering.CangJieSemanticKind
 
-/** 在单次仓颉词法扫描中合并编辑器词法 key 与 Analysis 语义区间。 */
+/** 在单次仓颉词法扫描中合并编辑器词法 key、Analysis 语义区间与定义头类型超链接。 */
 internal object IdeDefinitionRenderer : DefinitionRenderer {
     override fun render(content: DocumentationContent): String {
         val text = content.definition
@@ -45,11 +47,33 @@ internal object IdeDefinitionRenderer : DefinitionRenderer {
                 val key = annotation?.kind?.textAttributesKey()
                     ?: highlighter.getTokenHighlights(currentTokenType).firstOrNull()
                 val tokenText = text.substring(startOffset, endOffset)
-                if (key == null) {
-                    append(tokenText.htmlEscape())
+                val renderedToken = if (key == null) {
+                    tokenText.htmlEscape()
                 } else {
                     // 平台样式 span 使用 addRaw；所有仓颉 token 先编码，泛型括号不能成为 HTML 标记。
-                    appendStyledFragment(tokenText.htmlEscape(), colorScheme.getAttributes(key))
+                    buildString {
+                        appendStyledFragment(tokenText.htmlEscape(), colorScheme.getAttributes(key))
+                    }
+                }
+                val linkTarget = annotation?.targetFqName
+                    ?: tokenText.takeIf {
+                        annotation == null &&
+                            text != tokenText &&
+                            tokenText in PRIMITIVE_TYPE_NAMES
+                    }
+                if (linkTarget != null) {
+                    // 对齐 Kotlin Quick Doc：定义头中的类型引用使用 plain hyperlink，且超链接包在样式 span 内部，
+                    // 让高亮样式与测试里基于文本 token 的匹配均保持完整。
+                    val linkedText = buildString {
+                        DocumentationManagerUtil.createHyperlink(this, linkTarget, tokenText.htmlEscape(), true)
+                    }
+                    if (key == null) {
+                        append(linkedText)
+                    } else {
+                        appendStyledFragment(linkedText, colorScheme.getAttributes(key))
+                    }
+                } else {
+                    append(renderedToken)
                 }
                 lexer.advance()
                 tokenType = lexer.tokenType
@@ -74,6 +98,9 @@ internal object IdeDefinitionRenderer : DefinitionRenderer {
         CangJieSemanticKind.PACKAGE -> DefaultLanguageHighlighterColors.IDENTIFIER
         CangJieSemanticKind.OTHER -> CangJieHighlightingColors.BLOCK_COMMENT
     }
+
+    private val PRIMITIVE_TYPE_NAMES: Set<String> =
+        PrimitiveType.entries.map { it.typeName.asString() }.toSet()
 
     private fun String.htmlEscape(): String = HtmlEscapers.htmlEscaper().escape(this)
 }

@@ -25,8 +25,6 @@
 package org.cangnova.cangjie.cjpm.path
 
 import com.intellij.DynamicBundle
-import com.jetbrains.SystemUtils
-import org.apache.groovy.util.SystemUtil
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths

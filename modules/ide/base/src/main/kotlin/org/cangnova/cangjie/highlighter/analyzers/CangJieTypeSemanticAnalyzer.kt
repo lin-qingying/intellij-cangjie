@@ -23,7 +23,9 @@ import org.cangnova.cangjie.codeinsight.highlighting.CangJieSemanticHighlighting
 import org.cangnova.cangjie.codeinsight.highlighting.toHighlightInfoType
 import org.cangnova.cangjie.psi.CjBasicType
 import org.cangnova.cangjie.psi.CjConstructorCalleeExpression
+import org.cangnova.cangjie.psi.CjOptionType
 import org.cangnova.cangjie.psi.CjSimpleNameExpression
+import org.cangnova.cangjie.psi.CjTypeElement
 import org.cangnova.cangjie.psi.CjTypeReference
 import org.cangnova.cangjie.psi.CjUserType
 import org.cangnova.cangjie.psi.psiUtil.getStrictParentOfType
@@ -40,12 +42,22 @@ internal class CangJieTypeSemanticAnalyzer(
 
     override fun visitUserType(type: CjUserType) {
         val typeReference = type.getStrictParentOfType<CjTypeReference>() ?: return
-        if (typeReference.typeElement !== type) return
+        // `?T` / `??T` 等语法糖会把内层 `CjUserType` 包装在一到多层 `CjOptionType` 内；
+        // 剥离 `CjOptionType` 后直接按 `reference` 解析内层符号，避免解析成外层 `std.core.Option`。
+        if (typeReference.typeElement?.unwrapOptionTypes() !== type) return
         val reference = type.referenceExpression ?: return
         if (type.isConstructorCalleeName(reference)) return
-        val classifier = CangJieSemanticHighlightingRules.resolveSuccessfulSymbol(session, typeReference) as? CaClassifierSymbol
+        val classifier = CangJieSemanticHighlightingRules.resolveSuccessfulSymbol(session, reference) as? CaClassifierSymbol
             ?: return
         highlightClassifier(reference, classifier)
+    }
+
+    private fun CjTypeElement.unwrapOptionTypes(): CjTypeElement {
+        var current: CjTypeElement = this
+        while (current is CjOptionType) {
+            current = current.getInnerType() ?: break
+        }
+        return current
     }
 
     private fun highlightClassifier(element: com.intellij.psi.PsiElement, classifier: CaClassifierSymbol) {

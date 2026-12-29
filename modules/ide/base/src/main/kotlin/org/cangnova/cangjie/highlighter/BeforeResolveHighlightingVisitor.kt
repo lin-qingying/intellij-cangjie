@@ -192,3 +192,8 @@ class BeforeResolveHighlightingVisitor(holder: HighlightInfoHolder) : AbstractHi
         }
     }
 }
+
+/** 将共享的纯语法规则接入现行 daemon 高亮遍历。 */
+internal class CangJieBeforeResolveHighlightingExtension : BeforeResolveHighlightingExtension {
+    override fun createVisitor(holder: HighlightInfoHolder): AbstractHighlightingVisitor = BeforeResolveHighlightingVisitor(holder)
+}

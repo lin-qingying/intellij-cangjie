@@ -5,10 +5,15 @@
 
 package org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.provider
 
+import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.module.ModuleManager
+import com.intellij.openapi.progress.util.ProgressIndicatorUtils
+import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.LibraryOrderEntry
@@ -22,25 +27,34 @@ import com.intellij.openapi.roots.libraries.LibraryTablesRegistrar
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.platform.backend.workspace.WorkspaceModelChangeListener
+import com.intellij.platform.backend.workspace.WorkspaceModelTopics
 import com.intellij.platform.backend.workspace.virtualFile
 import com.intellij.platform.backend.workspace.workspaceModel
+import com.intellij.platform.workspace.jps.JpsImportedEntitySource
+import com.intellij.platform.workspace.jps.entities.ContentRootEntity
 import com.intellij.platform.workspace.jps.entities.DependencyScope
 import com.intellij.platform.workspace.jps.entities.InheritedSdkDependency
 import com.intellij.platform.workspace.jps.entities.LibraryDependency
+import com.intellij.platform.workspace.jps.entities.LibraryEntity
 import com.intellij.platform.workspace.jps.entities.LibraryId
 import com.intellij.platform.workspace.jps.entities.LibraryRootTypeId
 import com.intellij.platform.workspace.jps.entities.LibraryTableId
 import com.intellij.platform.workspace.jps.entities.ModuleDependency
 import com.intellij.platform.workspace.jps.entities.ModuleDependencyItem
+import com.intellij.platform.workspace.jps.entities.ModuleEntity
 import com.intellij.platform.workspace.jps.entities.ModuleId
 import com.intellij.platform.workspace.jps.entities.ModuleSourceDependency
 import com.intellij.platform.workspace.jps.entities.SdkDependency
+import com.intellij.platform.workspace.jps.entities.SourceRootEntity
+import com.intellij.platform.workspace.storage.EntityChange
+import com.intellij.platform.workspace.storage.EntitySource
+import com.intellij.platform.workspace.storage.VersionedStorageChange
+import com.intellij.platform.workspace.storage.WorkspaceEntity
 import com.intellij.psi.PsiFileSystemItem
 import com.intellij.psi.PsiManager
 import com.intellij.psi.util.PsiModificationTracker
 import com.intellij.workspaceModel.ide.impl.legacyBridge.library.LibraryBridge
-import com.intellij.workspaceModel.ide.impl.legacyBridge.module.findModuleEntity
-import com.intellij.workspaceModel.ide.legacyBridge.ModuleBridge
 import org.cangnova.cangjie.analysis.api.impl.base.projectStructure.CaBaseResolutionScopeProvider
 import org.cangnova.cangjie.analysis.api.platform.analysisMessageBus
 import org.cangnova.cangjie.analysis.api.platform.modification.KotlinGlobalModuleStateModificationEvent
@@ -48,6 +62,8 @@ import org.cangnova.cangjie.analysis.api.platform.modification.KotlinGlobalSourc
 import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModificationEvent
 import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModificationEventListener
 import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModuleStateModificationEvent
+import org.cangnova.cangjie.analysis.api.platform.modification.publishGlobalModuleStateModificationEvent
+import org.cangnova.cangjie.analysis.api.platform.modification.publishGlobalSourceModuleStateModificationEvent
 import org.cangnova.cangjie.analysis.api.platform.projectStructure.CaDanglingFileModuleImpl
 import org.cangnova.cangjie.analysis.api.platform.projectStructure.CaProjectStructureSnapshot
 import org.cangnova.cangjie.analysis.api.platform.projectStructure.CaResolutionScope
@@ -74,6 +90,7 @@ import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.projectStructure.CaSourceModuleKind
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * IDE 平台的统一项目结构状态源。
@@ -105,12 +122,33 @@ class CaIdeProjectStructureState(
     private val outsideContentModulesByPath = ConcurrentHashMap<String, CaIdeNotUnderContentRootModule>()
     @Volatile
     private var cachedSnapshotState: CachedSnapshotState? = null
+    private val snapshotLock = ReentrantLock()
     private val resolutionScopeProvider = CaBaseResolutionScopeProvider()
 
     init {
         project.analysisMessageBus.connect(this).subscribe(
             KotlinModificationEvent.TOPIC,
             KotlinModificationEventListener(::handleModificationEvent),
+        )
+        // 冷启动阶段 JPS/DelayedProjectSynchronizer 可能在不经过 CjWorkspaceModelSync 的情况下修改
+        // WorkspaceModel，且 dumb mode 期间（例如宏展开预分析）构建的 LLSession 可能缓存残缺符号表。
+        // 统一将外部 WorkspaceModel 变更与退出 dumb mode 桥接到 Analysis API 失效事件，并重启代码分析。
+        val projectBus = project.messageBus.connect(this)
+        projectBus.subscribe(
+            WorkspaceModelTopics.CHANGED,
+            object : WorkspaceModelChangeListener {
+                override fun changed(event: VersionedStorageChange) {
+                    handleWorkspaceModelChanged(event)
+                }
+            },
+        )
+        projectBus.subscribe(
+            DumbService.DUMB_MODE,
+            object : DumbService.DumbModeListener {
+                override fun exitDumbMode() {
+                    handleExitDumbMode()
+                }
+            },
         )
     }
 
@@ -311,6 +349,75 @@ class CaIdeProjectStructureState(
     }
 
     /**
+     * 将非 `CjWorkspaceModelSync` 发起的外部 WorkspaceModel 变更桥接为 Analysis API 失效事件。
+     *
+     * `CjWorkspaceModelSync` 自己会精确发布库/源码模块失效事件，此处跳过其管理的实体源，
+     * 避免重复失效；对 JPS / DelayedProjectSynchronizer / 用户手动调整模块或库配置则立即清缓存并重跑分析。
+     */
+    private fun handleWorkspaceModelChanged(event: VersionedStorageChange) {
+        if (project.isDisposed) return
+        val hasExternalLibraryChange = event.getChanges(LibraryEntity::class.java).any(::isExternalWorkspaceChange)
+        val hasExternalSourceStructureChange =
+            event.getChanges(ModuleEntity::class.java).any(::isExternalWorkspaceChange) ||
+                event.getChanges(ContentRootEntity::class.java).any(::isExternalWorkspaceChange) ||
+                event.getChanges(SourceRootEntity::class.java).any(::isExternalWorkspaceChange)
+        if (!hasExternalLibraryChange && !hasExternalSourceStructureChange) {
+            return
+        }
+
+        val publish: () -> Unit = {
+            if (!project.isDisposed) {
+                if (hasExternalLibraryChange) {
+                    project.publishGlobalModuleStateModificationEvent()
+                } else {
+                    project.publishGlobalSourceModuleStateModificationEvent()
+                }
+                DaemonCodeAnalyzer.getInstance(project).restart()
+            }
+        }
+        if (ApplicationManager.getApplication().isWriteAccessAllowed) {
+            publish()
+        } else {
+            ApplicationManager.getApplication().invokeLater(
+                { runWriteAction(publish) },
+                project.disposed,
+            )
+        }
+    }
+
+    /**
+     * 退出 dumb mode 后失效全局模块分析会话（含项目源码模块、纯源码库 `CaLibrarySourceModule` 与二进制库）并重启代码分析。
+     *
+     * 冷启动阶段索引重建（如 `Stubs` 升级或全量扫描）可能出现在首次假 smart mode 之后，
+     * 预索引窗口内创建的 `CaLibrarySourceModule`（例如 `stdx`）session 会把空索引查找结果负缓存下来；
+     * 若仅发布 `KotlinGlobalSourceModuleStateModificationEvent`，`LLCfirSessionCacheStorageInvalidator` 与
+     * `CaIdeProjectStructureProviderCache` 会跳过库/库源码模块，导致依赖符号持续报未解析直到手动刷新项目。
+     */
+    private fun handleExitDumbMode() {
+        if (project.isDisposed) return
+        ApplicationManager.getApplication().invokeLater(
+            {
+                if (project.isDisposed || DumbService.isDumb(project)) return@invokeLater
+                runWriteAction {
+                    if (!project.isDisposed && !DumbService.isDumb(project)) {
+                        project.publishGlobalModuleStateModificationEvent()
+                    }
+                }
+                if (!project.isDisposed) {
+                    DaemonCodeAnalyzer.getInstance(project).restart()
+                }
+            },
+            project.disposed,
+        )
+    }
+
+    private fun <T : WorkspaceEntity> isExternalWorkspaceChange(change: EntityChange<T>): Boolean {
+        val entitySource: EntitySource? = change.newEntity?.entitySource ?: change.oldEntity?.entitySource
+        return entitySource !is JpsImportedEntitySource ||
+            entitySource.externalSystemId != CANGJIE_WORKSPACE_EXTERNAL_SYSTEM_ID
+    }
+
+    /**
      * IDE 平台统一构造当前模块图快照。
      *
      * 这里显式把“模块图枚举”“源码视图枚举”“可解析模块过滤”绑定到同一轮结构收集，
@@ -369,12 +476,13 @@ class CaIdeProjectStructureState(
     /**
      * IDE 平台的模块图快照需要绑定到统一的结构时间戳。
      *
-     * 这里显式用“PSI 修改 + 显式 invalidation”组成结构戳，
-     * 保证 session provider、模块查询和低层 resolve 至少围绕同一轮 Analysis API 结构视图工作。
+     * 使用可响应取消的 [ReentrantLock] + `ProgressIndicatorUtils.awaitWithCheckCanceled` 替代
+     * 不可中断的 monitor `synchronized(this)`，确保并发 `.cjo` 打开或分析读动作在写动作到达时
+     * 能够立即响应取消并安全重试，避免挂起 `EditorComposite` 初始化并导致后续导航冻结 EDT。
      */
     private fun getOrBuildSnapshot(): CaProjectStructureSnapshot {
         if (!cache.isItSafeToCacheModules()) {
-            return synchronized(this) { buildSnapshot() }
+            return withSnapshotLock { buildSnapshot() }
         }
 
         val currentStamp = currentSnapshotStamp()
@@ -383,22 +491,31 @@ class CaIdeProjectStructureState(
             return cached.snapshot
         }
 
-        synchronized(this) {
+        return withSnapshotLock {
             if (!cache.isItSafeToCacheModules()) {
-                return buildSnapshot()
+                return@withSnapshotLock buildSnapshot()
             }
 
             val synchronizedCached = cachedSnapshotState
             val synchronizedStamp = currentSnapshotStamp()
             if (synchronizedCached?.stamp == synchronizedStamp) {
-                return synchronizedCached.snapshot
+                return@withSnapshotLock synchronizedCached.snapshot
             }
 
-            return buildSnapshot().also { snapshot ->
+            buildSnapshot().also { snapshot ->
                 if (cache.isItSafeToCacheModules()) {
                     cachedSnapshotState = CachedSnapshotState(currentSnapshotStamp(), snapshot)
                 }
             }
+        }
+    }
+
+    private inline fun <T> withSnapshotLock(action: () -> T): T {
+        ProgressIndicatorUtils.awaitWithCheckCanceled(snapshotLock)
+        try {
+            return action()
+        } finally {
+            snapshotLock.unlock()
         }
     }
 
@@ -1025,10 +1142,7 @@ class CaIdeProjectStructureState(
      * 不能退化成仅使用 module name 的本地拼接键。
      */
     private fun moduleEntityId(module: Module): ModuleId {
-        require(module is ModuleBridge) {
-            "Expected ${ModuleBridge::class}, but got ${module::class} instead"
-        }
-        return module.findModuleEntity(project.workspaceModel.currentSnapshot)?.symbolicId
+        return project.workspaceModel.currentSnapshot.resolve(ModuleId(module.name))?.symbolicId
             ?: error("无法为 IntelliJ module `${module.name}` 恢复 workspace module id。")
     }
 
@@ -1094,6 +1208,8 @@ class CaIdeProjectStructureState(
         val kind: CaSourceModuleKind,
     )
 }
+
+private const val CANGJIE_WORKSPACE_EXTERNAL_SYSTEM_ID: String = "org.cangnova.cangjie.workspace"
 
 private fun sourceModuleKindForRootType(sourceRootTypeId: String?): CaSourceModuleKind {
     return if (CangJieSourceRootTypes.isTestSource(sourceRootTypeId)) {

@@ -17,7 +17,9 @@
 package org.cangnova.cangjie.run.compat
 
 import com.intellij.build.FilePosition
-import com.intellij.build.events.BuildEvents
+import com.intellij.build.events.FinishEvent
+import com.intellij.build.events.FileMessageEvent
+import com.intellij.build.events.OutputBuildEvent
 import com.intellij.build.events.BuildEventsNls
 import com.intellij.build.events.MessageEvent
 import com.intellij.build.events.StartEvent
@@ -39,8 +41,7 @@ fun createStartEvent(
     eventTime: Long,
     @BuildEventsNls.Message message: String
 ): StartEvent {
-    return BuildEvents.getInstance()
-        .start(id, message)
+    return StartEvent.builder(id, message)
         .withParentId(parentId)
         .withTime(eventTime)
         .build()
@@ -56,8 +57,7 @@ fun createFinishEvent(
     @BuildEventsNls.Message message: String,
     result: com.intellij.build.events.EventResult
 ): com.intellij.build.events.FinishEvent {
-    return BuildEvents.getInstance()
-        .finish(id, message, result)
+    return FinishEvent.builder(id, message, result)
         .withParentId(parentId)
         .withTime(eventTime)
         .build()
@@ -74,8 +74,7 @@ fun createFileMessageEvent(
     @Nls detailedMessage: String?,
     filePosition: FilePosition
 ): MessageEvent {
-    return BuildEvents.getInstance()
-        .fileMessage(message, kind, filePosition)
+    return FileMessageEvent.builder(message, kind, filePosition)
         .withParentId(parentId)
         .withGroup(group)
         .withDescription(detailedMessage)
@@ -90,8 +89,7 @@ fun createOutputBuildEvent(
     @BuildEventsNls.Message message: String,
     stdOut: Boolean
 ): com.intellij.build.events.BuildEvent {
-    return BuildEvents.getInstance()
-        .output(message)
+    return OutputBuildEvent.builder(message)
         .withParentId(parentId)
         .withOutputType(if (stdOut) ProcessOutputType.STDOUT else ProcessOutputType.STDERR)
         .build()

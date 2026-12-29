@@ -17,8 +17,6 @@ import com.intellij.psi.util.CachedValueProvider
 import com.intellij.psi.util.CachedValuesManager
 import com.intellij.util.containers.ConcurrentFactoryMap
 import com.intellij.workspaceModel.ide.impl.legacyBridge.library.LibraryBridge
-import com.intellij.workspaceModel.ide.impl.legacyBridge.module.findModuleEntity
-import com.intellij.workspaceModel.ide.legacyBridge.ModuleBridge
 import org.cangnova.cangjie.LanguageVersionSettings
 import org.cangnova.cangjie.analysis.api.projectStructure.CaLibraryModule
 import org.cangnova.cangjie.analysis.api.projectStructure.CaModule
@@ -194,10 +192,7 @@ class CaIdeProjectStructureProvider(
         } ?: state.getNotUnderContentRootModule(project)
 
     private fun getModuleEntity(openapiModule: com.intellij.openapi.module.Module): ModuleEntity? {
-        require(openapiModule is ModuleBridge) {
-            "Expected ${ModuleBridge::class}, but got ${openapiModule::class} instead"
-        }
-        return openapiModule.findModuleEntity(project.workspaceModel.currentSnapshot)
+        return project.workspaceModel.currentSnapshot.resolve(ModuleId(openapiModule.name))
     }
 
     /**

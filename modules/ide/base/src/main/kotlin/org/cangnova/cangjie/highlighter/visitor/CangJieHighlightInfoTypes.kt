@@ -51,13 +51,31 @@ internal object CangJieHighlightInfoTypes {
      * 返回给定诊断应使用的 [HighlightInfoType]。
      */
     fun of(diagnostic: CaDiagnostic): HighlightInfoType = when (diagnostic) {
-        // ── 名字找不到：与官方 sema_undeclared_type_name / sema_undeclared_identifier 同族 ──
-        // 类型位置未声明与值位置未解析必须落在同一个高亮类型上，否则同一段代码里的
-        // `let x: Missing` 与 `var a = Missing()` 会出现两种下划线样式。
+        // ── 未声明/未解析/不存在成员/不可见引用：统一走 WRONG_REF（红色文字而非红色波浪下划线）──
+        // 涵盖：
+        // - 名称/类型/导入/变量/成员未声明或未解析（UNRESOLVED_REFERENCE、UNDECLARED_TYPE_NAME、
+        //   UNRESOLVED_IMPORT、UNDEFINED_VARIABLE、NOT_MEMBER_OF、MEMBER_NOT_IMPORTED、
+        //   泛型上界成员/方法未找到）；
+        // - 不可见引用与不可见成员（INVISIBLE_REFERENCE、INVISIBLE_MEMBER）；
+        // - 未知命名参数（NAMED_PARAMETER_NOT_FOUND、UNKNOWN_NAMED_ARGUMENT 及内建注解未知参数名）；
+        // - 宏包/宏标识符未声明或未解析（MACRO_UNRESOLVED、MACRO_UNDECLARED_IDENTIFIER、MACRO_UNDEFINED_PACKAGE）。
         is CaCfirDiagnostic.UnresolvedReference,
         is CaCfirDiagnostic.UndeclaredTypeName,
         is CaCfirDiagnostic.UnresolvedImport,
+        is CaCfirDiagnostic.UndefinedVariable,
+        is CaCfirDiagnostic.NotMemberOf,
+        is CaCfirDiagnostic.MemberNotImported,
+        is CaCfirDiagnostic.GenericNoMemberMatchInUpperBounds,
+        is CaCfirDiagnostic.GenericNoMethodMatchInUpperBounds,
         is CaCfirDiagnostic.InvisibleReference,
+        is CaCfirDiagnostic.InvisibleMember,
+        is CaCfirDiagnostic.NamedParameterNotFound,
+        is CaCfirDiagnostic.UnknownNamedArgument,
+        is CaCfirDiagnostic.DeprecatedUnknownArgument,
+        is CaCfirDiagnostic.IfavailableUnknownArgName,
+        is CaCfirDiagnostic.MacroUnresolved,
+        is CaCfirDiagnostic.MacroUndeclaredIdentifier,
+        is CaCfirDiagnostic.MacroUndefinedPackage,
         -> HighlightInfoType.WRONG_REF
 
         // ── 弃用相关（与"使用已弃用 API"类 Deprecated* 诊断区分，后者仍按严重级别呈现）──

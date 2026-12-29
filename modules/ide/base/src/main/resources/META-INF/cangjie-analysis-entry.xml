@@ -45,12 +45,37 @@
         <projectService
                 serviceInterface="org.cangnova.cangjie.psi.CangJiePsiFacade"
                 serviceImplementation="org.cangnova.cangjie.analysis.api.impl.base.packages.CangJiePsiFacadeImpl"/>
-        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieTypeSemanticHighlightingVisitor"/>
-        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieParameterNamesHighlightingVisitor"/>
-        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieVariableReferenceSemanticHighlightingVisitor"/>
-        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieFunctionCallSemanticHighlightingVisitor"/>
-        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieAnnotationAndMacroSemanticHighlightingVisitor"/>
-        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieUnusedDeclarationHighlightingVisitor"/>
+        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.visitor.CangJieSemanticHighlightingVisitor"/>
+
+        <localInspection
+                language="CangJie"
+                shortName="CangJieUnusedImport"
+                groupPath="CangJie"
+                groupBundle="messages.CangJieBundle"
+                groupKey="group.names.redundant.constructs"
+                bundle="messages.CangJieBundle"
+                key="inspection.cangjie.unused.import.display.name"
+                enabledByDefault="true"
+                level="WARNING"
+                suppressId="unused"
+                runForWholeFile="true"
+                editorAttributes="NOT_USED_ELEMENT_ATTRIBUTES"
+                implementationClass="org.cangnova.cangjie.ide.inspections.CangJieUnusedImportInspection"/>
+
+        <localInspection
+                language="CangJie"
+                shortName="CangJieUnusedSymbol"
+                groupPath="CangJie"
+                groupBundle="messages.CangJieBundle"
+                groupKey="group.names.redundant.constructs"
+                bundle="messages.CangJieBundle"
+                key="inspection.unused.symbol.display.name"
+                enabledByDefault="true"
+                level="WARNING"
+                suppressId="unused"
+                runForWholeFile="true"
+                editorAttributes="NOT_USED_ELEMENT_ATTRIBUTES"
+                implementationClass="org.cangnova.cangjie.ide.inspections.CangJieUnusedSymbolInspection"/>
 
         <registryKey
                 key="cangjie.analysis.treeChangePreprocessor.fileProcessingLimit"

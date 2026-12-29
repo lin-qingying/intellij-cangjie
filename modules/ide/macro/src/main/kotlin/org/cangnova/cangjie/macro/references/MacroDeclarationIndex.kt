@@ -20,6 +20,7 @@ import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectRootModificationTracker
 import com.intellij.openapi.util.Key
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiManager
 import com.intellij.psi.search.FileTypeIndex
 import com.intellij.psi.search.GlobalSearchScope
@@ -52,6 +53,7 @@ internal object MacroDeclarationIndex {
             GlobalSearchScope.allScope(project),
             CjDeclaration::class.java,
         ).filterIsInstance<CjMacroDeclaration>()
+            .filter(::isEligibleMacroDeclaration)
     }
 
     fun all(project: Project): List<CjMacroDeclaration> {
@@ -69,6 +71,7 @@ internal object MacroDeclarationIndex {
                     scope,
                     CjDeclaration::class.java,
                 ).filterIsInstance<CjMacroDeclaration>()
+                    .filter(::isEligibleMacroDeclaration)
             }
             .distinct()
     }
@@ -105,11 +108,23 @@ internal object MacroDeclarationIndex {
         // 若项目与库中不存在任何公开宏声明，则不可能存在宏重导出，直接短路避免遍历 allScope 的全部 .cj 文件。
         if (visibleByFqName.isEmpty()) return emptyList()
 
+        // 同名宏同时存在源码声明与编译产物（.cjo）时，优先源码声明，避免已编译产物造成多目标歧义。
+        for (declarations in visibleByFqName.values) {
+            val sourceDeclarations = declarations.filter { !it.containingCjFile.isCompiled }
+            if (sourceDeclarations.isNotEmpty() && sourceDeclarations.size < declarations.size) {
+                declarations.clear()
+                declarations.addAll(sourceDeclarations)
+            }
+        }
+
         val psiManager = PsiManager.getInstance(project)
         val reexports = FileTypeIndex.getFiles(CangJieFileType.INSTANCE, GlobalSearchScope.allScope(project))
             .asSequence()
             .onEach { com.intellij.openapi.progress.ProgressManager.checkCanceled() }
+            .filterNot(::isInsideMacroBuildDirectory)
+            .filterNot { org.cangnova.cangjie.CjSourceKind.isMacroCallOutputFileName(it.name) }
             .mapNotNull { psiManager.findFile(it) as? CjFile }
+            .filterNot { it.isDeclarationFile || it.sourceKind == org.cangnova.cangjie.CjSourceKind.MACRO_CALL }
             .filter { it.packageDirective?.isMacroPackage == true }
             .flatMap { file ->
                 val exportingPackage = file.packageFqName
@@ -177,6 +192,29 @@ internal object MacroDeclarationIndex {
         return visibleByFqName.flatMap { (fqName, declarations) ->
             declarations.map { VisibleMacroDeclaration(fqName.fqName, fqName.organizationName, it) }
         }
+    }
+
+    /** 过滤掉 `.cj.d` 声明侧车、`.macrocall` 宏展开输出和 `.macro-build` 临时编译缓存中的宏声明。 */
+    private fun isEligibleMacroDeclaration(declaration: CjMacroDeclaration): Boolean {
+        val file = declaration.containingFile as? CjFile ?: return false
+        if (file.isDeclarationFile ||
+            file.sourceKind == org.cangnova.cangjie.CjSourceKind.MACRO_CALL ||
+            org.cangnova.cangjie.CjSourceKind.isMacroCallOutputFileName(file.name)
+        ) {
+            return false
+        }
+        val virtualFile = file.virtualFile
+        if (virtualFile != null && isInsideMacroBuildDirectory(virtualFile)) return false
+        return true
+    }
+
+    private fun isInsideMacroBuildDirectory(virtualFile: VirtualFile): Boolean {
+        var dir = virtualFile.parent
+        while (dir != null) {
+            if (dir.name == ".macro-build") return true
+            dir = dir.parent
+        }
+        return false
     }
 }
 

@@ -23,12 +23,14 @@ import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroDemandClassificati
 import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroResolution
 import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroResolutionContext
 import org.cangnova.cangjie.cfir.resolve.providers.macro.PreMacroRawBuildResult
-import org.cangnova.cangjie.highlighter.visitor.CangJieAnnotationAndMacroSemanticHighlightingVisitor
+import org.cangnova.cangjie.highlighter.visitor.CangJieSemanticHighlightingVisitor
 import org.cangnova.cangjie.psi.CjMacroExpression
 import org.cangnova.cangjie.highlighter.CangJieColorSettingsPage
 import org.cangnova.cangjie.highlighter.CangJieHighlightingColors
 import org.cangnova.cangjie.highlighter.CangJieHighlightInfoTypeSemanticNames
 import org.cangnova.cangjie.highlighter.CangJieUnusedHighlightingProcessor
+import org.cangnova.cangjie.ide.inspections.CangJieUnusedSymbolInspection
+import org.cangnova.cangjie.ide.inspections.CangJieUnusedImportInspection
 import org.cangnova.cangjie.cfir.resolve.providers.macro.MacroDefinitionEntry
 import org.cangnova.cangjie.config.CompilerConfiguration
 import org.cangnova.cangjie.macro.expansion.MacroConstructionReadAccess
@@ -42,6 +44,8 @@ import org.cangnova.cangjie.macro.expansion.SdkHandle
 import org.cangnova.cangjie.name.FqName
 import org.cangnova.cangjie.name.Name
 import org.cangnova.cangjie.test.CangJieLightPlatformCodeInsightFixtureTestCase
+import org.cangnova.cangjie.test.CangJieStdlibLightProjectDescriptor
+import com.intellij.testFramework.LightProjectDescriptor
 import org.cangnova.cangjie.psi.CjClass
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjExtend
@@ -59,6 +63,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class CangJiePostAnalysisSemanticHighlightingTest : CangJieLightPlatformCodeInsightFixtureTestCase() {
+    // Option、String 与自定义类的 Analysis 语义依赖真实标准库输入。
+    override fun getProjectDescriptor(): LightProjectDescriptor = CangJieStdlibLightProjectDescriptor.INSTANCE
     fun testEveryHighlightKeyHasAnEditableColorSettingsDescriptor() {
         val expectedKeys = CangJieHighlightingColors::class.memberProperties
             .map { property -> property.getter.call(CangJieHighlightingColors) as TextAttributesKey }
@@ -442,7 +448,7 @@ class CangJiePostAnalysisSemanticHighlightingTest : CangJieLightPlatformCodeInsi
             assertEquals(MacroExpansionOutcome.FAILED, macroService.metrics(module).lastOutcome)
             assertEquals(MacroInvocationSemanticKind.MACRO, macroService.invocationKind(macroCall))
             assertTrue(HighlightVisitor.EP_HIGHLIGHT_VISITOR.getExtensionList(macroProject).any {
-                it is CangJieAnnotationAndMacroSemanticHighlightingVisitor
+                it is CangJieSemanticHighlightingVisitor
             })
 
             assertHighlightAt(
@@ -1200,6 +1206,242 @@ class CangJiePostAnalysisSemanticHighlightingTest : CangJieLightPlatformCodeInsi
         assertEquals("UnusedClass", className.text)
         assertEquals(unusedClass.name!!.length, className.textRange.length)
         assertSame(className, processor.getProblemPsiElement(unusedClass))
+    }
+
+    /** 接口仅被当前文件的 extend/class 头引用时，也必须按真实实现关系视为已使用。 */
+    fun testUnusedInspectionKeepsInterfacesImplementedInTheSameFile() {
+        myFixture.enableInspections(CangJieUnusedSymbolInspection())
+        configureCangJieByText(
+            """
+            package sample.binary
+            protected interface MariaBinary<T> {
+                static func fromBinary(): ?T
+            }
+            extend Bool <: MariaBinary<Bool> {
+                public static func fromBinary(): ?Bool { return None }
+            }
+            interface ClassContract {}
+            class Consumer <: ClassContract {}
+            interface UnusedContract {}
+            """.trimIndent(),
+        )
+        val source = myFixture.file.text
+        val unusedTokens = myFixture.doHighlighting()
+            .filter { it.description?.contains("is never used") == true }
+            .map { source.substring(it.actualStartOffset, it.actualEndOffset) }
+        assertFalse("MariaBinary" in unusedTokens, "extend 实现的接口不得灰显：$unusedTokens")
+        assertFalse("ClassContract" in unusedTokens, "class 实现的接口不得灰显：$unusedTokens")
+        assertFalse("T" in unusedTokens, "?T 中的真实类型参数不得灰显：$unusedTokens")
+        assertTrue("UnusedContract" in unusedTokens, "未实现且未引用的接口仍应报告未使用")
+    }
+
+    /** 完整文件 inspection 保留远处方法体使用的星号导入，仍报告真正未使用的导入。 */
+    fun testUnusedImportInspectionReadsOffscreenExtendBodies() {
+        myFixture.addFileToProject("convert.cj", "package sample.convert\npublic func parse(): Int64 { return 1 }")
+        myFixture.addFileToProject("unused.cj", "package sample.unused\npublic class Unused {}")
+        myFixture.enableInspections(CangJieUnusedImportInspection())
+        configureCangJieByText(
+            """
+            package sample.binary
+            import sample.convert.*
+            import sample.unused.*
+            class Buffer {}
+            extend Buffer {
+                public func read(): Int64 { return parse() }
+            }
+            """.trimIndent(),
+        )
+        val source = myFixture.file.text
+        val unusedImports = myFixture.doHighlighting()
+            .filter { it.description?.startsWith("unused import ") == true }
+            .map { source.substring(it.actualStartOffset, it.actualEndOffset) }
+            .filter { "sample." in it }
+        assertTrue(unusedImports.any { "sample.unused" in it }, "真实未使用导入必须由独立 inspection 报告")
+        assertFalse(unusedImports.any { "sample.convert" in it }, "extend 正文使用的导入不得灰显")
+    }
+
+    fun testUnusedSymbolInspectionReportsUnusedFunctionsVariablesBindingsAndSkipsUsedOnes() {
+        myFixture.enableInspections(CangJieUnusedSymbolInspection())
+        configureCangJieByText(
+            """
+            package sample.unused
+
+            open class Holder<T> {
+                public let value: T
+                public init(seed: T) {
+                    value = seed
+                }
+            }
+
+            class Meter <: Holder<Int64> {
+                private let unusedField: Int64 = 0
+
+                public init(seed: Int64) {
+                    super(seed)
+                }
+
+                public func read(): Int64 {
+                    return value
+                }
+
+                func inferred(): Int64 {
+                    return value
+                }
+
+                ~init() {
+                    let marker = "1"
+                    println(marker)
+                }
+            }
+
+            func helperAsValue(x: Int64): Int64 {
+                return x
+            }
+
+            func compute(usedParam: Int64, unusedParam: Int64): Int64 {
+                let unusedLocal = 10
+                let (usedPart, unusedPart) = (usedParam, 20)
+                let fn = helperAsValue
+                return fn(usedPart)
+            }
+
+            main(): Int64 {
+                let item = Meter(42)
+                return item.read()
+            }
+            """.trimIndent(),
+        )
+
+        val source = myFixture.file.text
+        val highlights = myFixture.doHighlighting()
+        val unusedMessages = highlights
+            .filter { it.description?.contains("is never used") == true }
+            .mapNotNull { info ->
+                source.substring(info.actualStartOffset, info.actualEndOffset) to info.description
+            }
+
+        assertTrue(
+            unusedMessages.any { (token, desc) -> token == "compute" && desc == "Function 'compute' is never used" },
+            "未调用函数 compute 应报未使用：$unusedMessages",
+        )
+        assertTrue(
+            unusedMessages.any { (token, desc) -> token == "inferred" && desc == "Function 'inferred' is never used" },
+            "未调用成员函数 inferred 应报未使用：$unusedMessages",
+        )
+        assertTrue(
+            unusedMessages.any { (token, desc) -> token == "unusedParam" && desc == "Parameter 'unusedParam' is never used" },
+            "未使用参数 unusedParam 应报未使用：$unusedMessages",
+        )
+        assertTrue(
+            unusedMessages.any { (token, desc) -> token == "unusedField" && desc == "Field 'unusedField' is never used" },
+            "未使用字段 unusedField 应报未使用：$unusedMessages",
+        )
+        assertTrue(
+            unusedMessages.any { (token, desc) -> token == "unusedLocal" && desc == "Variable 'unusedLocal' is never used" },
+            "未使用局部变量 unusedLocal 应报未使用：$unusedMessages",
+        )
+        assertTrue(
+            unusedMessages.any { (token, desc) -> token == "unusedPart" && desc == "Variable 'unusedPart' is never used" },
+            "解构中未使用绑定 unusedPart 应报未使用：$unusedMessages",
+        )
+        assertFalse(
+            unusedMessages.any { (token, _) -> token == "usedPart" },
+            "已使用解构绑定 usedPart 不应误报：$unusedMessages",
+        )
+        assertFalse(
+            unusedMessages.any { (token, _) -> token == "helperAsValue" },
+            "作为函数值引用的 helperAsValue 不应误报：$unusedMessages",
+        )
+        assertFalse(
+            unusedMessages.any { (token, _) -> token == "item" || token == "Meter" || token == "Holder" || token == "read" },
+            "已使用的声明不应误报：$unusedMessages",
+        )
+        assertFalse(
+            unusedMessages.any { (token, _) -> token == "init" },
+            "通过 Meter(42) 和 super(seed) 调用的构造器不应误报：$unusedMessages",
+        )
+    }
+
+    /**
+     * 跨文件验证 `let item = Meter(42)` 场景下：
+     * 1. 在 `model.cj` 中对 `class Meter` 与 `public init(seed: Int64)` 执行 `ReferencesSearch` 均能命中 `main.cj` 中的 `Meter(42)`；
+     * 2. 光标停在 `init` 关键字上时 `TargetElementUtil` 与 `CangJieFindUsagesProvider` 能解析出构造器本身；
+     * 3. `CangJieUnusedSymbolInspection` 在 `model.cj` 中不会把跨文件通过 `Meter(42)` 构造的 `Meter` 或 `init` 误报为未使用。
+     */
+    fun testCrossFileConstructorCallFindUsagesAndUnusedInspection() {
+        myFixture.enableInspections(CangJieUnusedSymbolInspection())
+        val modelFile = myFixture.configureByText(
+            "model.cj",
+            """
+            package sample.cross
+
+            public open class Holder<T> {
+                public let value: T
+                public init(seed: T) {
+                    value = seed
+                }
+            }
+
+            public class Meter <: Holder<Int64> {
+                public init(seed: Int64) {
+                    super(seed)
+                }
+
+                public func read(): Int64 {
+                    return value
+                }
+            }
+            """.trimIndent(),
+        ) as CjFile
+        myFixture.addFileToProject(
+            "main.cj",
+            """
+            package sample.cross
+
+            main(): Int64 {
+                let item = Meter(42)
+                return item.read()
+            }
+            """.trimIndent(),
+        )
+
+        val meterClass = PsiTreeUtil.findChildrenOfType(modelFile, CjClass::class.java)
+            .single { it.name == "Meter" }
+        val meterInit = PsiTreeUtil.findChildrenOfType(meterClass, org.cangnova.cangjie.psi.CjConstructor::class.java).single()
+        val initOffset = requireNotNull(meterInit.getIdentifyingElement()).textRange.startOffset
+
+        myFixture.editor.caretModel.moveToOffset(initOffset)
+        allowAnalysisOnEdt {
+            val targetAtInit = com.intellij.codeInsight.TargetElementUtil.findTargetElement(
+                myFixture.editor,
+                com.intellij.codeInsight.TargetElementUtil.ELEMENT_NAME_ACCEPTED or
+                    com.intellij.codeInsight.TargetElementUtil.REFERENCED_ELEMENT_ACCEPTED,
+            )
+            assertSame(meterInit, targetAtInit)
+
+            val classUsages = com.intellij.psi.search.searches.ReferencesSearch.search(meterClass).findAll()
+            assertTrue(
+                classUsages.any { it.element.containingFile.name == "main.cj" && it.element.parent.text == "Meter(42)" },
+                "跨文件查找 class Meter 应命中 main.cj 中的 Meter(42)，实际=${classUsages.map { "${it.element.containingFile.name}:${it.element.parent.text}" }}",
+            )
+
+            val initUsages = com.intellij.psi.search.searches.ReferencesSearch.search(meterInit).findAll()
+            assertTrue(
+                initUsages.any { it.element.containingFile.name == "main.cj" && it.element.parent.text == "Meter(42)" },
+                "跨文件查找 Meter.init 应命中 main.cj 中的 Meter(42)，实际=${initUsages.map { "${it.element.containingFile.name}:${it.element.parent.text}" }}",
+            )
+        }
+
+        val highlights = myFixture.doHighlighting()
+        val unusedMessages = highlights
+            .filter { it.description?.contains("is never used") == true }
+            .mapNotNull { info ->
+                modelFile.text.substring(info.actualStartOffset, info.actualEndOffset) to info.description
+            }
+        assertFalse(
+            unusedMessages.any { (token, _) -> token == "Meter" || token == "init" || token == "read" },
+            "跨文件被 Meter(42) 使用的类、构造器和方法不应误报未使用：$unusedMessages",
+        )
     }
 
     private fun assertHighlightAt(

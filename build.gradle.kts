@@ -8,7 +8,7 @@ plugins {
 group = "org.cangnova.cangjie"
 version = providers.gradleProperty("pluginVersion")
     .zip(providers.gradleProperty("versionSuffix").orElse("")) { pluginVersion, versionSuffix ->
-        "$pluginVersion$versionSuffix"
+        "$pluginVersion$versionSuffix-ij${providers.gradleProperty("platformVersion").get()}"
     }
     .get()
 
@@ -16,7 +16,17 @@ subprojects {
     pluginManager.apply("net.saliman.properties")
     group = rootProject.group
     version = rootProject.version
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+        dependsOn(rootProject.tasks.named("validateFrontendReleaseSet"))
+    }
+    tasks.withType<Test>().configureEach {
+        dependsOn(rootProject.tasks.named("validateFrontendReleaseSet"))
+    }
 }
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    dependsOn(tasks.named("validateFrontendReleaseSet"))
+}
+tasks.withType<Test>().configureEach { dependsOn(tasks.named("validateFrontendReleaseSet")) }
 
 val intellijPlatformDependencies = dependencies.extensions
     .getByType(IntelliJPlatformDependenciesExtension::class.java)

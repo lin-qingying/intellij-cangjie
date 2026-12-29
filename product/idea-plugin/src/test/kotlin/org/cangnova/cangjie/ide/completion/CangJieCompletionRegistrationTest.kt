@@ -17,6 +17,7 @@ import org.cangnova.cangjie.test.CANGJIE_WITH_STDLIB
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
 import org.cangnova.cangjie.test.ProjectDescriptorKind
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -35,6 +36,72 @@ import kotlin.test.assertTrue
  * （`lim<caret>`），并在有 lookup 时收尾。
  */
 class CangJieCompletionRegistrationTest : CangJieLightCodeInsightFixtureTestCase() {
+    /** 属性 getter 中 this 的成员补全必须保留泛型父类字段，并排除顶层函数。 */
+    fun testPropertyGetterCompletionUsesInheritedGenericReceiverMembers() {
+        myFixture.configureByText(
+            "getterReceiverCompletion.cj",
+            """
+            package sample.completion
+
+            open class Base<T> {
+                public var value: T
+                public var variance: Int64 = 0
+
+                public init(initial: T) {
+                    value = initial
+                }
+            }
+
+            class Meter <: Base<Int64> {
+                public init() {
+                    super(42)
+                }
+
+                prop measured: Int64 {
+                    get() {
+                        return this.va<caret>
+                    }
+                }
+            }
+
+            func vectorCompare32(left: Int64, right: Int64): Int64 {
+                return left - right
+            }
+            """.trimIndent(),
+        )
+
+        val names = basicCandidateNames()
+        assertTrue("value" in names, "getter 的 this.va 补全必须包含 Base<Int64>.value，actual=$names")
+        assertTrue("variance" in names, "同前缀真实成员必须保留，确保实际展示 lookup，actual=$names")
+        assertFalse("vectorCompare32" in names, "显式 this 成员补全不能混入顶层全局函数，actual=$names")
+    }
+
+    /** 三字符前缀的候选排序必须优先当前函数的局部值，再给出同前缀顶层函数。 */
+    fun testThreeCharacterPrefixRanksLocalCountBeforeGlobalFunctions() {
+        myFixture.configureByText(
+            "localPrefixRanking.cj",
+            """
+            package sample.completion
+
+            func counterComparison32(): Int64 {
+                return 0
+            }
+
+            func compute(): Int64 {
+                let count: Int64 = 42
+                return cou<caret>
+            }
+            """.trimIndent(),
+        )
+
+        val names = basicCandidateNames()
+        val localIndex = names.indexOf("count")
+        val globalIndex = names.indexOf("counterComparison32")
+        assertTrue(localIndex >= 0, "三字符前缀必须包含当前局部值 count，actual=$names")
+        assertTrue(globalIndex >= 0, "同前缀可见顶层函数必须继续提供，actual=$names")
+        assertTrue(localIndex < globalIndex, "局部 count 必须排在全局 counterComparison32 前，actual=$names")
+    }
+
     /** 产品环境必须能取到上游补全服务，否则原生补全处于未接入状态。 */
     fun testCompletionServiceIsAvailableInProduct() {
         val service = project.getService(CfirCompletionServiceProvider::class.java)

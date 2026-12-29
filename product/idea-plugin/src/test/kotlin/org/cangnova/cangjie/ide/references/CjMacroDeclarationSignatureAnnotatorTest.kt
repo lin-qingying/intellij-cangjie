@@ -33,6 +33,7 @@ import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionCa
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.macro.analysis.MacroSemanticHighlightingRefreshService
 import org.cangnova.cangjie.psi.CjFile
+import org.cangnova.cangjie.messages.CangJieParsingBundle
 import org.cangnova.cangjie.psi.CjMacroDeclaration
 import org.cangnova.cangjie.test.CANGJIE_WITH_STDLIB
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
@@ -143,8 +144,12 @@ class CjMacroDeclarationSignatureAnnotatorTest : CangJieLightCodeInsightFixtureT
                 CangJieMacroBundle.message("macro.declaration.parameter.too.many", "ThreeParameters"),
                 source,
                 "public macro ThreeParameters(one!: String, two: Tokens, three: Tokens): Tokens { return one }",
-                "!",
+                "one!",
+                highlightLength = 1,
             ),
+            // cjc 1.1.3 同时保留两项命名/非命名参数顺序错误；原测试不能只比较六个宏签名错误。
+            parserRecoveryDiagnostic(source, "two"),
+            parserRecoveryDiagnostic(source, "three"),
             diagnostic(
                 CangJieMacroBundle.message("macro.declaration.parameter.type", "input", "WrongParameter"),
                 source,
@@ -193,13 +198,23 @@ class CjMacroDeclarationSignatureAnnotatorTest : CangJieLightCodeInsightFixtureT
 
     private data class MacroDiagnostic(val description: String, val range: TextRange)
 
-    private fun diagnostic(description: String, source: String, line: String, token: String): MacroDiagnostic {
+    private fun diagnostic(description: String, source: String, line: String, token: String, highlightLength: Int = token.length): MacroDiagnostic {
         val lineOffset = source.indexOf(line)
         assertTrue(lineOffset >= 0, "Fixture line not found: $line")
         val tokenInLineOffset = line.indexOf(token)
         assertTrue(tokenInLineOffset >= 0, "Token '$token' not found on fixture line: $line")
         val tokenOffset = lineOffset + tokenInLineOffset
-        return MacroDiagnostic(description, TextRange(tokenOffset, tokenOffset + token.length))
+        return MacroDiagnostic(description, TextRange(tokenOffset, tokenOffset + highlightLength))
+    }
+
+    /** Native PSI 的参数顺序诊断以完整参数后的恢复游标表示；它与宏声明检查独立保留。 */
+    private fun parserRecoveryDiagnostic(source: String, parameterName: String): MacroDiagnostic {
+        val parameterText = "$parameterName: Tokens"
+        val cursor = source.indexOf(parameterText) + parameterText.length
+        return MacroDiagnostic(
+            CangJieParsingBundle.message("parsing.error.parameter.unnamed.after.named"),
+            TextRange(cursor, cursor + 1),
+        )
     }
 
     private fun macroErrors(): List<MacroDiagnostic> = myFixture.doHighlighting(HighlightSeverity.ERROR)

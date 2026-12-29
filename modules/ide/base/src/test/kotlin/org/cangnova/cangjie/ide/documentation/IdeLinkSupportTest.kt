@@ -4,9 +4,12 @@ import org.cangnova.cangjie.analysis.api.analyze
 import org.cangnova.cangjie.analysis.api.permissions.allowAnalysisOnEdt
 import org.cangnova.cangjie.documentation.api.DocumentationContainer
 import org.cangnova.cangjie.documentation.api.DocumentationLink
+import org.cangnova.cangjie.documentation.api.DocumentationLinkKind
 import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.test.CangJieLightPlatformCodeInsightFixtureTestCase
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 /** 验证文档成员链接的真实声明容器、别名展开和目标唯一性。 */
 class IdeLinkSupportTest : CangJieLightPlatformCodeInsightFixtureTestCase() {
@@ -130,6 +133,45 @@ class IdeLinkSupportTest : CangJieLightPlatformCodeInsightFixtureTestCase() {
         )
 
         assertEquals(null, sample)
+    }
+
+    fun testPackageAndPackageDeclarationLinksResolveDirectlyWithoutCodeFragment() {
+        val file = configureCangJieByText(
+            """
+            package sample.docs
+
+            public class Greeter {}
+            public func greet(): Unit {}
+            public func greet(name: String): Unit {}
+            """.trimIndent(),
+        ) as CjFile
+
+        val (pkgLink, classLink, overloadedFuncLink) = allowAnalysisOnEdt {
+            analyze(file) {
+                val support = IdeLinkSupport(project, this, file, DocumentationContainer.Package("sample.docs", null), contextElement = null)
+                Triple(
+                    support.hyperlink(
+                        DocumentationLink("docs", "sample.docs", DocumentationLinkKind.PACKAGE),
+                        "docs",
+                    ),
+                    support.hyperlink(
+                        DocumentationLink("Greeter", "sample.docs.Greeter", DocumentationLinkKind.PACKAGE_DECLARATION),
+                        "Greeter",
+                    ),
+                    support.hyperlink(
+                        DocumentationLink("greet", "sample.docs.greet", DocumentationLinkKind.PACKAGE_DECLARATION),
+                        "greet",
+                    ),
+                )
+            }
+        }
+
+        assertNotNull(pkgLink)
+        assertTrue(pkgLink.contains("psi_element://sample.docs"), "包链接应指向 sample.docs: $pkgLink")
+        assertNotNull(classLink)
+        assertTrue(classLink.contains("psi_element://sample.docs.Greeter"), "包声明类链接应指向 sample.docs.Greeter: $classLink")
+        assertNotNull(overloadedFuncLink)
+        assertTrue(overloadedFuncLink.contains("psi_element://sample.docs.greet"), "重载顶层函数也应生成包声明链接: $overloadedFuncLink")
     }
 
     private fun resolveSample(

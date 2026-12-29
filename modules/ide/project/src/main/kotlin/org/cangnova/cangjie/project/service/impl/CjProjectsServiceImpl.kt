@@ -27,27 +27,23 @@ package org.cangnova.cangjie.project.service.impl
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.components.*
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.externalSystem.autoimport.ExternalSystemProjectTracker
-import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.ModuleListener
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.RootsChangeRescanningInfo
 import com.intellij.openapi.project.ex.ProjectEx
 import com.intellij.openapi.project.guessProjectDir
-import com.intellij.openapi.roots.ProjectRootManager
-import com.intellij.openapi.roots.ex.ProjectRootManagerEx
-import com.intellij.openapi.util.EmptyRunnable
-import com.intellij.util.Alarm
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.util.concurrency.AppExecutorUtil
 import kotlinx.coroutines.*
 import org.cangnova.cangjie.ide.base.analysis.builtins.BuiltinsDecompiledDocumentRefresher
-import org.cangnova.cangjie.lang.CangJieFileType
+import org.cangnova.cangjie.analysis.api.platform.modification.publishGlobalModuleStateModificationEvent
 import org.cangnova.cangjie.project.*
 import org.cangnova.cangjie.project.event.CjProjectEvent
 import org.cangnova.cangjie.project.event.CjProjectEventType
@@ -71,8 +67,8 @@ import org.cangnova.cangjie.utils.*
 import org.jdom.Element
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicBoolean
 
 
 /**
@@ -126,21 +122,6 @@ internal class CjProjectsServiceImpl(
     override val intellijProject: Project,
     @Suppress("UNUSED_PARAMETER") private val cs: CoroutineScope
 ) : CjProjectsService, PersistentStateComponent<Element>, Disposable {
-
-    /**
-     * 合并启动期重复的索引重建请求。
-     *
-     * workspace 同步会在启动阶段反复调用 [requestStubIndexRebuild]（实测单次启动 18 次），
-     * 每次都是 `TOTAL_RESCAN`，会把 VFS 全量扫描与后续索引重建重复排队。
-     * 这里做两层收敛：窗口内合并同一批请求；roots 指纹未变化时直接跳过。
-     */
-    private val stubIndexRebuildAlarm: Alarm by lazy { Alarm(Alarm.ThreadToUse.POOLED_THREAD, this) }
-    private val stubIndexRebuildScheduled = AtomicBoolean(false)
-
-    /**
-     * 上一次真正执行重建时的 source roots 指纹；用于跳过没有根变化的重复请求。
-     */
-    private var lastStubIndexRebuildRoots: List<String>? = null
 
     /**
      * 项目提供者缓存
@@ -297,12 +278,19 @@ internal class CjProjectsServiceImpl(
             subscribe(
                 CANGJIE_PROJECT_SDK_CONFIG_TOPIC,
                 object : CjProjectSdkConfigListener {
+                    @OptIn(org.cangnova.cangjie.analysis.api.CaPlatformInterface::class)
                     override fun projectSdkChanged(event: CjProjectSdkConfigChangedEvent) {
                         // 该回调可能由设置对话框 Apply 同步派发（write-intent read 内）。
                         // 直接重建 builtins PSI 会申请写锁并与后台长读动作互等，冻结 EDT；
                         // 这里只登记刷新，等对话框关闭后再执行。
-                        BuiltinsDecompiledDocumentRefresher.scheduleRefresh(intellijProject)
-                        refreshProject()
+                        ApplicationManager.getApplication().invokeLater {
+                            if (!intellijProject.isDisposed) {
+                                // SDK 是所有二进制 session 的输入；先退役旧模块视图，再发起文本刷新。
+                                runWriteAction { intellijProject.publishGlobalModuleStateModificationEvent() }
+                                BuiltinsDecompiledDocumentRefresher.scheduleRefresh(intellijProject)
+                                refreshProject()
+                            }
+                        }
                     }
                 },
             )
@@ -447,48 +435,26 @@ internal class CjProjectsServiceImpl(
         }
 
         return project.updateAsync(wrappedUpdater)
-            .thenApply { proj ->
-                if (intellijProject.isDisposed) return@thenApply proj
-                // 在 LOAD_STATE 模式下，跳过所有同步操作以避免阻塞服务初始化
-                if (options != ModifyProjectsOptions.LOAD_STATE) {
-                    invokeAndWaitIfNeeded {
-                        if (intellijProject.isDisposed) return@invokeAndWaitIfNeeded
-                        runWriteAction {
-                            if (intellijProject.isDisposed) return@runWriteAction
-                            // 允许在 EDT 上执行慢操作，因为项目初始化需要同步完成
-                            // 文件类型关联
-                            if (proj.isValid && !options.lightweight) {
-                                val fileTypeManager = FileTypeManager.getInstance()
-                                fileTypeManager.associateExtension(
-                                    CangJieFileType.INSTANCE,
-                                    CangJieFileType.INSTANCE.defaultExtension
-                                )
-                            }
-
-
-                            // 发布项目更新通知
+            .thenCompose { proj ->
+                if (intellijProject.isDisposed || options == ModifyProjectsOptions.LOAD_STATE) {
+                    initialized = true
+                    return@thenCompose CompletableFuture.completedFuture(proj)
+                }
+                val publication = CompletableFuture<CjProject>()
+                // 根变化与索引由 Workspace Model 的实际提交驱动；通知不再同步抢占 EDT 写锁。
+                ApplicationManager.getApplication().invokeLater {
+                    try {
+                        if (!intellijProject.isDisposed) {
+                            initialized = true
                             intellijProject.messageBus.syncPublisher(CANGJIE_PROJECTS_TOPIC)
                                 .cangjieProjectsUpdated(this, listOf(proj))
-
-
-                            initialized = true
-
-                            // 触发文件索引重建，以便为延迟构建的 stub 重新索引
-                            requestStubIndexRebuild()
                         }
+                        publication.complete(proj)
+                    } catch (failure: Throwable) {
+                        publication.completeExceptionally(failure)
                     }
-
-                } else {
-                    // 在 LOAD_STATE 模式下，仅设置初始化标志
-                    initialized = true
-                    invokeAndWaitIfNeeded {
-                        if (intellijProject.isDisposed) return@invokeAndWaitIfNeeded
-                        // 同样需要触发索引重建
-                        requestStubIndexRebuild()
-                    }
-
                 }
-                proj
+                publication
             }.whenComplete { proj, err ->
                 // 发布刷新结束通知
                 if (refreshStatusPublisher != null) {
@@ -537,7 +503,7 @@ internal class CjProjectsServiceImpl(
      * 1. 提交 CangJieProjectSyncTask 到后台队列
      * 2. CangJieProjectSyncTask 执行项目刷新和 Workspace Model 同步
      * 3. 刷新完成后，通过 modifyProjectSync 更新服务中的 CjProject 对象
-     * 4. 执行项目根目录更新（TOTAL_RESCAN）
+     * 4. 由 Workspace Model 的实际根变化驱动平台索引
      * 5. 发布项目更新事件
      *
      * 注意：此方法异步执行，不会阻塞调用者
@@ -554,8 +520,7 @@ internal class CjProjectsServiceImpl(
             // 2. Workspace Model 同步 (workspaceSync.syncProject())
 
             // 现在通过 modifyProjectSync 更新服务中的 CjProject 对象
-            // 文件类型关联、CANGJIE_PROJECTS_TOPIC 发布与 initialized 标记已由 modifyProjectAsync.thenApply 统一执行，
-            // 避免在 updater 内重复抢占 EDT 写锁并双发项目更新事件。
+            // 项目更新通知与 initialized 标记由 modifyProjectAsync 的异步发布统一完成。
             modifyProjectSync(ModifyProjectsOptions.DEFAULT) { _ ->
                 syncedProject
             }
@@ -576,68 +541,11 @@ internal class CjProjectsServiceImpl(
             log.info("Project refresh completed in ${duration}ms for project: ${cjProject.name}")
         }
 
-        // 提交刷新任务到后台队列
-        intellijProject.taskQueue.run(syncTask)
-    }
-
-    /**
-     * 触发 stub 索引重建
-     *
-     * 在工作空间模型同步完成后调用，重新索引之前延迟构建的 stub。
-     * 使用协程异步执行，避免阻塞主线程。
-     *
-     * 启动期同一批同步会产生大量重复请求，因此这里先做窗口期合并；真正执行前再比较
-     * source roots 指纹，没有变化就跳过——没有新的根就没有需要重新索引的内容。
-     */
-    private fun requestStubIndexRebuild() {
-        if (!stubIndexRebuildScheduled.compareAndSet(false, true)) {
-            return
+        // refreshProject 的公开合同是异步。队列在测试中可同步执行任务，
+        // 因此必须从后台入口提交，不能让 EDT 上完成的通知 future 带着刷新执行 runBlocking。
+        AppExecutorUtil.getAppExecutorService().execute {
+            if (!intellijProject.isDisposed) intellijProject.taskQueue.run(syncTask)
         }
-
-        stubIndexRebuildAlarm.addRequest(
-            {
-                stubIndexRebuildScheduled.set(false)
-                if (intellijProject.isDisposed) return@addRequest
-                try {
-                    val roots = com.intellij.openapi.application.ReadAction.compute<List<String>, RuntimeException> {
-                        if (intellijProject.isDisposed) return@compute emptyList()
-                        ProjectRootManager.getInstance(intellijProject)
-                            .contentSourceRoots
-                            .map { it.path }
-                            .sorted()
-                    }
-                    if (intellijProject.isDisposed) return@addRequest
-                    if (roots == lastStubIndexRebuildRoots) {
-                        log.debug("Skip stub index rebuild: source roots are unchanged")
-                        return@addRequest
-                    }
-
-                    // invokeAndWaitIfNeeded 会自动处理 EDT 线程切换
-                    // 不需要 withContext(Dispatchers.EDT)，避免嵌套调度
-                    invokeAndWaitIfNeeded {
-                        if (intellijProject.isDisposed) return@invokeAndWaitIfNeeded
-                        runWriteAction {
-                            if (intellijProject.isDisposed) return@runWriteAction
-                            runWithNonLightProject(intellijProject) {
-                                val rootManager = ProjectRootManagerEx.getInstanceEx(intellijProject)
-                                rootManager.makeRootsChange(
-                                    EmptyRunnable.getInstance(),
-                                    RootsChangeRescanningInfo.TOTAL_RESCAN
-                                )
-                            }
-                        }
-                    }
-
-                    lastStubIndexRebuildRoots = roots
-                    log.info("Stub index rebuild requested after workspace initialization")
-                } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
-                    throw e
-                } catch (e: Exception) {
-                    log.error("Failed to request stub index rebuild", e)
-                }
-            },
-            STUB_INDEX_REBUILD_COALESCE_DELAY_MS,
-        )
     }
 
 
@@ -791,12 +699,6 @@ internal class CjProjectsServiceImpl(
          */
         const val CANGJIE_DISABLE_PROJECT_REFRESH_ON_CREATION: String = "cangjie.disable.project.refresh.on.creation"
 
-        /**
-         * 索引重建请求的合并窗口（毫秒）。
-         *
-         * 启动期 workspace 同步会连续触发多次请求，窗口内的重复请求合并为一次全量 rescan。
-         */
-        private const val STUB_INDEX_REBUILD_COALESCE_DELAY_MS = 1_000
     }
 }
 

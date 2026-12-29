@@ -24,6 +24,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.cangnova.cangjie.codeinsight.highlighting.CangJieHighlightingColors
 import org.cangnova.cangjie.psi.CjMacroExpression
+import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.psi.CjMacroInput
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
 import org.cangnova.cangjie.test.CANGJIE_WITH_STDLIB
@@ -57,6 +58,7 @@ class CjMacroCallSignatureAnnotatorTest : CangJieLightCodeInsightFixtureTestCase
             """.trimIndent(),
         )
 
+        awaitMacroSnapshotRefresh(myFixture.file as CjFile)
         val signatureErrors = myFixture.doHighlighting(HighlightSeverity.ERROR)
             .mapNotNull { it.description }
             .filter { it.contains("declares one Tokens parameter") || it.contains("declares two Tokens parameters") }
@@ -86,7 +88,9 @@ class CjMacroCallSignatureAnnotatorTest : CangJieLightCodeInsightFixtureTestCase
                 .any { it.hasDeclarationInput },
         )
 
-        val highlights = myFixture.doHighlighting(HighlightSeverity.INFORMATION)
+        awaitMacroSnapshotRefresh(myFixture.file as CjFile)
+        // 平台语法样式使用 SYMBOL_TYPE；severity 过滤和 forced-only 查询都会丢掉有效样式。
+        val highlights = myFixture.doHighlighting()
         val plainEscapeOffset = source.indexOf("\\(")
         val attributedEscapeOffset = source.indexOf("\\@")
         val invalidEscapeOffset = source.indexOf("\\(", plainEscapeOffset + 1)
@@ -113,17 +117,32 @@ class CjMacroCallSignatureAnnotatorTest : CangJieLightCodeInsightFixtureTestCase
         assertTrue(declarationMacro.hasDeclarationInput)
         assertTrue(declarationMacro.input === declarationMacroInput)
         assertTrue(
-            highlights.any { it.startOffset == plainEscapeOffset && it.forcedTextAttributesKey == macroEscapeKey },
+            highlights.any {
+                it.startOffset == plainEscapeOffset &&
+                    (it.forcedTextAttributesKey ?: it.type.getAttributesKey()) == macroEscapeKey &&
+                    it.severity == com.intellij.codeInsight.daemon.impl.HighlightInfoType.SYMBOL_TYPE_SEVERITY
+            },
             "No macro escape highlight at $plainEscapeOffset; nearby=" + highlights
                 .filter { it.startOffset <= plainEscapeOffset + 2 && it.endOffset >= plainEscapeOffset - 2 }
-                .joinToString { "${it.startOffset}-${it.endOffset}:${it.forcedTextAttributesKey}/${it.severity}" },
+                .joinToString { "${it.startOffset}-${it.endOffset}:${it.forcedTextAttributesKey}/${it.severity}" } +
+                "; tokens=" + org.cangnova.cangjie.codeinsight.highlighting.CangJieSemanticHighlightingRules
+                    .macroEscapeTokenElements(plainMacro).map { "${it.textRange}:${it.text}" },
         )
-        assertTrue(highlights.any { it.startOffset == attributedEscapeOffset && it.forcedTextAttributesKey == macroEscapeKey })
-        assertFalse(highlights.any { it.startOffset == invalidEscapeOffset && it.forcedTextAttributesKey == macroEscapeKey })
-        assertFalse(highlights.any { it.startOffset == ordinaryEscapeOffset && it.forcedTextAttributesKey == macroEscapeKey })
+        assertTrue(highlights.any {
+            it.startOffset == attributedEscapeOffset &&
+                (it.forcedTextAttributesKey ?: it.type.getAttributesKey()) == macroEscapeKey &&
+                it.severity == com.intellij.codeInsight.daemon.impl.HighlightInfoType.SYMBOL_TYPE_SEVERITY
+        })
+        assertFalse(highlights.any {
+            it.startOffset == invalidEscapeOffset && (it.forcedTextAttributesKey ?: it.type.getAttributesKey()) == macroEscapeKey
+        })
+        assertFalse(highlights.any {
+            it.startOffset == ordinaryEscapeOffset && (it.forcedTextAttributesKey ?: it.type.getAttributesKey()) == macroEscapeKey
+        })
         assertFalse(
             highlights.any {
-                it.startOffset == declarationInputEscapeOffset && it.forcedTextAttributesKey == macroEscapeKey
+                it.startOffset == declarationInputEscapeOffset &&
+                    (it.forcedTextAttributesKey ?: it.type.getAttributesKey()) == macroEscapeKey
             },
         )
     }

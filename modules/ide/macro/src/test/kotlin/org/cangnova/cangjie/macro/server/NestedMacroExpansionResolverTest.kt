@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import org.cangnova.cangjie.macro.server.protocol.MacroMsgCodec
 import org.cangnova.cangjie.macro.service.MacroExpansionContribution
+import org.cangnova.cangjie.macro.service.MacroExpansionError
 
 class NestedMacroExpansionResolverTest {
     @Test
@@ -100,7 +101,7 @@ class NestedMacroExpansionResolverTest {
     }
 
     @Test
-    fun failedNestedExpansionLeavesItsSourceCallUntouched() {
+    fun failedNestedExpansionFailsTheParentProduct() {
         val resolver = NestedMacroExpansionResolver(
             extractCalls = { text, _, _ ->
                 MACRO_CALL.findAll(text).map { match ->
@@ -115,10 +116,11 @@ class NestedMacroExpansionResolverTest {
             },
         )
 
-        val result = resolver.resolve("@Good() + @Fail()", emptyList(), emptyList(), depth = 1, timeoutMs = 1000)
-
-        assertEquals("ok + @Fail()", result.text)
-        assertEquals(listOf("Good"), result.contributions.map { it.macroName })
+        val error = assertFailsWith<MacroExpansionError.ExpansionFailed> {
+            resolver.resolve("@Good() + @Fail()", emptyList(), emptyList(), depth = 1, timeoutMs = 1000)
+        }
+        assertEquals("Fail", error.macroName)
+        assertEquals("Macro result status=${MacroMsgCodec.STATUS_FAIL}", error.reason)
     }
 
     @Test
@@ -136,7 +138,7 @@ class NestedMacroExpansionResolverTest {
     }
 
     @Test
-    fun stopsRecursiveExpansionAtTheConfiguredMaximumDepth() {
+    fun rejectsUnfinishedExpansionAtTheConfiguredMaximumDepth() {
         var requestCount = 0
         val resolver = NestedMacroExpansionResolver(
             extractCalls = { text, _, _ ->
@@ -151,11 +153,36 @@ class NestedMacroExpansionResolverTest {
             maxNestingDepth = 3,
         )
 
-        val result = resolver.resolve("@A()", emptyList(), emptyList(), depth = 1, timeoutMs = 1000)
-
-        assertEquals("@A()", result.text)
+        val error = assertFailsWith<IllegalStateException> {
+            resolver.resolve("@A()", emptyList(), emptyList(), depth = 1, timeoutMs = 1000)
+        }
+        assertEquals("Nested macro expansion exceeds the configured maximum depth 3", error.message)
         assertEquals(3, requestCount)
-        assertEquals(listOf(1, 2, 3), result.contributions.map { it.expansionDepth })
+    }
+
+    @Test
+    fun expandsFiniteDeepMacroChainWithoutTruncation() {
+        val resolver = NestedMacroExpansionResolver(
+            extractCalls = { text, _, _ ->
+                MACRO_CALL.findAll(text).map { nestedCall(it.groupValues[1], it.range.first, it.range.last + 1) }.toList()
+            },
+            expandCalls = { calls, _, depth -> calls.map { success(if (depth == 32) "42" else "@A()") } },
+        )
+        val result = resolver.resolve("@A()", emptyList(), emptyList(), depth = 1, timeoutMs = 1000)
+        assertEquals("42", result.text)
+        assertEquals((1..32).toList(), result.contributions.map { it.expansionDepth })
+    }
+
+    @Test
+    fun refusesToPublishWhenTheFinalExtractionExceedsTheDeadline() {
+        val resolver = NestedMacroExpansionResolver(
+            extractCalls = { _, _, _ -> Thread.sleep(25); emptyList() },
+            expandCalls = { _, _, _ -> error("An empty extraction cannot issue a protocol request") },
+        )
+        val error = assertFailsWith<LspMacroServerRequestTimeoutException> {
+            resolver.resolve("42", emptyList(), emptyList(), depth = 1, timeoutMs = 5)
+        }
+        assertEquals(5, error.timeoutMs)
     }
 
     private fun assertContribution(

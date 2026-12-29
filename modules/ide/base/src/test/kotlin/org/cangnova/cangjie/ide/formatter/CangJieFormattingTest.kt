@@ -20,7 +20,6 @@ import com.intellij.application.options.CodeStyle
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.codeStyle.CodeStyleManager
-import org.cangnova.cangjie.formatter.CangJieCodeStyleSettingsFactory
 import org.cangnova.cangjie.formatter.CangJieFormatter
 import org.cangnova.cangjie.test.CangJieLightPlatformCodeInsightFixtureTestCase
 import kotlin.test.assertEquals
@@ -81,7 +80,7 @@ class CangJieFormattingTest : CangJieLightPlatformCodeInsightFixtureTestCase() {
         PsiDocumentManager.getInstance(project).commitAllDocuments()
         CodeStyle.doWithTemporarySettings(
             project,
-            CangJieCodeStyleSettingsFactory.createDefaultSettings(),
+            CodeStyle.getSettings(myFixture.file).clone(),
             Runnable {
                 WriteCommandAction.runWriteCommandAction(project) {
                     CodeStyleManager.getInstance(project).reformat(myFixture.file)

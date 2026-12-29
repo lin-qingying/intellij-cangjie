@@ -1,27 +1,20 @@
-/*
- * Scratch: real-SDK probe, deleted after the run.
- */
-
 package org.cangnova.cangjie.test
 
 import com.intellij.lang.annotation.HighlightSeverity
-import com.intellij.openapi.module.ModuleManager
-import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.testFramework.LightProjectDescriptor
+import java.nio.file.Path
 import kotlin.test.assertTrue
 
 /**
- * 用真实 SDK（46 个 .cjo）而非 slim fixture 复现 stdlib 顶层函数调用。
+ * 使用当前 CANGJIE_HOME 验证真实标准库顶层调用与用户声明的高亮结果。
  */
 class ScratchRealSdkProbeTest : CangJieLightPlatformCodeInsightFixtureTestCase() {
 
     override fun getProjectDescriptor(): LightProjectDescriptor = CangJieLightProjectDescriptor.INSTANCE
 
-    private lateinit var libraryName: String
-
     override fun setUp() {
         super.setUp()
-        val sdkHome = REAL_SDK
+        val sdkHome = Path.of(requireNotNull(System.getenv("CANGJIE_HOME")) { "请配置 CANGJIE_HOME" })
         assertTrue(sdkHome.toFile().isDirectory, "本机没有真实 SDK：$sdkHome")
 
         // 直接把真实 SDK 注册为项目 toolchain；不注册项目库 = 修复后的生产形态（只有 builtins 一条通道）。
@@ -37,7 +30,7 @@ class ScratchRealSdkProbeTest : CangJieLightPlatformCodeInsightFixtureTestCase()
     private fun probe(name: String, text: String) {
         configureCangJieByText(text)
         val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
-        println("PROBE[$name] -> ${if (errors.isEmpty()) "CLEAN" else errors.joinToString(" | ") { it.description ?: "?" }}")
+        assertTrue(errors.isEmpty(), "$name：${errors.joinToString(" | ")}")
     }
 
     fun testProbeReturnType() {
@@ -85,11 +78,6 @@ class ScratchRealSdkProbeTest : CangJieLightPlatformCodeInsightFixtureTestCase()
             }
             """.trimIndent(),
         )
-    }
-
-    private companion object {
-        private val REAL_SDK: java.nio.file.Path =
-            java.nio.file.Paths.get("C:/Users/lin17/.cangjie/sdks/cangjie-1.0.5")
     }
 }
 

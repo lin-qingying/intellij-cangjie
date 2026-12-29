@@ -101,6 +101,33 @@ class CangJieSymbolIndexQueryTest : CangJieLightPlatformCodeInsightFixtureTestCa
         assertTrue(query("xyz").isEmpty(), "不存在的名字不得命中")
     }
 
+    /** 重复触发的短子串仍保持契约，不得被有限前缀索引错误裁掉。 */
+    fun testRepeatedShortPrefixFindsInteriorNameSegment() {
+        addSourceFile()
+        val entries = CaSymbolIndexQueryService.getInstance(project)
+            .createSymbolIndexQuery(GlobalSearchScope.projectScope(project))
+            .findDeclarations(CaSymbolIndexNameFilter("pha", isRepeatedInvocation = true))
+        assertTrue(entries.any { it.name.asString() == "AlphaType" })
+        assertTrue(entries.any { it.name.asString() == "alphaHelper" })
+        assertTrue(query("pha").isEmpty(), "首次短前缀查询仍只匹配名字开头")
+    }
+
+    /** 多绑定变量必须按真实叶子召回，局部值和成员字段不进入顶层发现。 */
+    fun testTopLevelPatternLeavesHaveIndependentDiscoveryNames() {
+        myFixture.addFileToProject(
+            "src/index/Bindings.cj",
+            """
+            package index.bindings
+            public let (discoveryFirst, discoverySecond): (Int64, Bool) = (42, true)
+            func owner(): Unit { let discoveryLocal = 1 }
+            class Holder { public let discoveryMember: Int64 = 2 }
+            """.trimIndent(),
+        )
+        val entries = query("discovery")
+        assertEquals(setOf("discoveryFirst", "discoverySecond"), entries.map { it.name.asString() }.toSet())
+        assertTrue(entries.all { it.kind == CaSymbolIndexEntryKind.CALLABLE })
+    }
+
     /**
      * 查询有观测：次数与扫描键数都记，扫描量只随键集合增长（不是全工作区扫描）。
      */

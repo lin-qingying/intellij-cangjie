@@ -146,7 +146,7 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
             """.trimIndent(),
         ).plainText()
 
-        assertContains(signature, "protected open func shiftLeft(local numDigits: Int32): Unit")
+        assertContains(signature, "protected open func shiftLeft(numDigits: Int32): Unit")
         assertFalse(Regex("\\b(?:abstract|final)\\s+func shiftLeft").containsMatchIn(signature))
     }
 
@@ -163,7 +163,7 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
             """.trimIndent(),
         ).plainText()
 
-        assertContains(signature, "open func transform(local value: Int32): Int32")
+        assertContains(signature, "open func transform(value: Int32): Int32")
     }
 
     fun testDeclarationFileInterfaceBodylessFunctionQuickDocShowsOpen() {
@@ -178,7 +178,7 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
             isDeclarationFile = true,
         ).plainText()
 
-        assertContains(signature, "open func transform(local value: Int32): Int32")
+        assertContains(signature, "open func transform(value: Int32): Int32")
     }
 
     fun testInterfaceOverrideOfAbstractMemberQuickDocShowsOpenOverride() {
@@ -196,7 +196,7 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
             """.trimIndent(),
         ).plainText()
 
-        assertContains(signature, "open override func transform(local value: Int32): Int32")
+        assertContains(signature, "open override func transform(value: Int32): Int32")
         assertFalse(Regex("\\babstract\\s+override\\s+func transform").containsMatchIn(signature))
     }
 
@@ -219,7 +219,7 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
             """.trimIndent(),
         ).plainText()
 
-        assertContains(signature, "open override func transform(local value: Int32): Int32")
+        assertContains(signature, "open override func transform(value: Int32): Int32")
     }
 
     fun testDeclarationFileInterfaceOverrideOfAbstractMemberQuickDocShowsOpenOverride() {
@@ -238,7 +238,7 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
             isDeclarationFile = true,
         ).plainText()
 
-        assertContains(signature, "open override func transform(local value: Int32): Int32")
+        assertContains(signature, "open override func transform(value: Int32): Int32")
     }
 
     fun testOverridePropertyKeepsExplicitOpenModifier() {
@@ -323,6 +323,112 @@ class CangJieQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTest
         assertContains(html!!, "localValue")
         // `local` 前缀必须带语义标注（span），不能是裸文本。
         assertContains(html, "local</span>")
+    }
+
+    fun testConstructorCallQuickDocShowsOwnerClassLinksAndCrossPackageCDocLink() {
+        myFixture.addFileToProject(
+            "model/model.cj",
+            """
+            package sample.model
+
+            public open class Holder<T> {
+                public let value: T
+                public init(seed: T) {
+                    value = seed
+                }
+            }
+
+            /** 测量值，参见 [Holder]。 */
+            public class Meter <: Holder<Int64> {
+                public init(seed: Int64) {
+                    super(seed)
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val html = configureAndRender(
+            """
+            package sample.app
+
+            import sample.model.Meter
+
+            func use(): Unit {
+                let item = Me<caret>ter(42)
+            }
+            """.trimIndent(),
+        )
+
+        assertNotNull(html)
+        val plain = html.plainText()
+        assertContains(plain, "public init Meter(seed: Int64)")
+        assertFalse("local seed" in plain, "形参不应包含 local 前缀: $plain")
+        assertContains(html!!, "psi_element://Int64")
+        assertContains(html, "psi_element://sample.model.Holder")
+
+        // 验证跨包点击 [Holder] 链接可以从调用处正确跳转到 Holder 文档。
+        val resolvedLink = allowAnalysisOnEdt {
+            val target = IdeDocumentationTargetProvider.getInstance(project)
+                .documentationTargets(myFixture.editor, myFixture.file, myFixture.editor.caretModel.offset)
+                .first()
+            CangJieDocumentationLinkHandler().resolveLink(target, "psi_element://sample.model.Holder")
+        }
+        assertNotNull(resolvedLink)
+    }
+
+    fun testImportPackageQuickDocForNormalAndMacroPackage() {
+        myFixture.addFileToProject(
+            "macros/emit.cj",
+            """
+            /** 宏包文档说明。 */
+            macro package sample.macros
+
+            public func helper(): Int64 { return 1 }
+            """.trimIndent(),
+        )
+
+        val htmlOnPackage = configureAndRender(
+            """
+            package sample.app
+
+            import sample.mac<caret>ros.*
+
+            func use(): Int64 { return helper() }
+            """.trimIndent(),
+        )
+        assertNotNull(htmlOnPackage)
+        assertContains(htmlOnPackage.plainText(), "macro package sample.macros")
+        assertContains(htmlOnPackage!!, "宏包文档说明。")
+
+        val htmlOnStar = configureAndRender(
+            """
+            package sample.app
+
+            import sample.macros.<caret>*
+
+            func use(): Int64 { return helper() }
+            """.trimIndent(),
+        )
+        assertNotNull(htmlOnStar)
+        assertContains(htmlOnStar.plainText(), "macro package sample.macros")
+    }
+
+    fun testOperatorFunctionQuickDocRendersSourceOperatorName() {
+        val html = configureAndRender(
+            """
+            package sample.ops
+
+            public class Bag {
+                public operator func <caret>[](index: Int64): Int64 {
+                    return index
+                }
+            }
+            """.trimIndent(),
+        )
+        assertNotNull(html)
+        val plain = html.plainText()
+        assertContains(plain, "public operator func [](index: Int64): Int64")
+        assertFalse(plain.contains("*operator_"), "快速文档不应泄漏内部操作符名：$plain")
     }
 
     private fun configureAndRender(text: String, isDeclarationFile: Boolean = false): String? {

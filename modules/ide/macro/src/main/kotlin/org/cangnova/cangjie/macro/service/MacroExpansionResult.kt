@@ -331,7 +331,6 @@ enum class ExpansionSource {
  * | `cangjie.macro.expansion.recursive` | 是否递归展开嵌套宏 |
  * | `cangjie.macro.expansion.use.cache` | 是否使用缓存 |
  * | `cangjie.macro.expansion.timeout.ms` | 超时时间（毫秒） |
- * | `cangjie.macro.expansion.auto.compile` | 是否自动编译宏声明 |
  * | `cangjie.macro.expansion.force.recompile` | 是否强制重新编译 |
  */
 data class MacroExpansionOptions(
@@ -355,7 +354,7 @@ data class MacroExpansionOptions(
      *
      * 如果启用，在执行 `--debug-macro` 之前会先执行 `--compile-macro` 编译宏声明
      */
-    val autoCompileMacros: Boolean = Registry.`is`("cangjie.macro.expansion.auto.compile"),
+    val autoCompileMacros: Boolean = false,
 
     /**
      * 是否强制重新编译宏（忽略缓存）

@@ -101,45 +101,67 @@ private class CjMacroCallReference(
             ?.alias
     }
 
-    override fun resolveTargetElements(): Collection<PsiElement> {
-        val file = macroExpression.containingCjFile
-        val referenceText = expression.text.let(::normalizeMacroReference)
-        val imports = file.importDirectivesItem.filterIsInstance<CjImportItem>()
-        val indexNames = buildSet {
-            add(macroName)
-            if (!referenceText.contains('.')) {
-                imports.asSequence()
-                    .filter { it.isValidImport && it.aliasName == referenceText && !it.isAllUnder }
-                    .mapNotNull { it.importedFqName?.shortName()?.asString() }
-                    .forEach { add(it) }
-            }
-        }
-        val candidates = MacroDeclarationIndex.allVisible(expression.project)
-            .filter { it.visibleFqName.shortName().asString() in indexNames }
-        return candidates.filter { candidate ->
-            if (!candidate.declaration.isPublicMacroPackageDeclaration()) return@filter false
-            val macroFqName = candidate.visibleFqName
-            val packageName = macroFqName.parent()
-            val declarationIsInCallPackage = candidate.declaration.isDefinedInSameMacroPackage(file)
+    override fun resolveTargetElements(): Collection<PsiElement> =
+        resolveMacroDeclarations(
+            file = macroExpression.containingCjFile,
+            sourceName = expression.text,
+            expectedParameterCount = if (macroExpression.attr != null) 2 else 1,
+        )
+}
 
-            if (declarationIsInCallPackage) {
-                referenceText == candidate.declaration.name ||
-                    referenceText == candidate.declaration.fqName?.asString() ||
-                    referenceText == macroFqName.asString()
-            } else if (referenceText.contains('.')) {
-                isQualifiedMacroTarget(
-                    file,
-                    referenceText,
-                    packageName,
-                    macroFqName,
-                    macroName,
-                    candidate.organizationName,
-                )
-            } else {
-                isImportedMacroTarget(imports, referenceText, packageName, macroFqName, candidate.organizationName)
-            }
-        }.map { it.declaration }
+/** PSI callee 与 token-only 嵌套调用复用同一组织名、别名和导入查询，不创建替代 PSI。 */
+internal fun resolveMacroDeclarations(
+    file: CjFile,
+    sourceName: String,
+    expectedParameterCount: Int? = null,
+): List<CjMacroDeclaration> {
+    val referenceText = normalizeMacroReference(sourceName)
+    val macroName = referenceText.substringAfterLast('.')
+    val imports = file.importDirectivesItem.filterIsInstance<CjImportItem>()
+    val indexNames = buildSet {
+        add(macroName)
+        if (!referenceText.contains('.')) {
+            imports.asSequence()
+                .filter { it.isValidImport && it.aliasName == referenceText && !it.isAllUnder }
+                .mapNotNull { it.importedFqName?.shortName()?.asString() }
+                .forEach { add(it) }
+        }
     }
+    val candidates = MacroDeclarationIndex.allVisible(file.project)
+        .filter { it.visibleFqName.shortName().asString() in indexNames }
+    val matched = candidates.filter { candidate ->
+        if (!candidate.declaration.isPublicMacroPackageDeclaration()) return@filter false
+        val macroFqName = candidate.visibleFqName
+        val packageName = macroFqName.parent()
+        val declarationIsInCallPackage = candidate.declaration.isDefinedInSameMacroPackage(file)
+
+        if (declarationIsInCallPackage) {
+            referenceText == candidate.declaration.name ||
+                referenceText == candidate.declaration.fqName?.asString() ||
+                referenceText == macroFqName.asString()
+        } else if (referenceText.contains('.')) {
+            isQualifiedMacroTarget(
+                file,
+                referenceText,
+                packageName,
+                macroFqName,
+                macroName,
+                candidate.organizationName,
+            )
+        } else {
+            isImportedMacroTarget(imports, referenceText, packageName, macroFqName, candidate.organizationName)
+        }
+    }.map { it.declaration }
+
+    // 仓颉宏支持按是否带属性参数重载（1 参数无属性宏 vs 2 参数属性宏）：
+    // 若存在与当前调用形态参数个数匹配的宏重载，精确收敛到该重载，避免 @Test 等双重载宏多目标歧义。
+    if (expectedParameterCount != null && matched.size > 1) {
+        val arityMatched = matched.filter { it.valueParameters.size == expectedParameterCount }
+        if (arityMatched.isNotEmpty()) {
+            return arityMatched
+        }
+    }
+    return matched
 }
 
 private fun isQualifiedMacroTarget(

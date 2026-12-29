@@ -17,39 +17,24 @@
 package org.cangnova.cangjie.ide.editor.folding
 
 import com.intellij.lang.folding.FoldingDescriptor
+import com.intellij.lang.ASTNode
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.impl.DocumentImpl
 import com.intellij.openapi.util.TextRange
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.psi.PsiElement
-import com.intellij.psi.PsiFile
-import com.intellij.psi.PsiManager
-import com.intellij.psi.StubBuilder
-import com.intellij.psi.stubs.StubElement
-import com.intellij.testFramework.LightVirtualFile
-import com.intellij.util.io.StringRef
-import org.cangnova.cangjie.analysis.decompiled.psi.CangJieDecompiledFileViewProvider
 import org.cangnova.cangjie.analysis.decompiled.psi.file.CjDecompiledFile
-import org.cangnova.cangjie.lang.declarations.CangJieBuiltInFileType
-import org.cangnova.cangjie.name.FqName
-import org.cangnova.cangjie.psi.CjFile
-import org.cangnova.cangjie.psi.CjImportList
-import org.cangnova.cangjie.psi.CjDotQualifiedExpression
-import org.cangnova.cangjie.psi.stubs.ImportPathStubData
-import org.cangnova.cangjie.psi.stubs.elements.CjStubElementTypes
-import org.cangnova.cangjie.psi.stubs.impl.CangJieFileStubImpl
-import org.cangnova.cangjie.psi.stubs.impl.CangJieImportDirectiveStubImpl
-import org.cangnova.cangjie.psi.stubs.impl.CangJieImportItemStubImpl
-import org.cangnova.cangjie.psi.stubs.impl.CangJieNameReferenceExpressionStubImpl
-import org.cangnova.cangjie.psi.stubs.impl.CangJiePlaceHolderStubImpl
-import org.cangnova.cangjie.psi.stubs.impl.deepCopy
-import org.cangnova.cangjie.test.CangJieLightPlatformCodeInsightFixtureTestCase
+import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
+import org.cangnova.cangjie.test.CANGJIE_WITH_STDLIB
+import org.cangnova.cangjie.test.ProjectDescriptorKind
+import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
 import java.lang.reflect.Method
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
-class CangJieFoldingBuilderTest : CangJieLightPlatformCodeInsightFixtureTestCase() {
+class CangJieFoldingBuilderTest : CangJieLightCodeInsightFixtureTestCase() {
 
     fun testBuildsImportsAndCommentDescriptorsFromSharedCollector() {
         val (builder, document, descriptors) = buildDescriptors(
@@ -109,20 +94,17 @@ class CangJieFoldingBuilderTest : CangJieLightPlatformCodeInsightFixtureTestCase
         assertTrue(descriptors.isEmpty() || descriptors.all { "\n" in it.range.substring(document.text) })
     }
 
+    @ProjectDescriptorKind(CANGJIE_WITH_STDLIB)
     fun testBuildsDecompiledImportDescriptorsInsideDocumentRange() {
-        val fileStub = CangJieFileStubImpl.forFile(FqName("sample"))
-        val packageStub = org.cangnova.cangjie.psi.stubs.impl.CangJiePackageDirectiveStubImpl(fileStub, isMacroPackage = false)
-        CangJieNameReferenceExpressionStubImpl(packageStub, StringRef.fromString("sample"))
-        val importListStub = CangJiePlaceHolderStubImpl<CjImportList>(fileStub, CjStubElementTypes.IMPORT_LIST)
-        createImportDirectiveStub(importListStub, "dep.alpha")
-        createImportDirectiveStub(importListStub, "dep.beta")
-
-        val virtualFile = LightVirtualFile("imports.cjo", CangJieBuiltInFileType, "")
-        val provider = CangJieDecompiledFileViewProvider(PsiManager.getInstance(project), virtualFile, false) { viewProvider ->
-            TestDecompiledImportFile(viewProvider, fileStub)
-        }
-        val file = provider.getPsi(org.cangnova.cangjie.lang.CangJieLanguage) as TestDecompiledImportFile
-        val document = DocumentImpl(file.text)
+        // 真实 std.objectpool CJO 有 std.core 与 std.collection.concurrent 两项直接导入。
+        // 空 binary 文件不能靠 source-only customStubBuilder 模拟平台的 CJO 读取。
+        val sdk = checkNotNull(CjProjectSdkConfig.getInstance(project).getProjectSdk())
+        val virtualFile = checkNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(
+            sdk.stdlibPath.resolve("std/std.objectpool.cjo"),
+        ))
+        myFixture.openFileInEditor(virtualFile)
+        val file = myFixture.file as CjDecompiledFile
+        val document = myFixture.editor.document
         val importList = assertNotNull(file.importList, "Decompiled PSI should expose import list from compiled stub.")
         assertEquals(2, importList.imports.size)
 
@@ -156,38 +138,6 @@ class CangJieFoldingBuilderTest : CangJieLightPlatformCodeInsightFixtureTestCase
         return Triple(builder, document, descriptors)
     }
 
-    private fun createImportDirectiveStub(parent: CangJiePlaceHolderStubImpl<CjImportList>, fqName: String) {
-        val importedFqName = FqName(fqName)
-        val importDirectiveStub = CangJieImportDirectiveStubImpl(
-            parent,
-            FqName("sample"),
-            isValidSyntax = true,
-        )
-        val itemStub = CangJieImportItemStubImpl(
-            importDirectiveStub,
-            ImportPathStubData(
-                organizationName = null,
-                localFqName = importedFqName,
-                hasOrganizationReference = false,
-                hasOrganizationQualifier = false,
-                hasPathReference = true,
-                isValidSyntax = true,
-            ),
-            isAllUnder = false,
-            aliasName = null,
-        )
-        fun createPath(parentStub: StubElement<*>, segments: List<org.cangnova.cangjie.name.Name>) {
-            if (segments.size == 1) {
-                CangJieNameReferenceExpressionStubImpl(parentStub, StringRef.fromString(segments.single().asString()))
-            } else {
-                val qualified = CangJiePlaceHolderStubImpl<CjDotQualifiedExpression>(parentStub, CjStubElementTypes.DOT_QUALIFIED_EXPRESSION)
-                createPath(qualified, segments.dropLast(1))
-                CangJieNameReferenceExpressionStubImpl(qualified, StringRef.fromString(segments.last().asString()))
-            }
-        }
-        createPath(itemStub, importedFqName.pathSegments())
-    }
-
     /**
      * IDE 侧测试只验证桥接结果，placeholder 仍然必须来自共享 folding collector。
      */
@@ -214,31 +164,6 @@ class CangJieFoldingBuilderTest : CangJieLightPlatformCodeInsightFixtureTestCase
         }
     }
 
-    private class TestDecompiledImportFile(
-        provider: CangJieDecompiledFileViewProvider,
-        fileStub: CangJieFileStubImpl,
-    ) : CjDecompiledFile(provider) {
-        private val renderedText: String by lazy(LazyThreadSafetyMode.NONE) {
-            renderDecompiledText(fileStub)
-        }
-
-        override val customStubBuilder: StubBuilder = TestStubBuilder(fileStub)
-
-        override fun getText(): String = renderedText
-    }
-
-    private class TestStubBuilder(
-        private val fileStub: CangJieFileStubImpl,
-    ) : StubBuilder {
-        override fun skipChildProcessingWhenBuildingStubs(parent: com.intellij.lang.ASTNode, node: com.intellij.lang.ASTNode): Boolean = false
-
-        override fun buildStubTree(file: PsiFile): CangJieFileStubImpl {
-            val cloned = fileStub.deepCopy()
-            cloned.psi = file as CjFile
-            return cloned
-        }
-    }
-
     companion object {
         private val BUILD_LANGUAGE_FOLD_REGIONS: Method = CangJieFoldingBuilder::class.java.getDeclaredMethod(
             "buildLanguageFoldRegions",
@@ -252,26 +177,12 @@ class CangJieFoldingBuilderTest : CangJieLightPlatformCodeInsightFixtureTestCase
 
         private val GET_LANGUAGE_PLACEHOLDER_TEXT: Method = CangJieFoldingBuilder::class.java.getDeclaredMethod(
             "getLanguagePlaceholderText",
-            descriptorElementType(),
+            ASTNode::class.java,
             TextRange::class.java,
         ).apply {
             isAccessible = true
         }
 
-        private fun descriptorElementType(): Class<*> {
-            val getter = FoldingDescriptor::class.java.methods.firstOrNull { it.name == "getElement" && it.parameterCount == 0 }
-                ?: error("FoldingDescriptor#getElement not found")
-            return getter.returnType
-        }
 
-        private fun renderDecompiledText(fileStub: CangJieFileStubImpl): String {
-            val owner = Class.forName("org.cangnova.cangjie.analysis.decompiled.psi.text.DecompiledTextBuilderKt")
-            val renderer = owner.declaredMethods.firstOrNull { method ->
-                method.name.contains("buildDecompiledText") &&
-                    method.parameterTypes.contentEquals(arrayOf(CangJieFileStubImpl::class.java))
-            } ?: error("buildDecompiledText(CangJieFileStubImpl) not found")
-            renderer.isAccessible = true
-            return renderer.invoke(null, fileStub) as String
-        }
     }
 }

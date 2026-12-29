@@ -30,15 +30,17 @@
         <lang.syntaxHighlighterFactory
             language="CangJie"
             implementationClass="org.cangnova.cangjie.highlighter.CangJieSyntaxHighlighterFactory"/>
+        <syntaxHighlighter factoryClass="org.cangnova.cangjie.highlighter.CangJieSyntaxHighlighterFactory"/>
 
-        <highlightingPassFactory
-            implementation="org.cangnova.cangjie.highlighter.CangJieBeforeResolveHighlightingPass$Registrar"/>
+        <highlightVisitor implementation="org.cangnova.cangjie.highlighter.CangJieBeforeResolveHighlightingVisitor"/>
         <applicationService
             serviceInterface="org.cangnova.cangjie.psi.CangJieDeclarationNavigationPolicy"
             serviceImplementation="org.cangnova.cangjie.ide.navigation.CangJieDeclarationNavigationPolicyImpl"/>
     </extensions>
 
     <extensions defaultExtensionNs="org.cangnova.cangjie">
+        <beforeResolveHighlightingVisitor
+            implementation="org.cangnova.cangjie.highlighter.CangJieBeforeResolveHighlightingExtension"/>
         <beforeResolveHighlightingVisitor
             implementation="org.cangnova.cangjie.highlighter.visitor.CangJieParameterNamesHighlightingExtension"/>
     </extensions>

@@ -12,6 +12,7 @@ import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiFileSystemItem
 import com.intellij.psi.PsiManager
 import com.intellij.psi.search.GlobalSearchScope
+import org.cangnova.cangjie.CjSourceKind
 import org.cangnova.cangjie.analysis.api.decompiled.CaDecompiledBinaryIndex
 import org.cangnova.cangjie.analysis.api.platform.projectStructure.CaModuleProvider
 import org.cangnova.cangjie.analysis.api.projectStructure.CaBuiltinsModule
@@ -53,6 +54,43 @@ internal class CaIdeScopeCangJieFileCollector(
 
     fun collect(scope: GlobalSearchScope, includeCompiledFiles: Boolean = true): List<CjFile> =
         collectWithPackageFacts(scope, includeCompiledFiles).map(CollectedFile::file)
+
+    /**
+     * 仅收集作用域内可见的源码 `.cj` 文件（跳过 compiled/builtins 索引）。
+     */
+    fun collectSourceFiles(scope: GlobalSearchScope): List<CjFile> {
+        val files = linkedMapOf<CjFile, FqName?>()
+        collectSourceFiles(scope, files)
+        return files.keys.toList()
+    }
+
+    /**
+     * 仅收集已注册的非物理（内存态 / 无 VFS ID）源码文件；不触发 VFS 目录遍历。
+     * 用于在 StubIndex 快路径中补全尚未落盘的临时内存文件。
+     */
+    fun collectNonPhysicalSourceFiles(scope: GlobalSearchScope): List<CjFile> {
+        val result = ArrayList<CjFile>()
+        projectStructureProvider.allSourceFiles.forEach { item ->
+            val file = item as? CjFile ?: return@forEach
+            if (file.isDeclarationFile || file.isCompiled || file.isMacroCallOutputFile()) return@forEach
+            val virtualFile = file.virtualFile
+            val isIndexedPhysical = file.isPhysical && virtualFile is com.intellij.openapi.vfs.VirtualFileWithId
+            if (isIndexedPhysical) return@forEach
+            if (virtualFile == null || scope.contains(virtualFile)) {
+                result.add(file)
+            }
+        }
+        return result
+    }
+
+    /**
+     * 仅收集作用域内可见的 compiled/builtins `.cjo` 文件及预解析包名（不扫描源码目录）。
+     */
+    fun collectCompiledWithPackageFacts(scope: GlobalSearchScope): List<CollectedFile> {
+        val files = linkedMapOf<CjFile, FqName?>()
+        collectCompiledFiles(scope, files)
+        return files.entries.map { (file, packageFqName) -> CollectedFile(file, packageFqName) }
+    }
 
     /**
      * 收集作用域内可见的仓颉文件；对 compiled/builtins `.cjo` 文件附带 binary index 已解析的包名，
@@ -135,7 +173,7 @@ internal class CaIdeScopeCangJieFileCollector(
                         return@iterateChildrenRecursively true
                     }
                     (psiManager.findFile(virtualFile) as? CjFile)?.let { file ->
-                        if (!file.isDeclarationFile && !file.isCompiled) {
+                        if (!file.isDeclarationFile && !file.isCompiled && !file.isMacroCallOutputFile()) {
                             destination.putIfAbsent(file, null)
                         }
                     }
@@ -146,20 +184,27 @@ internal class CaIdeScopeCangJieFileCollector(
     }
 
     private fun collectFile(file: CjFile, scope: GlobalSearchScope, destination: MutableMap<CjFile, FqName?>) {
-        // 显式文件入口同样排除 sidecar 与已编译 `.cjo` 文件，不能把二进制 PSI 混入源码集合。
-        if (file.isDeclarationFile || file.isCompiled) return
+        // 显式文件入口同样排除 sidecar、宏展开调试产物与已编译 `.cjo` 文件，不能把非编译单元 PSI 混入源码集合。
+        if (file.isDeclarationFile || file.isCompiled || file.isMacroCallOutputFile()) return
         val virtualFile = file.virtualFile
         if (virtualFile == null || scope.contains(virtualFile)) {
             destination.putIfAbsent(file, null)
         }
     }
 
+    private fun CjFile.isMacroCallOutputFile(): Boolean =
+        sourceKind == CjSourceKind.MACRO_CALL || CjSourceKind.isMacroCallOutputFileName(name)
+
     /**
      * 源码目录遍历只收集普通 `.cj` 源码文件：
-     * 排除 `.cj.d`（仅为 `.cjo` 提供注解）、`.cjo` 和 builtins 文件（归 `collectCompiledFiles` 路径）。
+     * 排除 `.cj.d`（仅为 `.cjo` 提供注解）、`.macrocall`（`--debug-macro` 调试展开输出）、
+     * `.cjo` 和 builtins 文件（归 `collectCompiledFiles` 路径）。
      */
     private fun VirtualFile.isCangJieSourceFileCandidate(): Boolean {
         if (fileType == CangJieBuiltInFileType || extension.equals("cjo", ignoreCase = true)) {
+            return false
+        }
+        if (CjSourceKind.isMacroCallOutputFileName(name)) {
             return false
         }
         return isCangJieFileType()

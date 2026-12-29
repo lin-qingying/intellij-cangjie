@@ -24,12 +24,14 @@
 
 package org.cangnova.cangjie.toolchain.impl
 
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.util.SystemInfo
 import org.cangnova.cangjie.toolchain.CangJieSdkVersion
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import org.cangnova.cangjie.toolchain.api.CjSdkDetector
 import org.cangnova.cangjie.toolchain.utils.SdkVersionParser
+import org.cangnova.cangjie.toolchain.env.CangJieEnv
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CancellationException
@@ -71,28 +73,43 @@ internal class CjSdkDetectorImpl : CjSdkDetector {
             // 执行 cjc --version：先异步消费输出流再 waitFor，防止子进程挂起导致 readLines 永久阻塞
             val started = ProcessBuilder(cjcExecutable.toString(), "--version")
                 .redirectErrorStream(true)
+                .apply {
+                    // 检测所选 SDK 时同时选择其运行库，不能沿父进程 PATH 加载另一安装的 DLL。
+                    environment().putAll(CangJieEnv.getInstance(homePath).getEnvVars())
+                }
                 .start()
             process = started
 
             val outputFuture = CompletableFuture.supplyAsync {
                 started.inputStream.bufferedReader().use { it.readLines() }
             }
-            val completed = started.waitFor(5, TimeUnit.SECONDS)
+            val completed = started.waitFor(VERSION_DETECTION_TIMEOUT_SECONDS, TimeUnit.SECONDS)
 
             if (!completed) {
+                LOG.warn(
+                    "Timed out detecting CangJie SDK version after ${VERSION_DETECTION_TIMEOUT_SECONDS}s: $cjcExecutable",
+                )
                 started.destroyForcibly()
                 outputFuture.cancel(true)
                 return null
             }
 
-            val output = outputFuture.get(1, TimeUnit.SECONDS)
+            val output = outputFuture.get(OUTPUT_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             // 解析版本信息
-            SdkVersionParser.parseVersionFromOutput(output)
+            SdkVersionParser.parseVersionFromOutput(output).also { parsed ->
+                if (parsed == null) {
+                    LOG.warn(
+                        "Failed to parse CangJie SDK version from '$cjcExecutable' " +
+                            "(exitCode=${started.exitValue()}, lines=${output.size})",
+                    )
+                }
+            }
         } catch (e: ProcessCanceledException) {
             throw e
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            LOG.warn("Failed to detect CangJie SDK version at $homePath", e)
             null
         } finally {
             process?.let { if (it.isAlive) it.destroyForcibly() }
@@ -145,5 +162,16 @@ internal class CjSdkDetectorImpl : CjSdkDetector {
         val binPath = homePath.resolve("bin")
         val executableName = if (SystemInfo.isWindows) "$execName.exe" else execName
         return binPath.resolve(executableName)
+    }
+
+    private companion object {
+        private val LOG = logger<CjSdkDetectorImpl>()
+
+        /**
+         * Windows 环境下冷启动加载大型 `cjc.exe`（含首次磁盘/杀软扫描）可能需要超过 5 秒，
+         * 放宽到 15 秒避免健康 SDK 在冷启动阶段被误判为不可用。
+         */
+        private const val VERSION_DETECTION_TIMEOUT_SECONDS: Long = 15L
+        private const val OUTPUT_READ_TIMEOUT_SECONDS: Long = 2L
     }
 }

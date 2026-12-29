@@ -26,6 +26,7 @@ package org.cangnova.cangjie.macro.server
 
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import kotlinx.coroutines.CancellationException
@@ -63,6 +64,8 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * 基于 LSPMacroServer 的宏展开提供者
@@ -94,7 +97,6 @@ class LspMacroServerProvider(private val project: Project) :
 
     companion object {
         /** 嵌套宏最大展开深度，防止无限递归 */
-        private const val MAX_NESTING_DEPTH = 5
     }
 
     // 懒初始化：首次展开时启动；通过 serverMutex 串行化访问，避免并发展开互相 resetClient 杀死进程。
@@ -214,6 +216,8 @@ class LspMacroServerProvider(private val project: Project) :
 
                 } catch (e: LspMacroServerRequestTimeoutException) {
                     CjResult.Err(MacroExpansionError.Timeout(e.timeoutMs))
+                } catch (e: MacroExpansionError) {
+                    CjResult.Err(e)
                 } catch (e: ProcessCanceledException) {
                     throw e
                 } catch (e: CancellationException) {
@@ -479,6 +483,15 @@ class LspMacroServerProvider(private val project: Project) :
         targetOffset: Int? = null,
         target: SmartPsiElementPointer<CjMacroExpression>? = null,
     ): CjResult<List<MacroExpansionResult>, MacroExpansionError> {
+        val requestStartedAt = System.nanoTime()
+        fun requestRemainingMillis(): Long {
+            ProgressManager.checkCanceled()
+            val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestStartedAt)
+            if (elapsed >= options.timeoutMs) {
+                throw LspMacroServerRequestTimeoutException(options.timeoutMs, TimeoutException("File macro expansion timed out"))
+            }
+            return options.timeoutMs - elapsed
+        }
         // Step 1: PSI 提取（ReadAction 中执行）
         val extractedCalls = try {
             ReadAction.compute<List<ExtractedMacroCall>, Exception> {
@@ -502,6 +515,7 @@ class LspMacroServerProvider(private val project: Project) :
         }
 
         val callsToExpand = extractedCalls
+        requestRemainingMillis()
         if (callsToExpand.isEmpty()) {
             return CjResult.Ok(emptyList())
         }
@@ -510,15 +524,13 @@ class LspMacroServerProvider(private val project: Project) :
         // LspMacroServerException（含管道断开）由外层 expandAllMacrosInFile 统一处理并 resetClient
         val lspResults = lspClient.expandMacros(
             callsToExpand.map { it.callInfo },
-            timeoutMs = options.timeoutMs,
+            timeoutMs = requestRemainingMillis(),
         )
 
-        // Step 3: 转换结果（跳过展开失败的宏调用）
-        val results = callsToExpand.zip(lspResults).mapNotNull { (extracted, lspResult) ->
-            if (lspResult.isFailed) {
-                logger.debug("宏调用展开失败 (${extracted.callInfo.methodName}): ${lspResult.diagnostics}")
-                null
-            } else {
+        check(lspResults.size == callsToExpand.size) { "Macro response count must match the requested calls" }
+        // Step 3: 原子转换整批结果；失败状态及诊断向调用方传播，不发布部分成功产品。
+        val results = callsToExpand.zip(lspResults).map { (extracted, lspResult) ->
+                requireSuccessfulMacroResult(extracted.callInfo.idName, lspResult)
                 val diagnostics = lspResult.diagnostics.map { d ->
                     MacroDiagnostic(
                         level = when (d.severity) {
@@ -542,10 +554,10 @@ class LspMacroServerProvider(private val project: Project) :
                     source = MacroExpansionSource.Engine(LspMacroServerEngine),
                     sourceText = extracted.sourceText,
                 )
-            }
         }
 
         // Step 4: 递归展开嵌套宏（如果启用）
+        requestRemainingMillis()
         if (!options.recursive) return CjResult.Ok(results)
 
         val resolvedResults = results.map { result ->
@@ -553,7 +565,7 @@ class LspMacroServerProvider(private val project: Project) :
                 result.expandedText, lspClient, macroLibPaths,
                 parentNames = listOfNotNull(result.macroName),
                 depth = 1,
-                timeoutMs = options.timeoutMs,
+                timeoutMs = requestRemainingMillis(),
             )
             if (nestedExpansion.text != result.expandedText || nestedExpansion.contributions.isNotEmpty()) {
                 result.copy(expandedText = nestedExpansion.text).also { expanded ->
@@ -573,6 +585,7 @@ class LspMacroServerProvider(private val project: Project) :
             }
         }
 
+        requestRemainingMillis()
         return CjResult.Ok(resolvedResults)
     }
 
@@ -598,7 +611,6 @@ class LspMacroServerProvider(private val project: Project) :
         depth: Int,
         timeoutMs: Long,
     ): ResolvedNestedExpansion {
-        if (depth > MAX_NESTING_DEPTH || text.isBlank()) return ResolvedNestedExpansion(text, emptyList())
         val resolver = NestedMacroExpansionResolver(
             extractCalls = { currentText, libraries, currentDepth ->
                 try {
@@ -630,7 +642,6 @@ class LspMacroServerProvider(private val project: Project) :
                     throw e
                 }
             },
-            maxNestingDepth = MAX_NESTING_DEPTH,
         )
         val resolved = resolver.resolve(text, macroLibs, parentNames, depth, timeoutMs)
         return ResolvedNestedExpansion(resolved.text, resolved.contributions)

@@ -41,8 +41,10 @@ import com.intellij.platform.backend.workspace.workspaceModel
 import com.intellij.platform.workspace.jps.JpsImportedEntitySource
 import com.intellij.platform.workspace.jps.entities.*
 import com.intellij.platform.workspace.storage.EntitySource
+import com.intellij.platform.workspace.storage.EntityStorage
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.SymbolicEntityId
+import com.intellij.platform.workspace.storage.WorkspaceEntity
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 import com.intellij.psi.PsiFile
 import com.intellij.workspaceModel.ide.legacyBridge.LegacyBridgeJpsEntitySourceFactory
@@ -94,6 +96,20 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         private const val STDLIB_LIBRARY_NAME: String = "stdlib"
 
         /**
+         * 内容根默认排除模式：
+         * - `*.cj.d`：声明文件侧车，不作为普通源码参与 PSI/Stub 索引；
+         * - `.macro-build`：IDE 宏预编译中间产物目录，防止其中的 `.cjo`/`.log` 污染工作区源码索引；
+         * - `.cache`：外部 LSP / 编译器缓存目录（含依赖不完整的中间 `.cjo`）；
+         * - `build-script-cache`：CJPM 构建脚本缓存目录（含 `default.cjo` 等构建期中间产物）。
+         */
+        private val DEFAULT_EXCLUDED_PATTERNS: List<String> = listOf(
+            "*${org.cangnova.cangjie.CjSourceKind.DECLARATION_SUFFIX}",
+            ".macro-build",
+            ".cache",
+            "build-script-cache",
+        )
+
+        /**
          * 模块名称前缀，用于避免与其他插件的模块名称冲突
          */
         private const val MODULE_NAME_PREFIX: String = ""
@@ -120,6 +136,31 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         if (entitySource !is JpsImportedEntitySource) return false
         if (entitySource.externalSystemId != CANGJIE_EXTERNAL_SOURCE.id) return false
         return projectRootUrl == null || entitySource.virtualFileUrl?.url?.startsWith(projectRootUrl) == true
+    }
+
+    /**
+     * 清理目录打开时遗留的 .idea 空 Java 模块；它只继承项目 JDK，并不承载仓颉源码。
+     * 仅匹配当前项目 .idea 目录、无源码根且无自定义依赖的本地脚手架模块。
+     * 通过 Workspace Model 移除实体，使模块列表和外部库同时更新。
+     */
+    private fun removeIdeaScaffoldingModules(builder: MutableEntityStorage, project: CjProject): Boolean {
+        val ideaRootUrl = "${project.rootDir.url.trimEnd('/')}/.idea"
+        val scaffolding = builder.entities(ModuleEntity::class.java).filter { module ->
+            val root = module.contentRoots.singleOrNull()
+            module.name == intellijProject.name &&
+                module.entitySource !is JpsImportedEntitySource &&
+                module.type?.name == "JAVA_MODULE" &&
+                root != null && root.url.url == ideaRootUrl &&
+                root.sourceRoots.isEmpty() && root.excludedUrls.isEmpty() && root.excludedPatterns.isEmpty() &&
+                module.facets.isEmpty() &&
+                module.dependencies.any { it is InheritedSdkDependency } &&
+                module.dependencies.all { it == ModuleSourceDependency || it is InheritedSdkDependency }
+        }.toList()
+        for (module in scaffolding) {
+            LOG.info("Removing empty .idea Java scaffolding module: ${module.name}")
+            builder.removeEntity(module)
+        }
+        return scaffolding.isNotEmpty()
     }
 
     /**
@@ -159,7 +200,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
 
         val workspaceModel = intellijProject.workspaceModel
         val storageSnapshot = workspaceModel.currentSnapshot
-        val storage = MutableEntityStorage.from(storageSnapshot)
+        val storage = TrackingMutableEntityStorage(MutableEntityStorage.from(storageSnapshot))
 
         // 全局模块状态事件需覆盖**所有本插件项目库**的身份与根变化（stdlib + 依赖库），
         // 不能只比较 roots：依赖库从"仅源码"演进为"二进制 + 源码"时，LibraryId 不变。
@@ -167,7 +208,8 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
 
         // 检测项目类型是否发生变化（单模块 ↔ 工作空间）
         val needsFullRebuild = detectProjectTypeChange(storage, project)
-        var sourceModuleStructureChanged = needsFullRebuild
+        val removedIdeaScaffolding = removeIdeaScaffoldingModules(storage, project)
+        var sourceModuleStructureChanged = needsFullRebuild || removedIdeaScaffolding
 
         if (needsFullRebuild) {
             LOG.info("Detected project type change, performing full rebuild")
@@ -183,8 +225,9 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
             val workspace = project.workspace ?: return
 
             // 1. 获取或创建/更新主模块
+            val mainModuleRevision = storage.mutationCount
             val mainModule = syncOrCreateMainModule(storage, project)
-            sourceModuleStructureChanged = true
+            if (storage.mutationCount != mainModuleRevision) sourceModuleStructureChanged = true
 
             // 2. 收集现有的子模块
             val existingModules = storage.entities(ModuleEntity::class.java)
@@ -236,7 +279,8 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    LOG.error("Failed to sync module ${module.name}", e)
+                    LOG.warn("Failed to sync module ${module.name}", e)
+                    throw e
                 }
             }
         } else {
@@ -284,7 +328,8 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    LOG.error("Failed to sync single module ${module.name}", e)
+                    LOG.warn("Failed to sync single module ${module.name}", e)
+                    throw e
                 }
             } ?: LOG.warn("No module found in single-module project ${project.name}")
         }
@@ -293,8 +338,11 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         // roots 变化不会被纳入比较（事件不发 → 分析层 binaryRoots 永久陈旧）。
         val newLibraryState = libraryStateOf(storage)
 
-        workspaceModel.update("Sync CangJie Projects") {
-            it.applyChangesFrom(storage)
+        // 无实际实体修改时不进入 Workspace Model 写事务，保留已有 roots 与分析会话。
+        if (storage.hasChanges) {
+            workspaceModel.update("Sync CangJie Projects") {
+                it.applyChangesFrom(storage.underlying)
+            }
         }
 
         // 事件必须在 workspace model 更新落盘后发布。库变化的全局事件也覆盖同一轮源码模块变化。
@@ -484,6 +532,9 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                     intellijProject.publishEvent()
                 }
             }
+            if (!intellijProject.isDisposed) {
+                com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(intellijProject).restart()
+            }
         }
     }
 
@@ -495,8 +546,9 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
      */
     private fun syncProjectStdlibLibrary(builder: MutableEntityStorage, project: CjProject): Set<LibraryRoot> {
         val sdk = intellijProject.cjSdk
-        val stdlibDirectory = sdk?.stdlibPath?.toFile()
-        val expectedLibraryName = sdk?.let(::stdlibLibraryName)
+        val validSdk = sdk?.takeIf { it.isValid }
+        val stdlibDirectory = validSdk?.stdlibPath?.toFile()
+        val expectedLibraryName = validSdk?.let(::stdlibLibraryName)
         val projectLibraryTableId = LibraryTableId.ProjectLibraryTableId
 
         val projectStdlibLibraries = builder.entities(LibraryEntity::class.java)
@@ -507,6 +559,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
             .toList()
 
         val staleStdlibLibraries = projectStdlibLibraries.filter { it.name != expectedLibraryName }
+        val removedStaleRoots = staleStdlibLibraries.flatMapTo(mutableSetOf()) { it.roots }
         staleStdlibLibraries.forEach { library ->
             LOG.info("Removing stale stdlib library entity: ${library.name}")
             builder.removeEntity(library)
@@ -514,7 +567,12 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
 
         if (sdk == null) {
             LOG.info("Project SDK is not configured, skipping stdlib library registration")
-            return emptySet()
+            return removedStaleRoots
+        }
+
+        if (!sdk.isValid) {
+            LOG.warn("Project SDK `${sdk.name}` is invalid, skipping stdlib library registration")
+            return removedStaleRoots
         }
 
         if (stdlibDirectory == null || !stdlibDirectory.exists() || !stdlibDirectory.isDirectory) {
@@ -528,7 +586,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                     LOG.info("Removing unavailable stdlib library entity: ${library.name}")
                     builder.removeEntity(library)
                 }
-            return removedRoots
+            return removedStaleRoots + removedRoots
         }
 
         val libraryName = expectedLibraryName ?: return emptySet()
@@ -694,8 +752,22 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 return true
             }
 
+            if (existingContentRoot.excludedPatterns != DEFAULT_EXCLUDED_PATTERNS) {
+                LOG.debug(
+                    "Excluded patterns changed for ${cjModule.name}: " +
+                        "expected=$DEFAULT_EXCLUDED_PATTERNS, existing=${existingContentRoot.excludedPatterns}"
+                )
+                return true
+            }
+
             if (hasUnresolvedLibraryDependencies(builder, existingEntity)) {
                 LOG.debug("Library dependencies contain unresolved workspace library id for ${cjModule.name}")
+                return true
+            }
+
+            // 仓颉模块不继承 IntelliJ 项目级 Java JDK；历史 .iml 若残留 InheritedSdkDependency，强制重建清理。
+            if (existingEntity.dependencies.any { it is InheritedSdkDependency }) {
+                LOG.debug("Removing legacy InheritedSdkDependency from CangJie module ${cjModule.name}")
                 return true
             }
 
@@ -707,7 +779,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 moduleNamePrefix
             )
 
-            // 提取现有依赖（排除 ModuleSourceDependency 和 InheritedSdkDependency）
+            // 提取现有依赖（排除 ModuleSourceDependency）
             val existingModuleDeps = existingEntity.dependencies
                 .filterIsInstance<ModuleDependency>()
                 .toSet()
@@ -777,7 +849,20 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 isCangJieEntitySource(it.entitySource, project.rootDir.url)
             }
 
-        // 如果主模块已存在，先删除（简化更新逻辑）
+        val expectedDependencies = listOf(ModuleSourceDependency)
+        val expectedExcludes = project.workspace?.sourceSets.orEmpty()
+            .flatMap { it.outputDirectory }.map { it.url }.toSet()
+        val root = existingMainModule?.contentRoots?.singleOrNull()
+        if (existingMainModule != null && root != null &&
+            existingMainModule.dependencies == expectedDependencies &&
+            root.url.url == project.rootDir.url &&
+            root.sourceRoots.isEmpty() &&
+            root.excludedPatterns == DEFAULT_EXCLUDED_PATTERNS &&
+            root.excludedUrls.map { it.url.url }.toSet() == expectedExcludes
+        ) {
+            return existingMainModule
+        }
+        // 只有工作空间主模块的完整根/依赖定义确实变化时，才替换本插件拥有的实体。
         existingMainModule?.let { oldEntity ->
             LOG.debug("Updating existing main module: ${project.name}")
             builder.removeEntity(oldEntity)
@@ -806,7 +891,6 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 name = project.name,
                 dependencies = listOf(
                     ModuleSourceDependency,
-                    InheritedSdkDependency
                 ),
                 entitySource = entitySource
             ) {
@@ -814,7 +898,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 this.contentRoots = mutableListOf(
                     ContentRootEntity(
                         url = contentRootUrl,
-                        excludedPatterns = listOf("*${org.cangnova.cangjie.CjSourceKind.DECLARATION_SUFFIX}"),
+                        excludedPatterns = DEFAULT_EXCLUDED_PATTERNS,
                         entitySource = entitySource
                     ) {
                         // 创建所有 ExcludeUrlEntity
@@ -883,13 +967,12 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 name = moduleName,
                 dependencies = listOf(
                     ModuleSourceDependency,
-                    InheritedSdkDependency
-                ) + moduleDeps + libraryDeps,  // ModuleDependency 和 LibraryDependency 都可以放在这里
+                ) + moduleDeps + libraryDeps,  // 纯仓颉模块不挂 InheritedSdkDependency，避免引入 Java JDK
                 entitySource = entitySource
             ) {
                 val contentRootEntity = ContentRootEntity(
                     url = contentRootUrl,
-                    excludedPatterns = listOf("*${org.cangnova.cangjie.CjSourceKind.DECLARATION_SUFFIX}"),
+                    excludedPatterns = DEFAULT_EXCLUDED_PATTERNS,
                     entitySource = entitySource
                 ) {
                     // 创建所有 SourceRootEntity
@@ -1018,14 +1101,13 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
                 name = moduleName,
                 dependencies = listOf(
                     ModuleSourceDependency,
-                    InheritedSdkDependency
-                ) + moduleDeps + libraryDeps,  // 添加模块依赖和库依赖
+                ) + moduleDeps + libraryDeps,  // 纯仓颉模块不挂 InheritedSdkDependency，避免引入 Java JDK
                 entitySource = entitySource
             ) {
                 // 创建 ContentRootEntity
                 val contentRootEntity = ContentRootEntity(
                     url = contentRootUrl,
-                    excludedPatterns = listOf("*${org.cangnova.cangjie.CjSourceKind.DECLARATION_SUFFIX}"),
+                    excludedPatterns = DEFAULT_EXCLUDED_PATTERNS,
                     entitySource = entitySource
                 ) {
                     // 创建所有 SourceRootEntity
@@ -1584,7 +1666,7 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
         dependency: CjDependency,
         resolved: CjPackage.Stdlib,
     ): LibraryDependency? {
-        val sdk = intellijProject.cjSdk ?: return null
+        val sdk = intellijProject.cjSdk?.takeIf { it.isValid } ?: return null
         val libraryId = LibraryId(stdlibLibraryName(sdk), LibraryTableId.ProjectLibraryTableId)
         val existingLibrary = builder.entities(LibraryEntity::class.java)
             .firstOrNull { it.name == libraryId.name && it.tableId == libraryId.tableId }
@@ -1725,4 +1807,51 @@ class CjWorkspaceModelSync(private val intellijProject: Project) {
 }
 
 val LIBRARY_ID_MODULENAME  = Key<Name>("libraryId.moduleName")
+
+/**
+ * 追踪本次同步是否对 [MutableEntityStorage] 产生了实际实体变更，
+ * 避免依赖内部 `MutableEntityStorageInstrumentation` API。
+ */
+private class TrackingMutableEntityStorage(
+    val underlying: MutableEntityStorage,
+) : MutableEntityStorage by underlying {
+    var mutationCount: Long = 0L
+        private set
+
+    val hasChanges: Boolean
+        get() = mutationCount > 0L
+
+    override fun <M : WorkspaceEntity.Builder<T>, T : WorkspaceEntity> addEntity(entity: M): T {
+        mutationCount++
+        return underlying.addEntity(entity)
+    }
+
+    override fun <M : WorkspaceEntity.Builder<out T>, T : WorkspaceEntity> modifyEntity(
+        clazz: Class<M>,
+        e: T,
+        change: M.() -> Unit,
+    ): T {
+        mutationCount++
+        return underlying.modifyEntity(clazz, e, change)
+    }
+
+    override fun removeEntity(e: WorkspaceEntity): Boolean {
+        val removed = underlying.removeEntity(e)
+        if (removed) mutationCount++
+        return removed
+    }
+
+    override fun replaceBySource(
+        sourceFilter: (EntitySource) -> Boolean,
+        replaceWith: EntityStorage,
+    ) {
+        mutationCount++
+        underlying.replaceBySource(sourceFilter, replaceWith)
+    }
+
+    override fun applyChangesFrom(builder: MutableEntityStorage) {
+        mutationCount++
+        underlying.applyChangesFrom(builder)
+    }
+}
 

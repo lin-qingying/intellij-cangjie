@@ -35,11 +35,13 @@ import org.cangnova.cangjie.analysis.low.level.api.cfir.LLCfirInternals
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirResolvableModuleSession
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionCache
 import org.cangnova.cangjie.psi.CjFile
+import org.cangnova.cangjie.analysis.api.components.CaDiagnosticCompleteness
+import org.cangnova.cangjie.cfir.resolve.providers.macro.CfirMacroSemanticState
+import org.cangnova.cangjie.cfir.resolve.providers.macro.macroSemanticAvailabilityOrNull
 import org.jetbrains.annotations.ApiStatus
 import java.util.WeakHashMap
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 合并宏语义快照发布引起的模块级高亮失效请求。
@@ -73,9 +75,35 @@ class MacroSemanticHighlightingRefreshService(private val project: Project) : Di
         it.completeExceptionally(CancellationException("The macro source session is no longer valid."))
     }
     private var drainPosted = false
+    private var daemonRunning = false
     private var waitingForDaemonFinish = false
-    private var daemonFinishConnection: MessageBusConnection? = null
+    private var daemonEventConnection: MessageBusConnection? = null
     private var disposed = false
+
+    init {
+        if (!project.isDisposed) {
+            val connection = project.messageBus.connect(this)
+            connection.subscribe(
+                DaemonCodeAnalyzer.DAEMON_EVENT_TOPIC,
+                object : DaemonCodeAnalyzer.DaemonListener {
+                    override fun daemonStarting(fileEditors: Collection<out FileEditor>) {
+                        synchronized(lock) {
+                            if (!disposed && !project.isDisposed) {
+                                daemonRunning = true
+                            }
+                        }
+                    }
+
+                    override fun daemonFinished() = onDaemonIdle()
+
+                    override fun daemonFinished(fileEditors: Collection<out FileEditor>) = onDaemonIdle()
+
+                    override fun daemonCanceled(reason: String, fileEditors: Collection<out FileEditor>) = onDaemonIdle()
+                },
+            )
+            daemonEventConnection = connection
+        }
+    }
 
     /**
      * 查询指定仓颉源文件所属模块的宏语义快照发布与高亮刷新状态。
@@ -88,10 +116,18 @@ class MacroSemanticHighlightingRefreshService(private val project: Project) : Di
             val session = LLCfirSessionCache.getInstance(project).getSession(module) as? LLCfirResolvableModuleSession
                 ?: error("The selected CangJie source module has no resolvable LL-CFIR session")
             val completion = refreshCompletion(session)
+            val availability = session.macroSemanticAvailabilityOrNull?.current()
             MacroSemanticAnalysisStatus(
                 snapshotPublished = session.macroSemanticSnapshot != null,
                 refreshCompleted = completion.isDone,
                 refreshFailed = completion.isCompletedExceptionally,
+                semanticCompleteness = when (availability?.state) {
+                    null, CfirMacroSemanticState.READY, CfirMacroSemanticState.NOT_REQUIRED -> CaDiagnosticCompleteness.COMPLETE
+                    CfirMacroSemanticState.PENDING -> CaDiagnosticCompleteness.MACRO_PENDING
+                    CfirMacroSemanticState.NEEDS_BUILD -> CaDiagnosticCompleteness.MACRO_NEEDS_BUILD
+                    CfirMacroSemanticState.FAILED -> CaDiagnosticCompleteness.MACRO_FAILED
+                },
+                dependencyToken = availability?.token,
             )
         }
     }
@@ -182,14 +218,13 @@ class MacroSemanticHighlightingRefreshService(private val project: Project) : Di
     private fun drainOnEdt() {
         if (project.isDisposed || synchronized(lock) { disposed }) return
         val daemonCodeAnalyzer = DaemonCodeAnalyzer.getInstance(project)
-        if (daemonCodeAnalyzer.isRunning) {
-            waitForDaemonFinish(daemonCodeAnalyzer)
-            return
-        }
-
         val requests = synchronized(lock) {
-            drainPosted = false
             if (disposed || project.isDisposed) return
+            if (daemonRunning) {
+                waitingForDaemonFinish = true
+                return
+            }
+            drainPosted = false
             pendingRequests.values.toList().also { pendingRequests.clear() }
         }
 
@@ -216,9 +251,18 @@ class MacroSemanticHighlightingRefreshService(private val project: Project) : Di
                 .filter(CjFile::isValid)
                 .toList()
 
-            if (daemonCodeAnalyzer.isRunning) {
+            if (synchronized(lock) { daemonRunning }) {
                 requeue(validRequests)
-                waitForDaemonFinish(daemonCodeAnalyzer)
+                synchronized(lock) {
+                    if (!disposed && !project.isDisposed && daemonRunning) {
+                        waitingForDaemonFinish = true
+                        return
+                    }
+                }
+                ApplicationManager.getApplication().invokeLater(
+                    { drainOnEdt() },
+                    ModalityState.defaultModalityState(),
+                )
                 return
             }
 
@@ -252,59 +296,20 @@ class MacroSemanticHighlightingRefreshService(private val project: Project) : Di
         else completion.future.completeExceptionally(failure)
     }
 
-    /** 避免在 IntelliJ daemon pass 嵌套事件泵期间修改 FileStatusMap。 */
-    private fun waitForDaemonFinish(daemonCodeAnalyzer: DaemonCodeAnalyzer) {
-        val shouldSubscribe = synchronized(lock) {
-            if (disposed || project.isDisposed || waitingForDaemonFinish) return
-            waitingForDaemonFinish = true
-            true
+    /** 收到 daemon 终止/取消事件后解除等待并继续排空挂起的刷新请求。 */
+    private fun onDaemonIdle() {
+        val shouldDrain = synchronized(lock) {
+            daemonRunning = false
+            val wasWaiting = waitingForDaemonFinish
+            waitingForDaemonFinish = false
+            !disposed && !project.isDisposed && wasWaiting && drainPosted && pendingRequests.isNotEmpty()
         }
-        if (!shouldSubscribe) return
-
-        val connection = project.messageBus.connect(this)
-        val terminalEventHandled = AtomicBoolean()
-        fun onDaemonFinished() {
-            if (!terminalEventHandled.compareAndSet(false, true)) return
-            val shouldDrain = synchronized(lock) {
-                if (!waitingForDaemonFinish) return@synchronized false
-                waitingForDaemonFinish = false
-                if (daemonFinishConnection === connection) daemonFinishConnection = null
-                !disposed && !project.isDisposed && drainPosted && pendingRequests.isNotEmpty()
-            }
-            connection.disconnect()
-            if (shouldDrain) {
-                ApplicationManager.getApplication().invokeLater(
-                    { drainOnEdt() },
-                    ModalityState.defaultModalityState(),
-                )
-            }
+        if (shouldDrain) {
+            ApplicationManager.getApplication().invokeLater(
+                { drainOnEdt() },
+                ModalityState.defaultModalityState(),
+            )
         }
-
-        connection.subscribe(
-            DaemonCodeAnalyzer.DAEMON_EVENT_TOPIC,
-            object : DaemonCodeAnalyzer.DaemonListener {
-                override fun daemonFinished() = onDaemonFinished()
-
-                override fun daemonFinished(fileEditors: Collection<out FileEditor>) = onDaemonFinished()
-
-                override fun daemonCanceled(reason: String, fileEditors: Collection<out FileEditor>) = onDaemonFinished()
-            },
-        )
-        val retainedConnection = synchronized(lock) {
-            if (disposed || project.isDisposed || !waitingForDaemonFinish) {
-                false
-            } else {
-                daemonFinishConnection = connection
-                true
-            }
-        }
-        if (!retainedConnection) {
-            connection.disconnect()
-            return
-        }
-
-        // The daemon may have finished between the first isRunning check and topic subscription.
-        if (!daemonCodeAnalyzer.isRunning) onDaemonFinished()
     }
 
     /** 在再次调度前保留完整请求和原 completion 屏障，合并时链式传递完成状态避免等待方永久挂起。 */
@@ -344,8 +349,9 @@ class MacroSemanticHighlightingRefreshService(private val project: Project) : Di
                 .distinct()
             completionBySession.clear()
             refreshPendingSessions.clear()
+            daemonRunning = false
             waitingForDaemonFinish = false
-            completions to daemonFinishConnection.also { daemonFinishConnection = null }
+            completions to daemonEventConnection.also { daemonEventConnection = null }
         }
         daemonConnection?.disconnect()
         completions.forEach { completion ->

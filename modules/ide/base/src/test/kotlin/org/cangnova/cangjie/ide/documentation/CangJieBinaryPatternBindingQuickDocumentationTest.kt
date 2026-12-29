@@ -16,6 +16,7 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
 import com.intellij.platform.backend.documentation.impl.computeDocumentationBlocking
+import com.intellij.testFramework.LightProjectDescriptor
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiManager
 import com.intellij.psi.util.PsiTreeUtil
@@ -40,6 +41,7 @@ import org.cangnova.cangjie.psi.CjReferenceExpression
 import org.cangnova.cangjie.test.CangJieConfigLibraryUtil
 import org.cangnova.cangjie.test.CangJieLightPlatformCodeInsightFixtureTestCase
 import org.cangnova.cangjie.test.CangJiePluginTestCaseBase
+import org.cangnova.cangjie.test.CangJieStdlibLightProjectDescriptor
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
@@ -58,6 +60,9 @@ import kotlin.test.fail
  * CJO 已将全局解构展开为独立 wire 声明；这里只断言签名与所属身份，不假定 CDoc 或初始化器源码。
  */
 class CangJieBinaryPatternBindingQuickDocumentationTest : CangJieLightPlatformCodeInsightFixtureTestCase() {
+    // 官方库的导入表包含 std.core，使用真实标准库装配；库本身仍只有 CJO 根。
+    override fun getProjectDescriptor(): LightProjectDescriptor = CangJieStdlibLightProjectDescriptor.INSTANCE
+
     private var binaryLibraryName: String? = null
     private var binaryDirectory: Path? = null
     private lateinit var binaryFile: VirtualFile
@@ -143,8 +148,8 @@ class CangJieBinaryPatternBindingQuickDocumentationTest : CangJieLightPlatformCo
                 val identifier = assertDocumentationPresent(leaf.nameIdentifier)
                 val target = targetAt(identifier.textRange.startOffset + identifier.textLength / 2)
                 checkAssertSame(leaf, target.element)
-                // Kotlin 同样保留库自身的 lazy SOURCE 视图；依赖库使用处仍必须是 LIBRARY。
-                checkAssertSame(leaf, assertDocumentation(target, expected, CaSymbolOrigin.SOURCE))
+                // 仓颉 CJO 保持静态二进制声明模型，直接打开库文件也不能改成源码来源。
+                checkAssertSame(leaf, assertDocumentation(target, expected, CaSymbolOrigin.LIBRARY))
             }
         }
     }

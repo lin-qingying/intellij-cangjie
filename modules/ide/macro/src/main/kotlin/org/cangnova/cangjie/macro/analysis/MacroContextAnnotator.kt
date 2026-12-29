@@ -22,6 +22,9 @@ import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.project.DumbService
 import com.intellij.psi.PsiElement
 import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.openapi.util.TextRange
+import org.cangnova.cangjie.cfir.builder.macro.MacroExpressionHeadScanner
+import org.cangnova.cangjie.macro.references.resolveMacroDeclarations
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.psi.CjCallExpression
 import org.cangnova.cangjie.psi.CjFunction
@@ -64,6 +67,21 @@ class MacroContextAnnotator : Annotator {
             ?: return
 
         val range = expression.referenceExpression?.textRange ?: expression.textRange
+        annotateContract(contract, range, holder)
+
+        // parser 将嵌套宏保留为 Tokens；按共享 lexer 采集调用头，继续走正式宏名字解析。
+        for (payload in listOfNotNull(expression.input?.quoteTokens, expression.attr?.quoteTokens)) {
+            for (head in MacroExpressionHeadScanner.scanPayload(payload.text, payload.textRange.startOffset)) {
+                val expectedNestedArity = if (head.attrRange == null) PLAIN_MACRO_ARITY else ATTRIBUTE_MACRO_ARITY
+                val nestedContract = resolveMacroDeclarations(expression.containingCjFile, head.rawName)
+                    .filter { it.valueParameters.size == expectedNestedArity }
+                    .map(::contextContract).distinct().singleOrNull() ?: continue
+                annotateContract(nestedContract, TextRange(head.nameRange.startOffset, head.nameRange.endOffset), holder)
+            }
+        }
+    }
+
+    private fun annotateContract(contract: MacroContextContract, range: TextRange, holder: AnnotationHolder) {
         contract.parentMacroNames.sorted().forEach { parentName ->
             holder.newAnnotation(
                 HighlightSeverity.INFORMATION,

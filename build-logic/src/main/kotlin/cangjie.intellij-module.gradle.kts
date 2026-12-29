@@ -1,5 +1,6 @@
 import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.intellij.platform.gradle.extensions.IntelliJPlatformDependenciesExtension
+import org.cangnova.build.intellij.FrontendReleaseSet
 
 plugins {
     id("cangjie.kotlin-module")
@@ -12,6 +13,7 @@ val ideToRunType = (project.findProperty("ideToRunType") ?: project.findProperty
 val ideRunVersion = project.findProperty("ideRunVersion")?.toString()
     ?: error("Missing Gradle project property 'ideRunVersion'")
 val ideLocalPath = providers.gradleProperty("ideLocalPath")
+if (ideLocalPath.isPresent) FrontendReleaseSet.validateLocalIde(file(ideLocalPath.get()), ideRunVersion)
 
 dependencies.extensions
     .getByType(IntelliJPlatformDependenciesExtension::class.java)
@@ -25,9 +27,14 @@ dependencies.extensions
         bundledPlugins(
             "org.toml.lang",
             "com.intellij.copyright",
+            *requireNotNull(project.findProperty("platformBundledPlugins")).toString().split(',').filter(String::isNotBlank).toTypedArray(),
         )
         bundledModules(
             "com.intellij.modules.json",
             "intellij.platform.lsp",
+            // 调试器、运行配置和宏调试接线共同使用 XDebugger API 及源码位置类型。
+            "intellij.platform.debugger",
+            "intellij.platform.debugger.impl.shared",
+            "intellij.platform.debugger.impl.ui",
         )
     }

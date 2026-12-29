@@ -1,0 +1,43 @@
+<!--
+  ~ Copyright 2026 LinQingYing. and contributors.
+  ~
+  ~ Licensed under the Apache License, Version 2.0 (the "License");
+  ~ you may not use this file except in compliance with the License.
+  ~ You may obtain a copy of the License at
+  ~
+  ~     http://www.apache.org/licenses/LICENSE-2.0
+  ~
+  ~ Unless required by applicable law or agreed to in writing, software
+  ~ distributed under the License is distributed on an "AS IS" BASIS,
+  ~ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  ~ See the License for the specific language governing permissions and
+  ~ limitations under the License.
+  -->
+
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij">
+        <!-- 持久 StubIndex 驱动的直接继承/实现者提供器 -->
+        <projectService
+                serviceInterface="org.cangnova.cangjie.analysis.api.platform.declarations.CangJieDirectInheritorsProvider"
+                serviceImplementation="org.cangnova.cangjie.ide.base.index.CaIdeDirectInheritorsProvider"/>
+
+        <!-- 转到父类 / 超方法声明 (Ctrl+U) -->
+        <codeInsight.gotoSuper
+                language="CangJie"
+                implementationClass="org.cangnova.cangjie.ide.navigation.CangJieGotoSuperActionHandler"/>
+
+        <!-- 查找子类 / 重写实现 (Ctrl+Alt+B) -->
+        <definitionsScopedSearch
+                implementation="org.cangnova.cangjie.ide.navigation.CangJieDefinitionsScopedSearcher"/>
+
+        <!-- 继承 / 重写 / 实现 Gutter 图标 -->
+        <codeInsight.lineMarkerProvider
+                language="CangJie"
+                implementationClass="org.cangnova.cangjie.ide.lineMarkers.CangJieInheritanceLineMarkerProvider"/>
+
+        <!-- 类型层级视图 (Ctrl+H) -->
+        <typeHierarchyProvider
+                language="CangJie"
+                implementationClass="org.cangnova.cangjie.ide.hierarchy.CangJieTypeHierarchyProvider"/>
+    </extensions>
+</idea-plugin>

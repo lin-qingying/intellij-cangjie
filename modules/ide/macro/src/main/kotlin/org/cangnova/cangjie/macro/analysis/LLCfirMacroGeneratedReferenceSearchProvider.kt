@@ -56,7 +56,9 @@ internal class LLCfirMacroGeneratedReferenceSearchProvider : CjGeneratedReferenc
         val emittedTargets = IdentityHashMap<CjElement, MutableMap<CjReferenceRole, MutableSet<PsiElement>>>()
 
         for (module in moduleGraph.allSourceLikeModules.filterIsInstance<CaSourceModule>()) {
-            val moduleSession = sessionCache.getSession(module) as? LLCfirResolvableModuleSession ?: continue
+            ProgressManager.checkCanceled()
+            // 仅读取已缓存的源码 session：未初始化的模块不可能持有已发布宏快照，不能因引用搜索唤醒全项目 session。
+            val moduleSession = sessionCache.getCachedResolvableSession(module) ?: continue
             val snapshot = moduleSession.macroSemanticSnapshot ?: continue
             val registry = snapshot.registry
 
@@ -77,7 +79,7 @@ internal class LLCfirMacroGeneratedReferenceSearchProvider : CjGeneratedReferenc
 
                         if (element is CfirResolvedNamedReference && source != null) {
                             val origin = registry.originSourceForGeneratedSource(source)
-                                ?.psiOrNull
+                                ?.psiOrNull?.navigationElement
                             val sourcePsi = source.psiOrNull as? CjElement
                             if (origin != null && sourcePsi != null && scope.containsNavigationElement(origin)) {
                                 // mainReference 只规范化实际 source 的语法 owner；随后保留该 owner 的全部读写 role。

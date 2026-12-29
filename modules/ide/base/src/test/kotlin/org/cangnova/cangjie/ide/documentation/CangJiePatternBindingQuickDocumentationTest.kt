@@ -29,6 +29,10 @@ import com.intellij.platform.backend.documentation.impl.computeDocumentationBloc
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.testFramework.LightProjectDescriptor
 import org.cangnova.cangjie.analysis.api.analyze
+import org.cangnova.cangjie.documentation.resolve.DefaultDocumentationService
+import org.cangnova.cangjie.documentation.resolve.DocumentationMode
+import org.cangnova.cangjie.documentation.resolve.DocumentationRequest
+import org.cangnova.cangjie.documentation.resolve.DocumentationResolution
 import org.cangnova.cangjie.analysis.api.permissions.allowAnalysisOnEdt
 import org.cangnova.cangjie.analysis.api.symbols.CaClassKind
 import org.cangnova.cangjie.analysis.api.symbols.CaClassSymbol
@@ -264,6 +268,20 @@ class CangJiePatternBindingQuickDocumentationTest : CangJieLightPlatformCodeInsi
                 checkAssertEquals(1, targets.size, position)
                 val target = assertIs<CangJieDocumentationTarget>(targets.single())
                 assertTargetFamily(target, family, isStatic, expectedHostClassId)
+                analyze(myFixture.file as CjFile) {
+                    val resolution = DefaultDocumentationService.resolve(
+                        DocumentationRequest(
+                            target.element,
+                            myFixture.file.findElementAt(myFixture.editor.caretModel.offset),
+                            myFixture.file as CjFile,
+                            DocumentationMode.HINT,
+                        ),
+                    )
+                    assertIs<DocumentationResolution.Resolved>(resolution,
+                        "$position shared documentation target=${target.element.javaClass.name} " +
+                            "references=${target.element.references.map { it.javaClass.name + ':' + it.resolve() }}",
+                    )
+                }
                 // 真实 target API 决定模式；FULL 同时经过平台 pointer 计算入口。
                 val hint = assertDocumentationPresent(target.computeDocumentationHint(), "$position HINT")
                 val full = assertDocumentationPresent(computeDocumentationBlocking(target.createPointer())?.html, "$position FULL")

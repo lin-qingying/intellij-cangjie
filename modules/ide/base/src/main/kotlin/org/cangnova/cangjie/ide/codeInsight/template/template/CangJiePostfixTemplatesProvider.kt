@@ -24,6 +24,12 @@
 
 package org.cangnova.cangjie.ide.codeInsight.template.template
 
+import com.intellij.openapi.project.DumbService
+import org.cangnova.cangjie.analysis.api.analyze
+import org.cangnova.cangjie.analysis.api.permissions.allowAnalysisFromWriteAction
+import org.cangnova.cangjie.analysis.api.permissions.allowAnalysisOnEdt
+import org.cangnova.cangjie.analysis.api.symbols.CaClassLikeSymbol
+import org.cangnova.cangjie.analysis.api.symbols.CaPackageSymbol
 import org.cangnova.cangjie.psi.*
 import org.cangnova.cangjie.psi.psiUtil.endOffset
 import org.cangnova.cangjie.psi.psiUtil.getParentOfType
@@ -140,7 +146,23 @@ object CangJiePostfixTemplateInfo {
 
 internal object NonPackageAndNonImportFilter : (CjExpression) -> Boolean {
     override fun invoke(expression: CjExpression): Boolean {
-        return expression.parentsWithSelf.none { it is CjPackageDirective || it is CjImportDirective }
+        if (expression.parentsWithSelf.any { it is CjPackageDirective || it is CjImportDirective }) {
+            return false
+        }
+        val referenceTarget = when (expression) {
+            is CjNameReferenceExpression -> expression
+            is CjQualifiedExpression -> expression.selectorExpression as? CjNameReferenceExpression
+            else -> null
+        } ?: return true
+        if (DumbService.isDumb(referenceTarget.project) || !referenceTarget.isValid) return true
+        return allowAnalysisOnEdt {
+            allowAnalysisFromWriteAction {
+                analyze(referenceTarget) {
+                    val symbols = referenceTarget.resolveToSymbols()
+                    symbols.isEmpty() || !symbols.all { it is CaPackageSymbol || it is CaClassLikeSymbol }
+                }
+            }
+        }
     }
 }
 

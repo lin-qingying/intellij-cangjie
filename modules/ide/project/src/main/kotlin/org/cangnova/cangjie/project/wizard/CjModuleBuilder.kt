@@ -70,8 +70,7 @@ abstract class CjModuleBuilder : ModuleBuilder() {
         val contentEntry = doAddContentEntry(modifiableRootModel)
         val rootDir = contentEntry?.file ?: return
 
-        // 继承 SDK
-        modifiableRootModel.inheritSdk()
+        // 仓颉项目使用独立的 CjProjectSdkConfig 工具链，不继承 IntelliJ 项目级 Java JDK。
 
         // 刷新文件系统
         rootDir.refresh(false, true)

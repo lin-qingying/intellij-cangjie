@@ -11,9 +11,7 @@ dependencies {
     implementation(project(":modules:ide:base"))
     compileOnly(libs.cangjiePsiForIde)
     compileOnly(libs.cangjieCommonForIde)
-    implementation("org.jetbrains.pty4j:pty4j:0.13.11") {
-        exclude(group = "net.java.dev.jna")
-    }
+    // PTY4J 由目标 IDE 提供；263 已拆成独立平台插件，由 profile 显式声明。
     implementation(libs.bundles.protobuf)
 }
 

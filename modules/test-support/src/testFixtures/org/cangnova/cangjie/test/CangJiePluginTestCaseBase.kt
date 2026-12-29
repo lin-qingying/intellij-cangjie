@@ -1,20 +1,24 @@
 package org.cangnova.cangjie.test
 
+import PackageFormat.Package as CjoPackage
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.registerServiceInstance
+import org.cangnova.cangjie.cfir.serialization.cjo.CjoSearchPath
 import org.cangnova.cangjie.toolchain.api.CANGJIE_PROJECT_SDK_CONFIG_TOPIC
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfig
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfigChangedEvent
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import org.cangnova.cangjie.toolchain.api.CjSdkRegistry
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.exists
 import kotlin.io.path.isRegularFile
 
@@ -28,6 +32,9 @@ import kotlin.io.path.isRegularFile
  * 3. 绑定项目级 `CjProjectSdkConfig`，让 IDE 插件路径走真实 toolchain 解析链。
  */
 object CangJiePluginTestCaseBase {
+    /** 只有夹具自己创建的目录才拥有销毁权，不能用系统临时目录前缀推断所有权。 */
+    private val ownedToolchainHomes = ConcurrentHashMap.newKeySet<Path>()
+
     /**
      * IntelliJ 模块级插件测试只加载当前模块沙箱，不能假设产品插件已经把 toolchain 服务完整装配好。
      * 这里显式补齐最小必要服务，使测试仍然走真实的 project SDK 配置入口。
@@ -138,24 +145,46 @@ object CangJiePluginTestCaseBase {
         return fixtureRoot
     }
 
+    /** 只从夹具根解析依赖，按文件去重处理自引用和循环导入，保留发行包原始布局。 */
+    internal fun stdlibDependencyClosure(fixtureRoot: Path, entries: List<String>): Set<Path> {
+        val search = CjoSearchPath.forRoots(listOf(fixtureRoot.toFile()))
+        val pending = ArrayDeque(entries.map { fixtureRoot.resolve(it).normalize() })
+        val files = linkedSetOf<Path>()
+        while (pending.isNotEmpty()) {
+            val source = pending.removeFirst()
+            require(source.startsWith(fixtureRoot) && source.isRegularFile()) { "无效标准库夹具：$source" }
+            if (!files.add(source)) continue
+            val pkg = CjoPackage.getRootAsPackage(ByteBuffer.wrap(Files.readAllBytes(source)))
+            for (index in 0 until pkg.importsLength) {
+                val name = requireNotNull(pkg.imports(index)) { "$source 的第 $index 项导入没有包名" }
+                val dependency = requireNotNull(search.findCjoFile(name)) {
+                    "$source 的第 $index 项导入 $name 不在标准库夹具 $fixtureRoot 中"
+                }
+                pending.addLast(dependency.toPath().normalize())
+            }
+        }
+        return files
+    }
+
+    /** 用指定入口及其传递依赖创建临时工具链，避免在反序列化时缺失导入包。 */
     fun createSlimToolchainHome(
         vararg relativeStdlibPaths: String,
         repositoryRoot: Path = locateRepositoryRoot(),
     ): Path {
-        val fixtureRoot = locateStdlibFixtureRoot(repositoryRoot)
+        val fixtureRoot = locateStdlibFixtureRoot(repositoryRoot).toAbsolutePath().normalize()
+        val files = stdlibDependencyClosure(fixtureRoot, relativeStdlibPaths.toList())
         val sdkHome = Files.createTempDirectory("cangjie-plugin-sdk")
         val modulesRoot = sdkHome.resolve("modules").resolve("windows_x86_64_llvm")
         Files.createDirectories(modulesRoot)
         Files.createDirectories(sdkHome.resolve("bin"))
 
-        relativeStdlibPaths.forEach { relativePath ->
-            val sourceFile = fixtureRoot.resolve(relativePath)
-            require(sourceFile.isRegularFile()) { "Missing stdlib fixture file: $sourceFile" }
-            val targetFile = modulesRoot.resolve(relativePath)
+        files.forEach { sourceFile ->
+            val targetFile = modulesRoot.resolve(fixtureRoot.relativize(sourceFile))
             Files.createDirectories(targetFile.parent)
             Files.copy(sourceFile, targetFile, StandardCopyOption.REPLACE_EXISTING)
         }
 
+        ownedToolchainHomes.add(sdkHome.toAbsolutePath().normalize())
         return sdkHome
     }
 
@@ -191,15 +220,11 @@ object CangJiePluginTestCaseBase {
             registry.unregisterSdk(sdk.id)
             // 只删除 createSlimToolchainHome 创建的临时 SDK；真实 SDK 由用户安装，
             // 测试清理绝不能递归删除 sdkHome（否则会直接删掉 ~/.cangjie/sdks 下的真实 SDK）。
-            val tempRoot = runCatching {
-                Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize()
-            }.getOrNull()
-            val isTemporarySdk = tempRoot != null &&
-                sdkHome.toAbsolutePath().normalize().startsWith(tempRoot)
-            if (isTemporarySdk) {
+            val normalizedSdkHome = sdkHome.toAbsolutePath().normalize()
+            if (ownedToolchainHomes.remove(normalizedSdkHome)) {
                 runCatching {
-                    if (sdkHome.exists()) {
-                        sdkHome.toFile().deleteRecursively()
+                    if (normalizedSdkHome.exists()) {
+                        normalizedSdkHome.toFile().deleteRecursively()
                     }
                 }
             }

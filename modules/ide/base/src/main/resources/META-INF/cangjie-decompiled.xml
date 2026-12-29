@@ -30,6 +30,8 @@
         <stubIndex implementation="org.cangnova.cangjie.ide.base.index.CangJieTopLevelCallableIndex"/>
         <stubIndex implementation="org.cangnova.cangjie.ide.base.index.CangJieTopLevelMacroIndex"/>
         <stubIndex implementation="org.cangnova.cangjie.ide.base.index.CangJieEnumConstructorIndex"/>
+        <stubIndex implementation="org.cangnova.cangjie.ide.base.index.CangJieSuperTypeIndex"/>
+        <stubIndex implementation="org.cangnova.cangjie.ide.base.index.CangJieTypeAliasByExpansionIndex"/>
         <applicationService
                 serviceInterface="org.cangnova.cangjie.psi.stubs.elements.StubIndexService"
                 serviceImplementation="org.cangnova.cangjie.ide.base.index.CangJieStubIndexService"/>

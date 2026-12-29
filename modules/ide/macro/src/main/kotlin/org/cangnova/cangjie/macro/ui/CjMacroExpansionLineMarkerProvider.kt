@@ -45,6 +45,7 @@ import org.cangnova.cangjie.ide.base.index.CangJieStubIndexKeys
 import org.cangnova.cangjie.lexer.CjTokens
 import org.cangnova.cangjie.macro.messages.CangJieMacroBundle
 import org.cangnova.cangjie.macro.psi.MacroPsiExpansionService
+import org.cangnova.cangjie.macro.references.MacroDeclarationIndex
 import org.cangnova.cangjie.macro.service.MacroExpansionOptions
 import org.cangnova.cangjie.macro.service.MacroExpansionResult
 import org.cangnova.cangjie.macro.service.MacroExpansionService
@@ -67,11 +68,10 @@ internal class CjMacroExpansionLineMarkerProvider : LineMarkerProvider {
      *
      * 判断依据（满足任一即为宏）：
      * 1. 宏展开服务已返回展开结果；
-     * 2. 名字命中宿主符号索引中的顶层可调用声明，且该声明是 [CjMacroDeclaration]。
+     * 2. 名字命中宿主的专用宏名称索引。
      *
-     * 索引来自 [CangJieStubIndexKeys.TOP_LEVEL_CALLABLE]（写侧见
-     * `CangJieStubIndexService.indexMacroFunction`）：宏、函数、顶层属性同键，
-     * 因此必须再按元素类型收敛到宏声明，否则同名函数会让注解误判为宏。
+     * 索引来自 [CangJieStubIndexKeys.TOP_LEVEL_MACRO]，与普通名称发现的有限前缀键分开，
+     * 同名函数或属性不能把注解误判为宏。
      */
     private fun isRealMacro(macroExpr: CjMacroExpression): Boolean {
         val project = macroExpr.project ?: return false
@@ -85,10 +85,7 @@ internal class CjMacroExpansionLineMarkerProvider : LineMarkerProvider {
             // 索引不可读时保守返回 false：宁可少一个 gutter 图标，也不给注解挂上宏图标。
             return false
         }
-        val scope = GlobalSearchScope.allScope(project)
-        return StubIndex.getElements(
-            CangJieStubIndexKeys.TOP_LEVEL_CALLABLE, shortName, project, scope, CjDeclaration::class.java
-        ).any { it is CjMacroDeclaration }
+        return MacroDeclarationIndex.findByName(project, shortName).isNotEmpty()
     }
 
     override fun getLineMarkerInfo(element: PsiElement): LineMarkerInfo<*>? {

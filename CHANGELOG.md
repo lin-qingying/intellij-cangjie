@@ -1,6 +1,20 @@
 # Changelog
 
 ## Unreleased
+
+## 2.2.0
+
+### Changed
+
+- IntelliJ 261、262、263 分别构建与发布，使用对应平台的仓颉前端 `1.2.0-ij<平台>` 完整工件集。
+- Kotlin 编译器统一为 2.4.21，编译 JDK、JVM 目标和运行库按 IntelliJ 平台配置。
+- 编译、测试及打包前校验前端完成契约、来源身份和全部 JAR 摘要。
+- 正式发布增加真实 Windows 宏测试与三平台 Plugin Verifier 验收。
+
+### Fixed
+
+- 适配 TOML 图标、PTY4J、XDebugger 和文档提交等待入口的平台差异。
+
 ## 2.1.4
 
 ### Added

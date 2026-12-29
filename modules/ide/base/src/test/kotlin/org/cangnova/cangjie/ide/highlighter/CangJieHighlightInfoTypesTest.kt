@@ -42,13 +42,35 @@ import kotlin.test.assertEquals
  */
 class CangJieHighlightInfoTypesTest {
 
-    /** 官方语义同族的 undeclared type name / unresolved reference 必须共用 WRONG_REF。 */
+    /** 官方语义同族的所有未声明/未解析/不存在成员/不可见引用必须统一使用 WRONG_REF（红色文字而非红色下划线）。 */
     @Test
     fun testUndeclaredNamesShareWrongRefHighlightType() {
-        assertEquals(HighlightInfoType.WRONG_REF, CangJieHighlightInfoTypes.of(FakeUnresolvedReference()))
-        assertEquals(HighlightInfoType.WRONG_REF, CangJieHighlightInfoTypes.of(FakeUndeclaredTypeName()))
-        assertEquals(HighlightInfoType.WRONG_REF, CangJieHighlightInfoTypes.of(FakeUnresolvedImport()))
-        assertEquals(HighlightInfoType.WRONG_REF, CangJieHighlightInfoTypes.of(FakeInvisibleReference()))
+        val wrongRefDiagnostics = listOf(
+            FakeUnresolvedReference(),
+            FakeUndeclaredTypeName(),
+            FakeUnresolvedImport(),
+            FakeUndefinedVariable(),
+            FakeNotMemberOf(),
+            FakeMemberNotImported(),
+            FakeGenericNoMemberMatchInUpperBounds(),
+            FakeGenericNoMethodMatchInUpperBounds(),
+            FakeInvisibleReference(),
+            FakeInvisibleMember(),
+            FakeNamedParameterNotFound(),
+            FakeUnknownNamedArgument(),
+            FakeDeprecatedUnknownArgument(),
+            FakeIfavailableUnknownArgName(),
+            FakeMacroUnresolved(),
+            FakeMacroUndeclaredIdentifier(),
+            FakeMacroUndefinedPackage(),
+        )
+        wrongRefDiagnostics.forEach { diagnostic ->
+            assertEquals(
+                HighlightInfoType.WRONG_REF,
+                CangJieHighlightInfoTypes.of(diagnostic),
+                "${diagnostic.diagnosticClass.simpleName} 必须映射到 WRONG_REF",
+            )
+        }
     }
 
     /** 未使用元素保留专用高亮类型；弃用类诊断按严重级别分流。 */
@@ -103,6 +125,80 @@ class CangJieHighlightInfoTypesTest {
         override val diagnosticClass = CaCfirDiagnostic.InvisibleReference::class
         override val reference: String = "hidden"
         override val visibility: String = "private"
+    }
+
+    private class FakeUndefinedVariable : FakeDiagnosticBase(), CaCfirDiagnostic.UndefinedVariable {
+        override val diagnosticClass = CaCfirDiagnostic.UndefinedVariable::class
+        override val variableName: Name = Name.identifier("x")
+    }
+
+    private class FakeNotMemberOf : FakeDiagnosticBase(), CaCfirDiagnostic.NotMemberOf {
+        override val diagnosticClass = CaCfirDiagnostic.NotMemberOf::class
+        override val memberName: Name = Name.identifier("ArrayList")
+        override val kind: String = "package"
+        override val typeName: Name = Name.identifier("std.core")
+    }
+
+    private class FakeMemberNotImported : FakeDiagnosticBase(), CaCfirDiagnostic.MemberNotImported {
+        override val diagnosticClass = CaCfirDiagnostic.MemberNotImported::class
+        override val memberName: Name = Name.identifier("foo")
+    }
+
+    private class FakeGenericNoMemberMatchInUpperBounds :
+        FakeDiagnosticBase(), CaCfirDiagnostic.GenericNoMemberMatchInUpperBounds {
+        override val diagnosticClass = CaCfirDiagnostic.GenericNoMemberMatchInUpperBounds::class
+        override val memberName: Name = Name.identifier("foo")
+        override val typeParameterName: Name = Name.identifier("T")
+    }
+
+    private class FakeGenericNoMethodMatchInUpperBounds :
+        FakeDiagnosticBase(), CaCfirDiagnostic.GenericNoMethodMatchInUpperBounds {
+        override val diagnosticClass = CaCfirDiagnostic.GenericNoMethodMatchInUpperBounds::class
+        override val methodName: Name = Name.identifier("bar")
+        override val typeParameterName: Name = Name.identifier("T")
+    }
+
+    private class FakeInvisibleMember : FakeDiagnosticBase(), CaCfirDiagnostic.InvisibleMember {
+        override val diagnosticClass = CaCfirDiagnostic.InvisibleMember::class
+        override val member: String = "secret"
+        override val visibility: String = "private"
+    }
+
+    private class FakeNamedParameterNotFound : FakeDiagnosticBase(), CaCfirDiagnostic.NamedParameterNotFound {
+        override val diagnosticClass = CaCfirDiagnostic.NamedParameterNotFound::class
+        override val parameterName: Name = Name.identifier("unknown")
+    }
+
+    private class FakeUnknownNamedArgument : FakeDiagnosticBase(), CaCfirDiagnostic.UnknownNamedArgument {
+        override val diagnosticClass = CaCfirDiagnostic.UnknownNamedArgument::class
+        override val argumentName: Name = Name.identifier("unknown")
+    }
+
+    private class FakeDeprecatedUnknownArgument : FakeDiagnosticBase(), CaCfirDiagnostic.DeprecatedUnknownArgument {
+        override val diagnosticClass = CaCfirDiagnostic.DeprecatedUnknownArgument::class
+        override val argumentName: String = "unknown"
+    }
+
+    private class FakeIfavailableUnknownArgName : FakeDiagnosticBase(), CaCfirDiagnostic.IfavailableUnknownArgName {
+        override val diagnosticClass = CaCfirDiagnostic.IfavailableUnknownArgName::class
+        override val paramName: String = "unknown"
+    }
+
+    private class FakeMacroUnresolved : FakeDiagnosticBase(), CaCfirDiagnostic.MacroUnresolved {
+        override val diagnosticClass = CaCfirDiagnostic.MacroUnresolved::class
+        override val macroName: Name = Name.identifier("Missing")
+    }
+
+    private class FakeMacroUndeclaredIdentifier : FakeDiagnosticBase(), CaCfirDiagnostic.MacroUndeclaredIdentifier {
+        override val diagnosticClass = CaCfirDiagnostic.MacroUndeclaredIdentifier::class
+        override val name: Name = Name.identifier("Missing")
+        override val reason: String = "not declared"
+    }
+
+    private class FakeMacroUndefinedPackage : FakeDiagnosticBase(), CaCfirDiagnostic.MacroUndefinedPackage {
+        override val diagnosticClass = CaCfirDiagnostic.MacroUndefinedPackage::class
+        override val packageName: String = "missing.macros"
+        override val reason: String = "not found"
     }
 
     private class FakeUnusedVariable : FakeDiagnosticBase(), CaCfirDiagnostic.UnusedVariable {

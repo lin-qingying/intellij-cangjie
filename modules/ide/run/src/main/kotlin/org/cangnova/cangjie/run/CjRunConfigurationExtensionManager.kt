@@ -52,7 +52,7 @@ class CjRunConfigurationExtensionManager :
         cmdLine: GeneralCommandLine,
         context: ConfigurationExtensionContext
     ) {
-        processEnabledExtensions(configuration, environment.runnerSettings) {
+        processEnabledCangJieExtensions(configuration, environment.runnerSettings) {
             it.patchCommandLine(configuration, environment, cmdLine, context)
         }
     }
@@ -66,7 +66,7 @@ class CjRunConfigurationExtensionManager :
         environment: ExecutionEnvironment,
         context: ConfigurationExtensionContext
     ) {
-        processEnabledExtensions(configuration, environment.runnerSettings) {
+        processEnabledCangJieExtensions(configuration, environment.runnerSettings) {
             it.attachToProcess(configuration, handler, environment, context)
         }
     }
@@ -80,7 +80,7 @@ class CjRunConfigurationExtensionManager :
         state: CommandLineState,
         context: ConfigurationExtensionContext
     ) {
-        processEnabledExtensions(configuration, environment.runnerSettings) {
+        processEnabledCangJieExtensions(configuration, environment.runnerSettings) {
             it.patchCommandLineState(configuration, environment, state, context)
         }
     }
@@ -92,9 +92,9 @@ class CjRunConfigurationExtensionManager :
 }
 
 /**
- * Process all enabled extensions for a configuration
+ * 遍历配置中启用的扩展；名称与平台基类的内联方法区分，确保使用公开 extensionList。
  */
-private inline fun processEnabledExtensions(
+private inline fun processEnabledCangJieExtensions(
     configuration: CangJieRunConfigurationBase,
     runnerSettings: RunnerSettings?,
     handler: (CangJieRunConfigurationExtension) -> Unit

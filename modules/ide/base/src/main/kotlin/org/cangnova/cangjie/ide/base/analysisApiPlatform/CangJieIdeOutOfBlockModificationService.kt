@@ -1,12 +1,11 @@
 package org.cangnova.cangjie.ide.base.analysisApiPlatform
 
-import com.intellij.injected.editor.DocumentWindow
+import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.WriteActionListener
 import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.psi.PsiDirectory
 import com.intellij.psi.PsiElement
@@ -17,7 +16,6 @@ import com.intellij.psi.impl.PsiModificationTrackerImpl
 import com.intellij.psi.impl.PsiTreeChangeEventImpl
 import com.intellij.psi.impl.PsiTreeChangeEventImpl.PsiEventType
 import com.intellij.psi.impl.PsiTreeChangePreprocessor
-import com.intellij.psi.impl.source.tree.injected.InjectedLanguageUtilBase
 import com.intellij.psi.util.parentOfType
 import org.cangnova.cangjie.analysis.api.CaPlatformInterface
 import org.cangnova.cangjie.analysis.api.platform.CangJieAnalysisInWriteActionListener
@@ -114,9 +112,11 @@ class CangJieIdeOutOfBlockModificationService(private val project: Project) : Di
         }
 
         if (event.isGenericChange) {
-            // 整文件 reparse / Paste / Undo 有时只发出 generic CHILDREN_CHANGED 而无具体子事件。
-            // 若当前写动作尚未处理过该 CjFile，必须放行以免 file.modificationStamp/AST 已换代却漏发失效事件，
-            // 导致缓存中的 LLCfirFileSourceGeneration 持续触发 CjPsiSourceView.requireCurrent() 崩溃。
+            // 整文件 reparse / Paste / Undo / onContentReload 若未产生任何前序子事件，会直接发出 generic CHILDREN_CHANGED，
+            // 此时该 CjFile 不在 fileStates 中，必须放行触发失效；
+            // 而正常块内编辑后 PomModelImpl.runTransaction 尾随补发的 generic CHILDREN_CHANGED 命中 fileStates 后应跳过，
+            // 避免把块内编辑误升级为全模块 OOBM（若前序局部 PSI 在同一写动作内后续失效，LLCfirDeclarationModificationService
+            // 会在 flushDeferredModifications 中按冻结模块兜底升级 OOBM）。
             val genericCjFile = (event.file ?: event.parent?.containingFile) as? CjFile
             val accepting = context.state as? TreeChangeProcessingState.Accepting
             val unhandledGenericFileChange =
@@ -198,18 +198,11 @@ class CangJieIdeOutOfBlockModificationService(private val project: Project) : Di
             return false
         }
 
-        @Suppress("DEPRECATION")
-        val injectedDocuments = InjectedLanguageUtilBase.getCachedInjectedDocuments(rootElement.containingFile)
-        if (injectedDocuments.isEmpty()) {
-            return false
-        }
-
-        val textRange = rootElement.textRange
-        return injectedDocuments.any { it.containsInjectionAt(textRange) }
+        // 公开入口复用已缓存DocumentWindow和相同的hostRanges相交判定，不触发注入解析。
+        return InjectedLanguageManager.getInstance(project)
+            .getCachedInjectedDocumentsInRange(rootElement.containingFile, rootElement.textRange)
+            .isNotEmpty()
     }
-
-    private fun DocumentWindow.containsInjectionAt(textRange: TextRange): Boolean =
-        hostRanges.any { textRange.intersects(it) }
 
     private fun publishGlobalModificationEvent(context: TreeChangeHandlingContext) {
         project.publishGlobalSourceOutOfBlockModificationEvent()

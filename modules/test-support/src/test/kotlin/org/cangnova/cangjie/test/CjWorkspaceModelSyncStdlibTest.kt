@@ -7,9 +7,12 @@ import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.roots.libraries.LibraryTablesRegistrar
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.backend.workspace.WorkspaceModel
+import com.intellij.platform.backend.workspace.WorkspaceModelChangeListener
+import com.intellij.platform.backend.workspace.WorkspaceModelTopics
 import com.intellij.platform.backend.workspace.workspaceModel
 import com.intellij.platform.workspace.jps.entities.ContentRootEntity
 import com.intellij.platform.workspace.jps.entities.DependencyScope
@@ -23,11 +26,13 @@ import com.intellij.platform.workspace.jps.entities.LibraryTableId
 import com.intellij.platform.workspace.jps.entities.ModuleEntity
 import com.intellij.platform.workspace.jps.entities.ModuleSourceDependency
 import com.intellij.platform.workspace.jps.entities.SourceRootEntity
+import com.intellij.platform.workspace.storage.VersionedStorageChange
 import com.intellij.testFramework.registerServiceInstance
 import kotlinx.coroutines.Dispatchers
 import com.intellij.psi.PsiManager
 import org.cangnova.cangjie.analysis.api.platform.analysisMessageBus
 import org.cangnova.cangjie.analysis.api.platform.modification.KotlinGlobalModuleStateModificationEvent
+import org.cangnova.cangjie.analysis.api.platform.modification.KotlinGlobalSourceModuleStateModificationEvent
 import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModificationEvent
 import org.cangnova.cangjie.analysis.api.platform.modification.KotlinModificationEventListener
 import org.cangnova.cangjie.analysis.api.platform.modification.publishGlobalSourceModuleStateModificationEvent
@@ -50,6 +55,7 @@ import org.cangnova.cangjie.project.model.ResolvedDependency
 import org.cangnova.cangjie.project.model.ResolvedGraph
 import org.cangnova.cangjie.project.model.SourceId
 import org.cangnova.cangjie.project.model.cjSdk
+import org.cangnova.cangjie.project.model.intellijModule
 import org.cangnova.cangjie.project.service.CjDependencyService
 import org.cangnova.cangjie.project.workspace.CjWorkspaceModelSync
 import org.cangnova.cangjie.toolchain.api.CANGJIE_PROJECT_SDK_CONFIG_TOPIC
@@ -58,6 +64,7 @@ import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfigChangedEvent
 import org.cangnova.cangjie.toolchain.api.CjProjectSdkConfigListener
 import org.cangnova.cangjie.toolchain.api.CjSdk
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertEquals as assertEqualsKt
 import kotlin.test.assertFalse
@@ -95,6 +102,42 @@ class CjWorkspaceModelSyncStdlibTest : AbstractCangJieMultiModuleTest() {
                 assertEquals(isSidecar, index.isExcluded(file), relative)
                 assertEquals(!isSidecar, index.isInSourceContent(file), relative)
             }
+        }
+    }
+
+    fun testToolCacheDirectoriesAreExcludedFromProjectContent() {
+        project.registerServiceInstance(CjDependencyService::class.java, TestDependencyService(project))
+        val cjProject = createWorkspaceProject()
+        val root = cjProject.rootDir.toNioPath()
+        val cacheArtifacts = listOf(
+            "app/.cache/lsp/app/app.connection.cjo",
+            "app/build-script-cache/release/stdx/bin/default.cjo",
+            "app/.macro-build/macros.cjo",
+        )
+        for (relative in cacheArtifacts) {
+            val path = root.resolve(relative)
+            Files.createDirectories(path.parent)
+            Files.write(path, byteArrayOf(0, 1, 2, 3))
+        }
+        val normalSource = root.resolve("app/src/main.cj")
+        Files.createDirectories(normalSource.parent)
+        Files.writeString(normalSource, "package sample\nmain() {}")
+
+        runBlocking(Dispatchers.Default) {
+            project.service<CjWorkspaceModelSync>().syncProject(cjProject)
+        }
+        val fileSystem = com.intellij.openapi.vfs.LocalFileSystem.getInstance()
+        val index = com.intellij.openapi.roots.ProjectFileIndex.getInstance(project)
+        for (relative in cacheArtifacts) {
+            val file = requireNotNull(fileSystem.refreshAndFindFileByNioFile(root.resolve(relative)))
+            com.intellij.openapi.application.ReadAction.run<RuntimeException> {
+                assertTrue(index.isExcluded(file), "工具缓存目录产物必须被排除出项目索引: $relative")
+            }
+        }
+        val sourceVf = requireNotNull(fileSystem.refreshAndFindFileByNioFile(normalSource))
+        com.intellij.openapi.application.ReadAction.run<RuntimeException> {
+            assertFalse(index.isExcluded(sourceVf))
+            assertTrue(index.isInSourceContent(sourceVf))
         }
     }
 
@@ -370,6 +413,85 @@ class CjWorkspaceModelSyncStdlibTest : AbstractCangJieMultiModuleTest() {
         assertNotEquals(firstRoots, currentStdlibRoots())
     }
 
+    /** 无变化同步不得提交 Workspace Model 写事务或重新失效分析模块，现有 IDE Module 关联始终保留。 */
+    fun testUnchangedWorkspaceSyncPreservesStorageEventsAndModuleAssociations() {
+        project.registerServiceInstance(CjDependencyService::class.java, TestDependencyService(project))
+        val cjProject = createWorkspaceProject()
+        val workspaceSync = project.service<CjWorkspaceModelSync>()
+        val workspaceChanges = AtomicInteger()
+        val moduleEntityChanges = AtomicInteger()
+        val globalModuleEvents = AtomicInteger()
+        val globalSourceEvents = AtomicInteger()
+        project.messageBus.connect(testRootDisposable).subscribe(
+            WorkspaceModelTopics.CHANGED,
+            object : WorkspaceModelChangeListener {
+                override fun changed(event: VersionedStorageChange) {
+                    workspaceChanges.incrementAndGet()
+                    moduleEntityChanges.addAndGet(event.getChanges(ModuleEntity::class.java).size)
+                }
+            },
+        )
+        project.analysisMessageBus.connect(testRootDisposable).subscribe(
+            KotlinModificationEvent.TOPIC,
+            KotlinModificationEventListener { event ->
+                when (event) {
+                    is KotlinGlobalModuleStateModificationEvent -> globalModuleEvents.incrementAndGet()
+                    is KotlinGlobalSourceModuleStateModificationEvent -> globalSourceEvents.incrementAndGet()
+                    else -> Unit
+                }
+            },
+        )
+        runBlocking(Dispatchers.Default) { workspaceSync.syncProject(cjProject) }
+        assertTrue(workspaceChanges.get() > 0, "首次同步必须实际提交 Workspace Model 实体变更")
+        assertTrue(moduleEntityChanges.get() > 0, "首次同步必须实际创建仓颉模块实体")
+        assertEquals(1, globalModuleEvents.get(), "首次标准库根创建必须发布全局模块变化")
+        val initialSnapshot = project.workspaceModel.currentSnapshot
+        val initialRoots = currentStdlibRoots()
+        val initialCounts = listOf(
+            workspaceChanges.get(),
+            moduleEntityChanges.get(),
+            globalModuleEvents.get(),
+            globalSourceEvents.get(),
+        )
+        val initialAssociations = ReadAction.compute<Map<CjModule, com.intellij.openapi.module.Module>, RuntimeException> {
+            cjProject.workspace.modules.associateWith { cjModule ->
+                val associated = requireNotNull(cjModule.intellijModule) { "首次同步必须关联 ${cjModule.name} 到实际 IDE Module" }
+                kotlin.test.assertSame(
+                    ModuleManager.getInstance(project).findModuleByName("${cjProject.name}.${cjModule.name}"),
+                    associated,
+                    "CjModule 的关联必须来自现有 IntelliJ 模块管理器",
+                )
+                associated
+            }
+        }
+        val initialMainModule = ReadAction.compute<com.intellij.openapi.module.Module, RuntimeException> {
+            requireNotNull(ModuleManager.getInstance(project).findModuleByName(cjProject.name))
+        }
+
+        repeat(3) {
+            runBlocking(Dispatchers.Default) { workspaceSync.syncProject(cjProject) }
+            kotlin.test.assertSame(initialSnapshot, project.workspaceModel.currentSnapshot, "无变化同步必须保留实际 storage 快照")
+            assertEquals(initialRoots, currentStdlibRoots())
+            assertEquals(
+                initialCounts,
+                listOf(workspaceChanges.get(), moduleEntityChanges.get(), globalModuleEvents.get(), globalSourceEvents.get()),
+                "无变化同步不能增加 Workspace Model、模块实体或全局分析失效事件",
+            )
+            ReadAction.run<RuntimeException> {
+                kotlin.test.assertSame(initialMainModule, ModuleManager.getInstance(project).findModuleByName(cjProject.name))
+                initialAssociations.forEach { (cjModule, associated) ->
+                    assertFalse(associated.isDisposed, "无变化同步不得销毁 ${cjModule.name} 的 IDE Module")
+                    kotlin.test.assertSame(associated, cjModule.intellijModule, "CjModule 必须保留原 IDE Module 关联")
+                    kotlin.test.assertSame(
+                        associated,
+                        ModuleManager.getInstance(project).findModuleByName("${cjProject.name}.${cjModule.name}"),
+                        "重复同步后关联仍必须指向模块管理器中的现有实例",
+                    )
+                }
+            }
+        }
+    }
+
     fun testRestoredCjoTabDocumentTextIsAvailableForFoldingRecovery() {
         project.registerServiceInstance(CjDependencyService::class.java, TestDependencyService(project))
 
@@ -586,6 +708,155 @@ class CjWorkspaceModelSyncStdlibTest : AbstractCangJieMultiModuleTest() {
                 project.publishGlobalSourceModuleStateModificationEvent()
             }
         }
+    }
+
+    /**
+     * 验证非 `CjWorkspaceModelSync` 发起的外部 WorkspaceModel 变更（如冷启动阶段 JPS/DelayedProjectSynchronizer）
+     * 以及退出 dumb mode 时，会通过 `CaIdeProjectStructureState` 自动桥接为 Analysis API 失效事件，
+     * 避免旧 `LLSession` 在退出 dumb mode 或外部模块同步后继续返回残缺符号。
+     */
+    fun testExternalWorkspaceModelChangeAndExitDumbModePublishAnalysisInvalidation() {
+        // 确保 CaIdeProjectStructureState 已初始化并注册监听
+        project.service<org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.provider.CaIdeProjectStructureState>()
+        val sourceEvents = AtomicInteger()
+        val moduleEvents = AtomicInteger()
+        project.analysisMessageBus.connect(testRootDisposable).subscribe(
+            KotlinModificationEvent.TOPIC,
+            KotlinModificationEventListener { event ->
+                when (event) {
+                    is KotlinGlobalSourceModuleStateModificationEvent -> sourceEvents.incrementAndGet()
+                    is KotlinGlobalModuleStateModificationEvent -> moduleEvents.incrementAndGet()
+                    else -> Unit
+                }
+            },
+        )
+
+        val externalSource = object : com.intellij.platform.workspace.storage.EntitySource {}
+        runBlocking(Dispatchers.Default) {
+            WorkspaceModel.getInstance(project).update("external JPS-like module sync") { builder ->
+                builder.addEntity(
+                    ModuleEntity(
+                        name = "external-jps-module",
+                        dependencies = listOf(ModuleSourceDependency),
+                        entitySource = externalSource,
+                    ),
+                )
+            }
+        }
+        com.intellij.openapi.application.ApplicationManager.getApplication().invokeAndWait {}
+        assertTrue(
+            sourceEvents.get() >= 1,
+            "外部 WorkspaceModel ModuleEntity 变更应桥接发布 KotlinGlobalSourceModuleStateModificationEvent",
+        )
+
+        val moduleEventsBeforeDumbExit = moduleEvents.get()
+        com.intellij.openapi.application.ApplicationManager.getApplication().invokeAndWait {
+            project.messageBus.syncPublisher(com.intellij.openapi.project.DumbService.DUMB_MODE).exitDumbMode()
+        }
+        com.intellij.openapi.application.ApplicationManager.getApplication().invokeAndWait {}
+        assertTrue(
+            moduleEvents.get() > moduleEventsBeforeDumbExit,
+            "退出 dumb mode 后应发布 KotlinGlobalModuleStateModificationEvent 以同时失效源码模块与 CaLibrarySourceModule（如 stdx）的残缺会话缓存",
+        )
+    }
+
+    /**
+     * 回归锁：
+     * 1. 当项目配置的仓颉 SDK 处于 `isValid == false` 状态时，WorkspaceModel 同步必须清理已有 stdlib 共享库
+     *    且绝不注册 `stdlib:0.0.0@stdlib`；
+     * 2. 纯仓颉模块不得挂载 `InheritedSdkDependency`（避免向 External Libraries 引入 Java JDK），
+     *    且同步时自动清理历史 `.iml` 中残留的 `InheritedSdkDependency`。
+     */
+    fun testInvalidSdkClearsStdlibAndSyncedCangJieModulesNeverInheritJavaJdk() {
+        project.registerServiceInstance(CjDependencyService::class.java, TestDependencyService(project))
+        val validSdk = assertNotNull(CjProjectSdkConfig.getInstance(project).getProjectSdk())
+        val cjProject = createWorkspaceProject()
+        val sync = project.service<CjWorkspaceModelSync>()
+
+        runBlocking(Dispatchers.Default) {
+            sync.syncProject(cjProject)
+        }
+        val initialAppModule = project.workspaceModel.currentSnapshot
+            .entities(ModuleEntity::class.java)
+            .first { it.name == "sync-workspace.app" }
+        val initialMainModule = project.workspaceModel.currentSnapshot
+            .entities(ModuleEntity::class.java)
+            .first { it.name == "sync-workspace" }
+        assertTrue(
+            initialMainModule.dependencies.none { it is InheritedSdkDependency },
+            "工作空间主模块同步后不应携带 InheritedSdkDependency，实际依赖: ${initialMainModule.dependencies}",
+        )
+        assertTrue(
+            initialAppModule.dependencies.none { it is InheritedSdkDependency },
+            "纯仓颉模块同步后不应携带 InheritedSdkDependency，实际依赖: ${initialAppModule.dependencies}",
+        )
+        assertTrue(
+            project.workspaceModel.currentSnapshot.entities(LibraryEntity::class.java)
+                .any { it.name.startsWith("stdlib:") },
+            "有效 SDK 同步后应存在 stdlib 项目库",
+        )
+
+        // 模拟历史 .iml 残留 InheritedSdkDependency，验证下次同步会强制清理
+        runBlocking(Dispatchers.Default) {
+            project.workspaceModel.update("Inject legacy InheritedSdkDependency") { builder ->
+                val mod = builder.entities(ModuleEntity::class.java).first { it.name == "sync-workspace.app" }
+                val roots = mod.contentRoots.map { contentRoot ->
+                    val srcs = contentRoot.sourceRoots.map { src ->
+                        SourceRootEntity(url = src.url, rootTypeId = src.rootTypeId, entitySource = src.entitySource)
+                    }
+                    ContentRootEntity(
+                        url = contentRoot.url,
+                        excludedPatterns = contentRoot.excludedPatterns,
+                        entitySource = contentRoot.entitySource,
+                    ) {
+                        this.sourceRoots = srcs.toMutableList()
+                    }
+                }
+                val deps = mod.dependencies + InheritedSdkDependency
+                val src = mod.entitySource
+                builder.removeEntity(mod)
+                builder.addEntity(
+                    ModuleEntity(name = "sync-workspace.app", dependencies = deps, entitySource = src) {
+                        this.contentRoots = roots.toMutableList()
+                    },
+                )
+            }
+            sync.syncProject(cjProject)
+        }
+        val cleanedModule = project.workspaceModel.currentSnapshot
+            .entities(ModuleEntity::class.java)
+            .first { it.name == "sync-workspace.app" }
+        assertTrue(
+            cleanedModule.dependencies.none { it is InheritedSdkDependency },
+            "同步应自动清理历史残留的 InheritedSdkDependency",
+        )
+
+        // 切换到 isValid=false 的失效 SDK：必须清理已有 stdlib 共享库且不再生成 stdlib:0.0.0@stdlib
+        val invalidSdk = CjSdk(
+            id = "CangJie-Invalid-Test",
+            name = "CangJie SDK (Unknown)",
+            homePath = validSdk.homePath,
+            version = null,
+            isValid = false,
+        )
+        val registry = org.cangnova.cangjie.toolchain.api.CjSdkRegistry.getInstance()
+        registry.registerSdk(invalidSdk)
+        com.intellij.openapi.util.Disposer.register(testRootDisposable) {
+            registry.unregisterSdk(invalidSdk.id)
+        }
+        CjProjectSdkConfig.getInstance(project).setProjectSdkId(invalidSdk.id)
+
+        runBlocking(Dispatchers.Default) {
+            sync.syncProject(cjProject)
+        }
+        val remainingStdlibLibs = project.workspaceModel.currentSnapshot
+            .entities(LibraryEntity::class.java)
+            .filter { it.name.startsWith("stdlib:") }
+            .toList()
+        assertTrue(
+            remainingStdlibLibs.isEmpty(),
+            "失效 SDK（isValid=false）不得保留或注册 stdlib:0.0.0@stdlib，实际残留: ${remainingStdlibLibs.map { it.name }}",
+        )
     }
 
     private fun registerToolchain(displayName: String, vararg relativeStdlibPaths: String): CjSdk {

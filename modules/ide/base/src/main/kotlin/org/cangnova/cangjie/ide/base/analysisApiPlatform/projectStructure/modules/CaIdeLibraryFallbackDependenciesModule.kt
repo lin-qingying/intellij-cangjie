@@ -67,8 +67,6 @@ private class CaIdeLibraryFallbackDependenciesScope(
 
     override fun isSearchInLibraries(): Boolean = true
 
-    override fun getProject(): Project? = owningProject
-
     override fun toString(): String =
         "CangJie IDE fallback dependencies scope for `${dependentLibrary.libraryName}`"
 }

@@ -30,7 +30,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 - Kotlin + Gradle Kotlin DSL（构建逻辑通过 `build-logic/` 中的 convention plugin 统一）
 - IntelliJ Platform Gradle Plugin 2.19.0
-- 当前唯一构建基线为 `platformVersion=261`（IntelliJ IDEA 2026.1）
+- 独立构建 profile 为 `platformVersion=261/262/263`，每个 profile 只消费匹配平台的完整 Maven 前端发布集
 - Java 工具链由 `foojay-resolver-convention` 自动 provisioning
 
 **架构原则**（见 `docs/architecture-host-plugin.md` 与 `docs/host-upstream-responsibility-matrix.md`）：
@@ -75,7 +75,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ## 主仓库发布工件
 
-`settings.gradle.kts` 通过 GitHub Packages 解析主仓库 Maven 工件；开发版本由 `gradle/libs.versions.toml` 中的 `cangjie = "dev-SNAPSHOT"` 指定。当前依赖包括 common、PSI、code insight、CFIR、Analysis API 和 macro IDE 门面工件。
+`settings.gradle.kts` 通过 GitHub Packages 解析主仓库 Maven 工件；完整版本由 `gradle-<platform>.properties` 中的 `cangjieFrontendVersion` 指定，允许显式覆盖为同平台的已完成发布集。当前依赖包括 common、PSI、code insight、CFIR、Analysis API 和 macro IDE 门面工件。打包与编译前必须通过 `validateFrontendReleaseSet` 校验十个生产/测试门面及 Maven 完成契约。新增平台或切换版本的流程见 `platform/FRONTEND_RELEASES.md`。
 
 本仓库不做源码替换。主仓库接口变更须先完成主仓库验证并发布新工件，再由此仓库消费该发布版本。
 
@@ -96,13 +96,15 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ### 多版本平台支持
 
-当前插件仅以 261 为构建和兼容基线：
+三个平台各自编译和验收，Kotlin 编译器统一为 2.4.21；261 使用 JDK/JVM 21，262/263 使用 JDK/JVM 25，以匹配 SDK 的公共 inline API：
 
 ```bash
-./gradlew build -PplatformVersion=261    # 当前目标
+./gradlew build -PplatformVersion=261
+./gradlew build -PplatformVersion=262
+./gradlew build -PplatformVersion=263
 ```
 
-版本特定的兼容层位于 `platform/<version>/`（当前为 `platform/261/`）；业务模块内**不应**散落 if-version 分支，新增兼容代码统一放在 `platform/<version>/` 下。
+版本特定的兼容层位于 `platform/<version>/`；业务模块内**不应**散落 if-version 分支。主仓库的 PSI/Analysis/headless 平台差异由主仓库编译期接口实现承担，宿主消费匹配的二进制工件。
 
 ### 测试
 

@@ -67,7 +67,7 @@ internal class CjMacroGeneratedStructureViewExtension : StructureViewExtension {
         registry: org.cangnova.cangjie.cfir.resolve.providers.macro.MacroExpansionRegistry,
     ): StructureViewTreeElement? {
         val source = source ?: return null
-        val origin = registry.originSourceForGeneratedSource(source)?.psiOrNull ?: return null
+        val origin = registry.originSourceForGeneratedSource(source)?.psiOrNull?.navigationElement ?: return null
         val generatedPsi = psi ?: return null
         if (!generatedPsi.isValid || !origin.isValid) return null
         return CjMacroGeneratedStructureTreeElement(this, generatedPsi, origin, registry)
@@ -124,7 +124,7 @@ private class CjMacroGeneratedStructureTreeElement(
         currentRegistry: org.cangnova.cangjie.cfir.resolve.providers.macro.MacroExpansionRegistry,
     ): StructureViewTreeElement? {
         val source = source ?: return null
-        val origin = currentRegistry.originSourceForGeneratedSource(source)?.psiOrNull ?: return null
+        val origin = currentRegistry.originSourceForGeneratedSource(source)?.psiOrNull?.navigationElement ?: return null
         val childPsi = psi ?: return null
         if (!childPsi.isValid || !origin.isValid) return null
         return CjMacroGeneratedStructureTreeElement(this, childPsi, origin, currentRegistry)

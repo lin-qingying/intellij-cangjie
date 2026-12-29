@@ -11,6 +11,8 @@ import com.intellij.openapi.fileTypes.FileTypeRegistry
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.roots.ModuleRootModificationUtil
+import com.intellij.testFramework.fixtures.IdeaTestFixtureFactory
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiManager
@@ -51,8 +53,9 @@ import org.cangnova.cangjie.test.CangJieTestUtils
 import org.cangnova.cangjie.test.ProjectDescriptorKind
 import org.cangnova.cangjie.utils.executeWriteCommand
 import org.cangnova.cangjie.utils.runReadActionInSmartMode
+import org.cangnova.cangjie.ide.references.awaitMacroSnapshotRefresh
 import java.util.concurrent.Callable
-import kotlin.test.assertEquals
+import kotlin.test.assertEquals as assertEqualsKt
 import kotlin.test.assertSame
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -115,40 +118,61 @@ class CangJieCompiledFilesHighlightingTest : CangJieLightCodeInsightFixtureTestC
 
     @ProjectDescriptorKind(CANGJIE_WITH_STDLIB)
     fun testSameProjectLowercaseMacroImportHasNoDiagnosticHighlightingErrors() {
-        myFixture.tempDirFixture.createFile(
-            "macros.cj",
-            """
-            macro package untitled89.b
+        val sdkHome = java.nio.file.Path.of(requireNotNull(System.getenv("CANGJIE_HOME")) {
+            "真实同项目宏编译验收需要 CANGJIE_HOME 中的完整 SDK"
+        })
+        val compiler = if (System.getProperty("os.name").startsWith("Windows")) "cjc.exe" else "cjc"
+        check(java.nio.file.Files.isRegularFile(sdkHome.resolve("bin").resolve(compiler)))
+        CangJiePluginTestCaseBase.registerProjectToolchain(project, testRootDisposable, sdkHome)
 
-            import std.ast.*
+        val physicalFixture = IdeaTestFixtureFactory.getFixtureFactory().createTempDirTestFixture()
+        physicalFixture.setUp()
+        val root = physicalFixture.findOrCreateDir("source-root")
+        ModuleRootModificationUtil.updateModel(module) { model -> model.addContentEntry(root).addSourceFolder(root, false) }
+        try {
+            physicalFixture.createFile(
+                "source-root/macro-src/macros.cj",
+                """
+                macro package untitled89.b
 
-            public macro a11(a1: Tokens): Tokens {
-                return a1
+                import std.ast.*
+
+                public macro a11(a1: Tokens): Tokens {
+                    return a1
+                }
+                """.trimIndent(),
+            )
+            val mainFile = physicalFixture.createFile(
+                "source-root/src/main.cj",
+                """
+                import untitled89.b.a11
+
+                func testLowercaseMacroImport(): Int64 {
+                    let value: Int64 = @a11(42)
+                    return value
+                }
+                """.trimIndent(),
+            )
+            myFixture.configureFromExistingVirtualFile(mainFile)
+            awaitMacroSnapshotRefresh(myFixture.file as CjFile)
+
+            val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
+
+            assertTrue(
+                errors.isEmpty(),
+                buildString {
+                    appendLine("Same-project lowercase macro import must not produce IDE diagnostic errors.")
+                    appendLine("actual=${errors.map { highlight -> highlight.description to highlight.text }}")
+                },
+            )
+        } finally {
+            val editors = FileEditorManager.getInstance(project)
+            editors.openFiles.forEach(editors::closeFile)
+            ModuleRootModificationUtil.updateModel(module) { model ->
+                model.contentEntries.filter { it.url == root.url }.forEach(model::removeContentEntry)
             }
-            """.trimIndent(),
-        )
-        val mainFile = myFixture.tempDirFixture.createFile(
-            "main.cj",
-            """
-            import untitled89.b.a11
-
-            func testLowercaseMacroImport(): Int64 {
-                let value: Int64 = @a11(42)
-                return value
-            }
-            """.trimIndent(),
-        )
-        myFixture.configureFromExistingVirtualFile(mainFile)
-
-        val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
-
-        assertTrue(
-            errors.isEmpty(),
-            buildString {
-                appendLine("Same-project lowercase macro import must not produce IDE diagnostic errors.")
-                appendLine("actual=${errors.map { highlight -> highlight.description to highlight.text }}")
-            },
-        )
+            physicalFixture.tearDown()
+        }
     }
 
     @ProjectDescriptorKind(CANGJIE_WITH_STDLIB)
@@ -449,8 +473,8 @@ class CangJieCompiledFilesHighlightingTest : CangJieLightCodeInsightFixtureTestC
         assertSame(psiFile, editorPsi)
         val psiText = requireNotNull(psiFile.text)
         val providerText = psiFile.viewProvider.contents.toString()
-        assertEquals(psiText, providerText, "Decompiled PSI text must match view-provider contents.")
-        assertEquals(psiText, document.text, "Decompiled PSI text must match the editor document.")
+        assertEqualsKt(psiText, providerText, "Decompiled PSI text must match view-provider contents.")
+        assertEqualsKt(psiText, document.text, "Decompiled PSI text must match the editor document.")
         assertEquals(psiText.length, psiFile.textLength)
         assertEquals(psiText.length, providerText.length)
         assertEquals(psiText.length, document.textLength)
@@ -543,14 +567,18 @@ class CangJieCompiledFilesHighlightingTest : CangJieLightCodeInsightFixtureTestC
                 displayName = "Reload Test SDK",
             )
 
+            val psiDocumentManager = PsiDocumentManager.getInstance(project)
             PlatformTestUtil.waitWithEventsDispatching(
-                { "Waiting for std.ast.cjo document to reload after toolchain registration" },
-                { !isDecompilerFailurePlaceholder(document.text) && document.textLength > initialText.length },
-                30_000,
+                { "Waiting for std.ast.cjo document to reload and commit after toolchain registration" },
+                {
+                    !isDecompilerFailurePlaceholder(document.text) &&
+                            document.textLength > initialText.length &&
+                            psiDocumentManager.isCommitted(document)
+                },
+                30,
             )
-            PlatformTestUtil.waitForAllDocumentsCommitted(30, java.util.concurrent.TimeUnit.SECONDS)
 
-            val psiFile = requireNotNull(PsiDocumentManager.getInstance(project).getPsiFile(document)) {
+            val psiFile = requireNotNull(psiDocumentManager.getPsiFile(document)) {
                 "Reloaded std.ast.cjo document should map back to PSI."
             }
             assertTrue(

@@ -35,6 +35,7 @@ import org.cangnova.cangjie.frontend.pipeline.macroPackageCompilationOrchestrato
 import org.cangnova.cangjie.frontend.pipeline.macroSdkHome
 import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.CangJieCompilerSettingsTracker
 import org.cangnova.cangjie.macro.compiler.IntelliJMacroCompilerCommandRunner
+import org.cangnova.cangjie.macro.service.MacroExpansionSettings
 import org.cangnova.cangjie.macro.expansion.MacroConstructionReadAccess
 import org.cangnova.cangjie.macro.expansion.MacroExpansionBarrier
 import org.cangnova.cangjie.macro.expansion.MacroExpansionOutcome
@@ -114,7 +115,18 @@ internal class IntelliJMacroSemanticExpansionEnvironment(private val project: Pr
     }
 
     override fun onAbandoned(session: LLCfirResolvableModuleSession, outcome: MacroExpansionOutcome) {
-        MacroSemanticHighlightingRefreshService.getInstance(project).finishConstruction(session)
+        val refresh = MacroSemanticHighlightingRefreshService.getInstance(project)
+        try {
+            if (session.isValid && !project.isDisposed &&
+                (outcome == MacroExpansionOutcome.FAILED || outcome == MacroExpansionOutcome.NO_MACRO_SURFACE)
+            ) {
+                val files = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFiles
+                val owned = com.intellij.openapi.application.ReadAction.compute<List<VirtualFile>, RuntimeException> {
+                    files.filter { it.extension == "cj" && session.caModule.contentScope.contains(it) }
+                }
+                refresh.scheduleRefresh(session, owned)
+            }
+        } finally { refresh.finishConstruction(session) }
     }
 
     /**
@@ -145,7 +157,8 @@ internal class IntelliJMacroSemanticExpansionEnvironment(private val project: Pr
             // 与旧路径一致：只有可用 SDK 才写入宏 SDK 根目录与执行器环境。
             macroSdkHome = if (usableSdk != null) sdk?.homePath.orEmpty() else ""
             macroCompilerEnvironment = if (usableSdk != null) sdk?.environment.orEmpty() else emptyMap()
-            macroExpansionDemandAutoCompilationEnabled = usableSdk != null
+            // SDK 只证明工具链可用；源码构建必须由项目明确许可，普通诊断默认仅执行已有产物。
+            macroExpansionDemandAutoCompilationEnabled = usableSdk != null && MacroExpansionSettings.getInstance(project).autoCompileMacroSource
             macroCompilationCacheContext = MacroCompilationCacheContext(
                 targetPlatform = sourceModule.targetPlatform,
                 runtimeLoaderEnvironmentFingerprint = sdk?.let { "${it.id}@${it.homePath}" }.orEmpty(),
@@ -155,20 +168,21 @@ internal class IntelliJMacroSemanticExpansionEnvironment(private val project: Pr
             roots.classpathRoots.forEach { addClasspathRoot(it) }
 
             if (usableSdk != null) {
-                sdk?.stdlibPath?.let { addClasspathRoot(it) }
+                val selectedSdk = checkNotNull(sdk)
+                // 标准库与宏服务是 SDK 快照中独立的可选能力，按各自的路径注册。
+                selectedSdk.stdlibPath?.let { addClasspathRoot(it) }
                 macroPackageCompilationOrchestrator = ExternalCjcMacroPackageCompilationOrchestrator(
                     commandRunner = IntelliJMacroCompilerCommandRunner,
                 )
-                macroExecutorFactory = org.cangnova.cangjie.frontend.pipeline.MacroExecutorFactory {
-                    LspMacroServerMacroExecutor(
-                        // 与 LSP 使用同一来源：SdkHandle.macroServerPath（由宿主解析后传入）；
-                        // 回退到 CjSdk 只为兼容直接构造 Environment 的场景。
-                        macroServerPath = sdk?.macroServerPath
-                            ?: usableSdk.getExecutable("LSPMacroServer", "tools", "bin").toString(),
-                        // 官方服务端需要 SDK 根目录下的 runtime/lib；传 tools/bin 会启动即崩溃。
-                        sdkHome = sdk?.homePath ?: usableSdk.homePath.toString(),
-                        processEnvironment = usableSdk.getEnvironment(),
-                    )
+                selectedSdk.macroServerPath?.let { serverPath ->
+                    macroExecutorFactory = org.cangnova.cangjie.frontend.pipeline.MacroExecutorFactory {
+                        LspMacroServerMacroExecutor(
+                            macroServerPath = serverPath,
+                            // 官方服务端需要 SDK 根目录下的 runtime/lib；传 tools/bin 会启动即崩溃。
+                            sdkHome = selectedSdk.homePath,
+                            processEnvironment = selectedSdk.environment,
+                        )
+                    }
                 }
             }
         }

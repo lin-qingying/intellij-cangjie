@@ -30,11 +30,16 @@ import com.intellij.platform.backend.documentation.DocumentationTarget
 import com.intellij.platform.backend.documentation.LinkResolveResult
 import com.intellij.psi.PsiElement
 import com.intellij.psi.util.PsiTreeUtil
+import org.cangnova.cangjie.builtins.PrimitiveType
 import org.cangnova.cangjie.idea.references.CDocReference
+import org.cangnova.cangjie.idea.references.CjSimpleNameReference
 import org.cangnova.cangjie.lexer.cdoc.psi.impl.CDocName
+import org.cangnova.cangjie.psi.CangJiePsiFacade
 import org.cangnova.cangjie.psi.CjElement
 import org.cangnova.cangjie.psi.CjLightElement
 import org.cangnova.cangjie.psi.CjPsiFactory
+import org.cangnova.cangjie.psi.CjReferenceExpression
+import org.cangnova.cangjie.psi.packgae.CangJiePackage
 
 /** K2 documentation target 的 CDoc 链接处理器，对位 Kotlin `KotlinDocumentationLinkHandler`。 */
 class CangJieDocumentationLinkHandler : DocumentationLinkHandler {
@@ -42,13 +47,56 @@ class CangJieDocumentationLinkHandler : DocumentationLinkHandler {
         val cangJieTarget = target as? CangJieDocumentationTarget ?: return null
         if (!url.startsWith(DocumentationManagerProtocol.PSI_ELEMENT_PROTOCOL)) return null
 
-        val element = (cangJieTarget.element as? CjLightElement<*, *>)?.cangjieOrigin
-            ?: cangJieTarget.element as? CjElement
+        val rawTarget = cangJieTarget.element
+        val project = rawTarget.project
+        val linkText = url.substring(DocumentationManagerProtocol.PSI_ELEMENT_PROTOCOL.length)
+        val names = linkText.split('.').filter(String::isNotBlank)
+        if (names.isEmpty()) return null
+
+        val contextElement = resolveLinkContextElement(rawTarget)
+        val resolvedElement = contextElement?.let { resolveCDocLink(names, it) }
+            ?: CangJiePsiFacade.getInstance(project).findPackage(linkText)
+            ?: resolveBasicTypeTarget(linkText, project)
             ?: return null
-        val names = url.substring(DocumentationManagerProtocol.PSI_ELEMENT_PROTOCOL.length).split('.')
-        val resolvedElement = resolveCDocLink(names, element) ?: return null
+        // 扩展解析器可返回其它语言 PSI；平台负责现代 provider 和 legacy 文档 target 的完整分发。
         val documentationTarget = psiDocumentationTargets(resolvedElement, resolvedElement).firstOrNull() ?: return null
         return LinkResolveResult.resolvedTarget(documentationTarget)
+    }
+
+    /**
+     * 当文档 target 来自使用点引用（如 `main.cj` 中的 `Meter(42)`）时，先解析到声明点 PSI，
+     * 避免跨包点击 CDoc 短名链接（如 `[Holder]`）时误用调用文件作用域导致跳转失败。
+     */
+    private fun resolveLinkContextElement(element: PsiElement): CjElement? {
+        val unwrapped = (element as? CjLightElement<*, *>)?.cangjieOrigin ?: element
+        return when (unwrapped) {
+            is CjReferenceExpression -> {
+                val resolved = unwrapped.references
+                    .filterIsInstance<CjSimpleNameReference>()
+                    .firstOrNull()
+                    ?.resolve()
+                when (resolved) {
+                    is CjElement -> resolved
+                    is CangJiePackage -> resolved.getPackageFiles().firstOrNull() ?: unwrapped
+                    else -> unwrapped
+                }
+            }
+
+            is CangJiePackage -> unwrapped.getPackageFiles().firstOrNull()
+            is CjElement -> unwrapped
+            else -> null
+        }
+    }
+
+    private fun resolveBasicTypeTarget(linkText: String, project: com.intellij.openapi.project.Project): PsiElement? {
+        if ('.' in linkText) return null
+        if (linkText !in PRIMITIVE_TYPE_NAMES) return null
+        return CjPsiFactory(project).createType(linkText).typeElement
+    }
+
+    private companion object {
+        val PRIMITIVE_TYPE_NAMES: Set<String> =
+            PrimitiveType.entries.map { it.typeName.asString() }.toSet()
     }
 }
 

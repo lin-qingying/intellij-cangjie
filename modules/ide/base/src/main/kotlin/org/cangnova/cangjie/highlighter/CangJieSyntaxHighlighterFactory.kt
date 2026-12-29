@@ -34,6 +34,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngine
 import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService
+import org.cangnova.cangjie.lang.declarations.CangJieBuiltInFileType
 
 internal class CangJieSyntaxHighlighterFactory :
     SyntaxHighlighterFactory(),
@@ -47,8 +48,11 @@ internal class CangJieSyntaxHighlighterFactory :
             CangJieHighlighter()
         }
 
-    override fun create(fileType: FileType, project: Project?, file: VirtualFile?): SyntaxHighlighter =
-        getSyntaxHighlighter(project, file)
+    override fun create(fileType: FileType, project: Project?, file: VirtualFile?): SyntaxHighlighter? =
+        when (fileType) {
+            CangJieBuiltInFileType -> getSyntaxHighlighter(project, file)
+            else -> null
+        }
 
     /** LSP owns all visible tokens in LSP mode; keep the lexer for PSI tokenization. */
     private object LspModeSyntaxHighlighter : SyntaxHighlighter {

@@ -105,6 +105,7 @@ import org.cangnova.cangjie.cfir.common.moduleData
 import org.cangnova.cangjie.cfir.psi
 import org.cangnova.cangjie.cfir.session.macroExpansionRegistry
 import org.cangnova.cangjie.cfir.declarations.CfirClassLikeDeclaration
+import org.cangnova.cangjie.cfir.declarations.CfirDeclaration
 import org.cangnova.cangjie.cfir.declarations.CfirFunction
 import org.cangnova.cangjie.cfir.declarations.CfirResolvePhase
 import org.cangnova.cangjie.cfir.declarations.resolvePhase
@@ -160,6 +161,7 @@ import org.cangnova.cangjie.utils.runReadActionInSmartMode
 import org.cangnova.cangjie.psi.CjCallExpression
 import org.cangnova.cangjie.psi.CjClassLikeDeclaration
 import org.cangnova.cangjie.psi.CjFile
+import org.cangnova.cangjie.parsing.compilationParsingResultOrNull
 import org.cangnova.cangjie.psi.CjMacroExpression
 import org.cangnova.cangjie.psi.CjNamedFunction
 import org.cangnova.cangjie.psi.CjQualifiedExpression
@@ -349,6 +351,14 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             installDefaultMacroFragmentParserFactory(project)
             macroConstructionReadAccess = IntelliJTestMacroConstructionReadAccess
         }
+        val generatedSurface = pre.allSurfaces.single { it.qualifiedName?.shortName()?.asString() == "Generated" }
+        val removedSurface = pre.allSurfaces.single { it.qualifiedName?.shortName()?.asString() == "Removed" }
+        val originalMarkerCarrier = generatedSurface.replaceHandle.carrier as CfirDeclaration
+        val originalRemovedCarrier = removedSurface.replaceHandle.carrier as CfirDeclaration
+        val originalMarkerSource = originalMarkerCarrier.source
+        val originalRemovedSource = originalRemovedCarrier.source
+        val markerTargetPsi = runProjectStructureReadAction { originalMarkerCarrier.psi as CjNamedFunction }
+        val removedTargetPsi = runProjectStructureReadAction { originalRemovedCarrier.psi as CjNamedFunction }
         val construction = FrontendMacroConstructionService(configuration).expand(
             pre = pre,
             context = resolutionContext,
@@ -395,14 +405,26 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             .single { it.name == "removedCarrier" }
         val declarationReplacements = success.registry.appliedDeclarationReplacements
         val markerReplacement = declarationReplacements.single {
-            (it.carrier.psi as? CjNamedFunction)?.name == "marker"
+            it.surfaceId == generatedSurface.surfaceId
         }
         val removedCarrierReplacement = declarationReplacements.single {
-            (it.carrier.psi as? CjNamedFunction)?.name == "removedCarrier"
+            it.surfaceId == removedSurface.surfaceId
         }
-        assertSame(marker, markerReplacement.carrier.psi, "stable replacement 必须保留原始 marker PSI 身份。")
+        assertSame(originalMarkerCarrier, markerReplacement.carrier, "stable splice 必须保留 pre 的实际 CFIR carrier。")
+        assertSame(originalMarkerSource, markerReplacement.carrier.source)
+        assertSame(markerTargetPsi, markerReplacement.carrier.psi, "内部 source 必须保留同一个编译 target PSI。")
+        val markerProduct = assertNotNull(markerTargetPsi.containingCjFile.compilationParsingResultOrNull())
+        assertSame(sourceFile, markerProduct.originFile)
+        assertSame(markerTargetPsi, markerProduct.correspondingElementOrNull(marker))
+        assertSame(marker, markerProduct.originalElementOrNull(markerTargetPsi), "公开定位必须恢复原始 marker 身份。")
         assertEquals(2, markerReplacement.replacements.size, "stable splice 必须记录两条最终声明。")
-        assertSame(removedCarrier, removedCarrierReplacement.carrier.psi, "空输出 replacement 仍须保留原始 carrier PSI。")
+        assertSame(originalRemovedCarrier, removedCarrierReplacement.carrier)
+        assertSame(originalRemovedSource, removedCarrierReplacement.carrier.source)
+        assertSame(removedTargetPsi, removedCarrierReplacement.carrier.psi)
+        val removedProduct = assertNotNull(removedTargetPsi.containingCjFile.compilationParsingResultOrNull())
+        assertSame(sourceFile, removedProduct.originFile)
+        assertSame(removedTargetPsi, removedProduct.correspondingElementOrNull(removedCarrier))
+        assertSame(removedCarrier, removedProduct.originalElementOrNull(removedTargetPsi))
         assertTrue(removedCarrierReplacement.replacements.isEmpty(), "Removed fragment 必须记录零个输出声明。")
         val cachedRawFileBeforePublication = runProjectStructureReadAction {
             sourceFile.getOrBuildCfirFile(caSourceModule.getResolutionFacade(project))
@@ -479,7 +501,11 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
         val macroSurface = pre.allSurfaces.single {
             it.qualifiedName?.shortName()?.asString() == "Generated"
         }
-        val macroCallNavigationElement = assertNotNull(macroSurface.sourceRange?.source?.psiOrNull)
+        val macroTargetPsi = assertNotNull(macroSurface.sourceRange?.source?.psiOrNull)
+        val macroProduct = assertNotNull((macroTargetPsi.containingFile as CjFile).compilationParsingResultOrNull())
+        val macroCallNavigationElement = assertNotNull(macroProduct.originalElementOrNull(macroTargetPsi))
+        assertSame(sourceFile, macroCallNavigationElement.containingFile)
+        assertSame(macroTargetPsi, macroProduct.correspondingElementOrNull(macroCallNavigationElement))
 
         val (completionCandidates, resolvedGeneratedName, generatedCallType) = analyzeOffEdt {
             val candidates = analyze(sourceFile) {
@@ -1910,8 +1936,14 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             val (generatedReferenceCall, generatedCountReference, generatedCountCall) = contextElements
             val (makeInt64Macro, echoTokensMacro) = expressionMacroElements
             for (macroCall in listOf(makeInt64Macro, echoTokensMacro)) {
-                val matchingReplacements = snapshot.registry.appliedExpressionReplacements
-                    .filter { it.carrier.psi === macroCall }
+                val matchingReplacements = runProjectStructureReadAction {
+                    snapshot.registry.appliedExpressionReplacements.filter { replacement ->
+                        val targetPsi = replacement.carrier.psi ?: return@filter false
+                        val product = (targetPsi.containingFile as? CjFile)?.compilationParsingResultOrNull()
+                        val original = if (product == null) targetPsi else product.originalElementOrNull(targetPsi)
+                        original === macroCall
+                    }
+                }
                 val macroCallText = runProjectStructureReadAction {
                     macroCall.text
                 }
@@ -1929,7 +1961,13 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                     1,
                     matchingReplacements.size,
                 )
-                val registeredReplacement = matchingReplacements.single().replacement
+                val recorded = matchingReplacements.single()
+                assertSame(
+                    snapshot.registry.originSurfaceById[recorded.surfaceId]?.replaceHandle?.carrier,
+                    recorded.carrier,
+                    "Stable splice 必须保留原 surface 的实际 CFIR carrier，而不是按文本选择另一项。",
+                )
+                val registeredReplacement = recorded.replacement
                 assertSame(
                     registeredReplacement,
                     snapshot.expressionForMacroSource(macroCall),
@@ -1964,7 +2002,7 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
             val (makeInt64Type, echoTokensType) = expressionMacroTypes
             val macroOriginIsInAnalysisScope = analyzeOffEdt {
                 analyze(generatedApiReference) {
-                    analysisScope.contains(assertNotNull(generatedApiDeclarationOrigin.containingFile.virtualFile))
+                    analysisScope.contains(assertNotNull(generatedApiDeclarationNavigationElement.containingFile.virtualFile))
                 }
             }
             assertTrue(
@@ -2009,12 +2047,12 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                 target.navigationElement to (target.isPhysical && target.isValid)
             }
             assertSame(
-                generatedApiDeclarationOrigin,
+                generatedApiDeclarationNavigationElement,
                 generatedApiReferenceNavigationTarget,
                 "Go to Declaration from generatedApiValue() must navigate to the source macro invocation that produced it.",
             )
             assertSame(
-                generatedApiDeclarationOrigin,
+                generatedApiDeclarationNavigationElement,
                 multiResolveNavigationTarget,
                 "The IntelliJ multi-resolve target must preserve the macro-origin navigation element.",
             )
@@ -2121,7 +2159,7 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                     .single { it.text == newMacroCall }
                 val matchingSurfaces = whitespaceRebuiltSnapshot.registry.originSurfaceById.values.filter { surface ->
                     surface.qualifiedName?.shortName()?.asString() == "EchoTokens" &&
-                        surface.sourceRange?.source?.psiOrNull === currentMacroCall
+                        surface.sourceRange?.source?.psiOrNull?.navigationElement === currentMacroCall
                 }
                 assertEquals(
                     1,
@@ -2129,7 +2167,7 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                     "The rebuilt registry must map exactly one EchoTokens surface to the edited macro PSI.",
                 )
                 val currentSurfaceRange = assertNotNull(matchingSurfaces.single().sourceRange)
-                val currentSourcePsi = assertNotNull(currentSurfaceRange.source?.psiOrNull)
+                val currentSourcePsi = assertNotNull(currentSurfaceRange.source?.psiOrNull?.navigationElement)
                 assertSame(file, currentSourcePsi.containingFile)
                 assertSame(currentMacroCall, currentSourcePsi)
                 assertEquals(currentMacroCall.textRange.startOffset, currentSurfaceRange.startOffset)
@@ -2238,6 +2276,18 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                 }
 
                 public macro EmitDeepExpansionStageFour(input: Tokens): Tokens {
+                    quote(@EmitDeepExpansionStageFive())
+                }
+
+                public macro EmitDeepExpansionStageFive(input: Tokens): Tokens {
+                    quote(@EmitDeepExpansionStageSix())
+                }
+
+                public macro EmitDeepExpansionStageSix(input: Tokens): Tokens {
+                    quote(@EmitDeepExpansionStageSeven())
+                }
+
+                public macro EmitDeepExpansionStageSeven(input: Tokens): Tokens {
                     quote(@EmitMarker())
                 }
 
@@ -2313,6 +2363,10 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                     "EmitDeepExpansionStageTwo",
                     "EmitDeepExpansionStageThree",
                     "EmitDeepExpansionStageFour",
+                    // 五层 fixture 的信息仅192px，小于200px视口；八层真实宏输入才要求实际滚动。
+                    "EmitDeepExpansionStageFive",
+                    "EmitDeepExpansionStageSix",
+                    "EmitDeepExpansionStageSeven",
                     "EmitMarker",
                 )
                     .forEachIndexed { index, macroName ->
@@ -2341,6 +2395,9 @@ class CjMacroSemanticSnapshotIntegrationTest : AbstractCangJieAnalysisStructureT
                     "EmitDeepExpansionStageTwo",
                     "EmitDeepExpansionStageThree",
                     "EmitDeepExpansionStageFour",
+                    "EmitDeepExpansionStageFive",
+                    "EmitDeepExpansionStageSix",
+                    "EmitDeepExpansionStageSeven",
                     "EmitMarker",
                 )
                     .forEach { macroName ->

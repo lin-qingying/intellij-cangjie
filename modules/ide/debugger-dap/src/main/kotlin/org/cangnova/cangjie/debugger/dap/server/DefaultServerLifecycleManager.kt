@@ -92,7 +92,10 @@ class DefaultServerLifecycleManager(
                 )
 
                 // 启动进程
-                val processHandler = CjProcessHandler(commandLine, processColors = false)
+                val processHandler = CjProcessHandler(commandLine, processColors = false).apply {
+                    // DAP disconnect 负责协议收尾；Windows 管道服务没有可接收 Ctrl+C 的控制台。
+                    if (SystemInfo.isWindows) setShouldKillProcessSoftly(false)
+                }
                 processHandler.startNotify()
 
                 // 注册进程
@@ -186,7 +189,7 @@ class DefaultServerLifecycleManager(
     private suspend fun allocatePort(strategy: PortStrategy): Result<PortLease> {
         return when (strategy) {
             is PortStrategy.AutoAllocate -> {
-                portAllocator.allocatePort()
+                portAllocator.allocateAutomaticPort()
             }
 
             is PortStrategy.UsePort -> {

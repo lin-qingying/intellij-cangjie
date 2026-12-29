@@ -5,6 +5,7 @@ import org.jetbrains.intellij.platform.gradle.extensions.intellijPlatform
 import org.jetbrains.intellij.platform.gradle.tasks.BuildPluginTask
 import org.jetbrains.intellij.platform.gradle.tasks.RunIdeTask
 import org.jetbrains.intellij.platform.gradle.tasks.TestIdeUiTask
+import org.jetbrains.intellij.platform.gradle.tasks.VerifyPluginTask.FailureLevel
 import org.gradle.api.artifacts.VersionCatalogsExtension
 import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.bundling.Zip
@@ -14,6 +15,8 @@ import org.cangnova.build.intellij.ChangelogRenderer
 import org.cangnova.build.intellij.CleanIdeUiSandboxesTask
 import org.cangnova.build.intellij.PrepareRunIdeDumpDirectoryTask
 import org.cangnova.build.intellij.PrepareUiTestScreenshotPolicyTask
+import org.cangnova.build.intellij.FrontendReleaseSet
+import org.cangnova.build.intellij.ValidateFrontendReleaseSetTask
 
 plugins {
     id("cangjie.kotlin-module")
@@ -23,6 +26,7 @@ plugins {
 sourceSets {
     main {
         resources.srcDir("product/idea-plugin/src/main/resources")
+        resources.srcDir("platform/${providers.gradleProperty("platformVersion").get()}/resources")
     }
     test {
         resources.srcDir("product/idea-plugin/src/test/resources")
@@ -64,10 +68,55 @@ val ideToRunType = (project.findProperty("ideToRunType") ?: project.findProperty
 val ideRunVersion = project.findProperty("ideRunVersion")?.toString()
     ?: error("Missing Gradle project property 'ideRunVersion'")
 val ideLocalPath = providers.gradleProperty("ideLocalPath")
+if (ideLocalPath.isPresent) FrontendReleaseSet.validateLocalIde(file(ideLocalPath.get()), ideRunVersion)
 val sinceBuildProp = project.findProperty("sinceBuild")?.toString()
     ?: error("Missing Gradle project property 'sinceBuild'")
 val untilBuildProp = project.findProperty("untilBuild")?.toString()
     ?: error("Missing Gradle project property 'untilBuild'")
+val platformBranch = providers.gradleProperty("platformVersion").get()
+val frontendVersion = providers.gradleProperty("cangjieFrontendVersion")
+    .orElse(provider { requireNotNull(project.findProperty("cangjieFrontendVersion")).toString() }).get()
+require(ideRunVersion.startsWith("$platformBranch.") && sinceBuildProp == ideRunVersion && untilBuildProp == "$platformBranch.*") {
+    "产品 SDK、平台分支及完整兼容范围必须一致"
+}
+val frontendContract = configurations.create("cangjieFrontendReleaseContract") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+val frontendReleaseJars = configurations.create("cangjieFrontendReleaseJars") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+dependencies {
+    add(frontendContract.name, "org.cangnova.cangjie:cangjie-frontend-ide-release:$frontendVersion@properties")
+    FrontendReleaseSet.artifacts.forEach { id ->
+        add(frontendReleaseJars.name, "org.cangnova.cangjie:$id:$frontendVersion") {
+            version { strictly(frontendVersion) }
+        }
+    }
+}
+val validateFrontendReleaseSet = tasks.register<ValidateFrontendReleaseSetTask>("validateFrontendReleaseSet") {
+    group = "verification"
+    description = "Validate the complete Maven frontend release before compilation and packaging."
+    contractFiles.from(frontendContract)
+    frontendJars.from(frontendReleaseJars)
+    expected.set(mapOf(
+        "platform" to platformBranch, "sdk" to ideRunVersion, "sinceBuild" to sinceBuildProp,
+        "untilBuild" to untilBuildProp, "version" to frontendVersion,
+        "kotlinCompiler" to providers.gradleProperty("kotlinGradlePluginVersion").get(),
+        "kotlinRuntime" to requireNotNull(project.findProperty("kotlinRuntime")).toString(),
+        "kotlinLanguage" to providers.gradleProperty("kotlinLanguageVersion").get(),
+        "kotlinApi" to providers.gradleProperty("kotlinApiVersion").get(),
+        "buildJdk" to requireNotNull(project.findProperty("buildJdk")).toString(),
+        "jvmTarget" to requireNotNull(project.findProperty("jvmTarget")).toString(),
+    ))
+}
+tasks.named("check") { dependsOn(validateFrontendReleaseSet) }
+tasks.matching { it.name in setOf("prepareSandbox", "prepareTestSandbox", "buildPlugin") }.configureEach {
+    dependsOn(validateFrontendReleaseSet)
+}
 val devPlugins = listOf(
     project.findProperty("psiViewerPlugin")?.toString(),
     project.findProperty("indexViewPlugin")?.toString(),
@@ -151,8 +200,12 @@ intellijPlatform {
     // 被测平台与声明矩阵同源（ideToRunType / ideRunVersion，即 sinceBuild=261 对应的那一个），
     // 已测平台之外的兼容性不做声明，与 PlatformMatrixDeclarationTest 的口径一致。
     pluginVerification {
+        failureLevel.set(listOf(FailureLevel.COMPATIBILITY_PROBLEMS, FailureLevel.INVALID_PLUGIN, FailureLevel.MISSING_DEPENDENCIES))
+        // 使用完整官方 IDE 的本地依赖，避免 Marketplace 查询影响同一套离线兼容性判据。
+        freeArgs.add("-offline")
         ides {
-            create(IntelliJPlatformType.fromCode(ideToRunType), ideRunVersion)
+            // 验证正在用于编译/测试的完整 IDE；本地 SDK 与远端 SDK 均服从同一 profile。
+            current()
         }
     }
 }
@@ -178,11 +231,16 @@ intellijPlatformDependencies.apply {
     bundledPlugins(
         "org.toml.lang",
         "com.intellij.copyright",
+        *requireNotNull(project.findProperty("platformBundledPlugins")).toString().split(',').filter(String::isNotBlank).toTypedArray(),
     )
     bundledModules(
         "com.intellij.modules.json",
         "com.intellij.modules.jcef",
         "intellij.platform.lsp",
+        // 产品集成测试直接使用 XDebugger API 和源码位置类型。
+        "intellij.platform.debugger",
+        "intellij.platform.debugger.impl.shared",
+        "intellij.platform.debugger.impl.ui",
     )
 }
 
@@ -204,6 +262,7 @@ dependencies {
     add("uiTestHooksCompileOnly", project(":modules:domain:toolchain"))
     add("uiTestHooksCompileOnly", project(":modules:ide:base"))
     add("uiTestHooksCompileOnly", project(":modules:ide:macro"))
+    add("uiTestHooksCompileOnly", versionCatalog.findLibrary("cangjiePsiForIde").get())
     add("uiTestHooksCompileOnly", versionCatalog.findLibrary("cangjieAnalysisApiForIde").get())
 }
 

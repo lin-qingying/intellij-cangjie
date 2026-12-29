@@ -26,6 +26,7 @@ package org.cangnova.cangjie.debugger.dap.server
 
 import com.intellij.openapi.diagnostic.Logger
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.net.ServerSocket
@@ -36,7 +37,7 @@ import kotlin.time.Duration.Companion.minutes
 /**
  * 端口分配器
  *
- * 提供线程安全的端口分配和释放，防止TOCTOU竞态条件
+ * 协调本进程中的端口租约。启动外部服务需要释放探测 socket，外部竞争由实际启动结果报告。
  */
 class PortAllocator(
     private val defaultStartPort: Int = 58920,
@@ -53,6 +54,33 @@ class PortAllocator(
 
     private val mutex = Mutex()
     private val leasedPorts = ConcurrentHashMap<Int, PortLease>()
+
+    /** 自动分配交给操作系统的临时端口池，不依赖可能被系统保留的固定小区间。 */
+    suspend fun allocateAutomaticPort(): Result<PortLease> = mutex.withLock {
+        cleanupExpiredLeases()
+        try {
+            var lease: PortLease?
+            do {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                lease = ServerSocket(0).use { socket ->
+                    val port = socket.localPort
+                    if (leasedPorts.containsKey(port)) null else createLease(port)
+                }
+            } while (lease == null)
+            Result.success(lease)
+        } catch (failure: IOException) {
+            Result.failure(failure)
+        }
+    }
+
+    /** socket 仍处于已绑定状态时登记本地租约，避免两个本进程请求得到相同端口。 */
+    private fun createLease(port: Int): PortLease {
+        val allocatedAt = System.currentTimeMillis()
+        val lease = PortLease(port, allocatedAt, allocatedAt + leaseTimeout.inWholeMilliseconds) { releasePort(port) }
+        leasedPorts[port] = lease
+        LOG.info("Allocated port $port")
+        return lease
+    }
 
     /**
      * 分配可用端口
@@ -75,15 +103,7 @@ class PortAllocator(
             }
 
             if (tryBindPort(port)) {
-                val lease = PortLease(
-                    port = port,
-                    allocatedAt = System.currentTimeMillis(),
-                    expiresAt = System.currentTimeMillis() + leaseTimeout.inWholeMilliseconds,
-                    onRelease = { releasePort(port) }
-                )
-                leasedPorts[port] = lease
-                LOG.info("Allocated port $port")
-                return Result.success(lease)
+                return Result.success(createLease(port))
             }
         }
 

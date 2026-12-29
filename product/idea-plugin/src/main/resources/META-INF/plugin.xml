@@ -4,8 +4,10 @@
     <depends>com.intellij.modules.json</depends>
     <depends>com.intellij.modules.jcef</depends>
     <depends>com.intellij.modules.lsp</depends>
+    <depends>com.intellij.modules.xdebugger</depends>
     <depends>org.toml.lang</depends>
     <depends>com.intellij.copyright</depends>
+    <xi:include href="/cangjie-platform-dependencies.xml"/>
     <resource-bundle>messages.CangJieBundle</resource-bundle>
 
     <xi:include href="/org.cangnova.cangjie.domain.toolchain.xml"/>

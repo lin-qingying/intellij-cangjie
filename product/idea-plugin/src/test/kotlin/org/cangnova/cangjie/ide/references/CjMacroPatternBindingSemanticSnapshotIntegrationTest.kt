@@ -1,6 +1,7 @@
 @file:OptIn(
     org.cangnova.cangjie.analysis.api.CaNonPublicApi::class,
     org.cangnova.cangjie.analysis.api.CaImplementationDetail::class,
+    org.cangnova.cangjie.analysis.api.CaExperimentalApi::class,
     org.cangnova.cangjie.analysis.api.CaPlatformInterface::class,
     org.cangnova.cangjie.analysis.low.level.api.cfir.LLCfirInternals::class,
     org.cangnova.cangjie.psi.CjNonPublicApi::class,
@@ -31,6 +32,8 @@ import com.intellij.testFramework.IndexingTestUtil
 import org.cangnova.cangjie.analysis.api.analyze
 import org.cangnova.cangjie.analysis.api.platform.projectStructure.CangJieProjectStructureProvider
 import org.cangnova.cangjie.analysis.api.projectStructure.CaSourceModule
+import org.cangnova.cangjie.analysis.api.projectStructure.contextModule
+import org.cangnova.cangjie.analysis.api.cfir.findPublishedMacroNavigationElement
 import org.cangnova.cangjie.analysis.api.session.restoreSymbol
 import org.cangnova.cangjie.analysis.api.symbols.CaClassKind
 import org.cangnova.cangjie.analysis.api.symbols.CaClassSymbol
@@ -43,6 +46,8 @@ import org.cangnova.cangjie.analysis.api.types.CaPrimitiveType
 import org.cangnova.cangjie.analysis.api.types.CaType
 import org.cangnova.cangjie.analysis.api.types.CaUsualClassType
 import org.cangnova.cangjie.analysis.low.level.api.cfir.macro.LLCfirMacroSemanticSnapshot
+import org.cangnova.cangjie.analysis.low.level.api.cfir.api.getOrBuildCfir
+import org.cangnova.cangjie.analysis.low.level.api.cfir.api.getResolutionFacade
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirResolvableModuleSession
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionCache
 import org.cangnova.cangjie.analysis.low.level.api.cfir.sessions.LLCfirSessionInvalidationService
@@ -67,6 +72,7 @@ import org.cangnova.cangjie.idea.references.CjReference
 import org.cangnova.cangjie.idea.references.CjReferenceRole
 import org.cangnova.cangjie.idea.search.CjGeneratedReference
 import org.cangnova.cangjie.idea.search.CjGeneratedReferenceSearchProvider
+import org.cangnova.cangjie.macro.service.MacroExpansionSettings
 import org.cangnova.cangjie.psi.CangJieResolveResult
 import org.cangnova.cangjie.psi.CjImportAlias
 import org.cangnova.cangjie.name.CallableId
@@ -76,6 +82,8 @@ import org.cangnova.cangjie.projectStructure.CaSourceModuleKind
 import org.cangnova.cangjie.projectStructure.CangJieIdeProjectStructureProvider
 import org.cangnova.cangjie.psi.CjBindingPattern
 import org.cangnova.cangjie.psi.CjFile
+import org.cangnova.cangjie.psi.CjElement
+import org.cangnova.cangjie.parsing.compilationParsingResultOrNull
 import org.cangnova.cangjie.psi.CjMacroExpression
 import org.cangnova.cangjie.psi.CjNamedPattern
 import org.cangnova.cangjie.psi.CjSimpleNameExpression
@@ -126,9 +134,15 @@ class CjMacroPatternBindingSemanticSnapshotIntegrationTest : AbstractCangJieAnal
         val registry = CjSdkRegistry.getInstance()
         val existingSdk = registry.getSdkByPath(sdkHome)
         val sdk = assertPatternPresent(existingSdk ?: registry.registerSdkPath(sdkHome))
+        val macroSettings = MacroExpansionSettings.getInstance(project)
+        val previousAutoCompile = macroSettings.autoCompileMacroSource
         try {
             checkAssertTrue(sdk.isValid, "已配置的真实 SDK 必须有效；不能将配置失败跳过。")
-            runOnEdt { CjProjectSdkConfig.getInstance(project).setProjectSdkId(sdk.id) }
+            runOnEdt {
+                // 测试项目提供宏源码，须显式许可 IDE 按需编译其宏工件。
+                macroSettings.autoCompileMacroSource = true
+                CjProjectSdkConfig.getInstance(project).setProjectSdkId(sdk.id)
+            }
             val module = runOnEdt {
                 createModuleInTmpDir("macro-pattern-binding-app") {
                     buildList {
@@ -205,7 +219,10 @@ class CjMacroPatternBindingSemanticSnapshotIntegrationTest : AbstractCangJieAnal
             assertCaretDocumentation(hostFile, canonicalPatterns)
             if (withReferenceFixtures) assertReferenceSurfaces(hostFile, pointers)
         } finally {
-            if (existingSdk == null) registry.unregisterSdk(sdk.id)
+            runOnEdt {
+                macroSettings.autoCompileMacroSource = previousAutoCompile
+                if (existingSdk == null) registry.unregisterSdk(sdk.id)
+            }
         }
     }
 
@@ -244,10 +261,16 @@ class CjMacroPatternBindingSemanticSnapshotIntegrationTest : AbstractCangJieAnal
                     val selectedDeclaration = platform.getTargetCandidates(reference).toSet().single()
                     checkAssertSame(target, selectedDeclaration)
                     val navigationElement = selectedDeclaration.navigationElement
-                    checkAssertSame(invocation, navigationElement, "$name 的规范声明应导航到生成它的宏调用。")
+                    checkAssertSame(invocation, navigationElement,
+                        "$name 的规范声明应导航到生成它的宏调用。" +
+                            " target=${target.javaClass.name}, file=${target.containingFile.javaClass.name}," +
+                            " physical=${target.containingFile.isPhysical}," +
+                            " context=${(target.containingFile as? CjFile)?.contextModule}," +
+                            " published=${(target as? CjElement)?.findPublishedMacroNavigationElement()}",
+                    )
                     checkAssertTrue(navigationElement.isPhysical, "$name 的声明导航目标应是物理 PSI。")
                     checkAssertSame(invocation, platform.getGotoDeclarationTarget(selectedDeclaration, navigationElement))
-                    val symbolTargets = reference.element.ownReferences.flatMap { it.resolveReference() }
+                    val symbolTargets = com.intellij.model.psi.impl.targetSymbols(host, reference.element.textRange.startOffset)
                         .mapNotNull(symbolService::extractElementFromSymbol).toSet()
                     checkAssertEquals(setOf(target), symbolTargets)
                     targets.values.forEach { other ->
@@ -380,6 +403,9 @@ class CjMacroPatternBindingSemanticSnapshotIntegrationTest : AbstractCangJieAnal
         val patterns = linkedMapOf<String, CjNamedPattern>("text" to text)
         locals.forEach { patterns[requireNotNull(it.name)] = it }
         val expandedFile = assertPatternPresent(snapshot.fileForSource(file))
+        val targetFile = checkAssertIs<CjFile>(expandedFile.psi)
+        val product = assertPatternPresent(targetFile.compilationParsingResultOrNull())
+        checkAssertSame(file, product.originFile)
         val expandedBindings = mutableListOf<CfirPatternBindingVariable>()
         expandedFile.accept(object : CfirVisitorVoid() {
             override fun visitElement(element: CfirElement) {
@@ -390,7 +416,17 @@ class CjMacroPatternBindingSemanticSnapshotIntegrationTest : AbstractCangJieAnal
         for ((name, pattern) in patterns) {
             val leaf = expandedBindings.single { it.name.asString() == name }
             leaf.lazyResolveToPhase(CfirResolvePhase.IMPLICIT_TYPES)
-            checkAssertSame(pattern, leaf.psi, "Keep 应把输入模式的原始坐标映射回规范 PSI。")
+            val targetPattern = checkAssertIs<CjNamedPattern>(product.correspondingElementOrNull(pattern))
+            checkAssertNotSame(pattern, targetPattern)
+            checkAssertSame(targetPattern, leaf.psi, "Keep 必须保留同一编译产品中的真实输入模式。")
+            checkAssertSame(pattern, product.originalElementOrNull(assertPatternPresent(leaf.psi)))
+            analyze(file) {
+                val module = CangJieProjectStructureProvider.getModule(project, file, useSiteModule = null)
+                checkAssertSame(leaf, pattern.getOrBuildCfir(module.getResolutionFacade(project)))
+                val symbol = assertPatternPresent(pattern.bindingSymbol)
+                checkAssertSame(pattern, symbol.psi, "公开 Analysis PSI 必须恢复同一原始模式对象。")
+                checkAssertEquals(leaf.name, symbol.name)
+            }
             val type = checkAssertIs<CfirResolvedTypeRef>(leaf.returnTypeRef, name).coneType
             when (name) {
                 "text" -> checkAssertTrue(type.isString)

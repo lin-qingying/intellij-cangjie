@@ -79,10 +79,6 @@
                      description="Timeout in milliseconds for macro expansion (0 = no timeout)"
                      defaultValue="10000"
                      restartRequired="false"/>
-        <registryKey key="cangjie.macro.expansion.auto.compile"
-                     description="Automatically compile macro declarations before expansion via --compile-macro"
-                     defaultValue="true"
-                     restartRequired="false"/>
         <registryKey key="cangjie.macro.expansion.force.recompile"
                      description="Force recompile macros ignoring cache (only effective when auto-compile is enabled)"
                      defaultValue="false"

@@ -1068,14 +1068,19 @@ class CjpmDependencyResolver : CjDependencyResolver {
         val sdkConfig = CjProjectSdkConfig.getInstance(project)
         val sdk = sdkConfig.getProjectSdk()
 
-        if (sdk == null) {
+        if (sdk == null || !sdk.isValid) {
+            val message = if (sdk == null) {
+                "No SDK configured for project. Please configure a CangJie SDK."
+            } else {
+                "Configured CangJie SDK '${sdk.name}' is invalid. Please configure a valid CangJie SDK."
+            }
             return CjPackage.Failed(
                 PackageId(
                     dependency.name,
                     CjVersion(),
                     SourceId.Stdlib
                 ),
-                "No SDK configured for project. Please configure a CangJie SDK."
+                message
             )
         }
 

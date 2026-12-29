@@ -1,0 +1,43 @@
+name: Real Windows macro platform acceptance
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: read
+jobs:
+  macro:
+    name: Real macro SDK / IJ ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ['261', '262', '263']
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: ./.github/actions/setup-macro-acceptance-sdk
+      - name: Verify matching frontend and real product semantics
+        shell: pwsh
+        env:
+          GITHUB_PACKAGES_USERNAME: ${{ github.actor }}
+          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          .\gradlew-queue.bat validateFrontendReleaseSet :test --tests '*PlatformMatrixDeclarationTest' --tests '*CjMacroPatternBindingSemanticSnapshotIntegrationTest' :modules:ide:base:test --tests '*CangJieBinaryPatternBindingQuickDocumentationTest' -PplatformVersion=${{ matrix.platform }} --no-configuration-cache --stacktrace
+          if ($LASTEXITCODE -ne 0) { throw '匹配平台的真实产品测试失败。' }
+          $reports = @(Get-ChildItem -Path 'build/intellij/${{ matrix.platform }}/test-results/test/TEST-*CjMacroPatternBindingSemanticSnapshotIntegrationTest.xml')
+          if ($reports.Count -ne 1) { throw '缺少唯一的真实宏测试报告。' }
+          [xml]$report = Get-Content -LiteralPath $reports[0].FullName -Encoding UTF8 -Raw
+          if ([int]$report.testsuite.tests -ne 2 -or [int]$report.testsuite.skipped -ne 0 -or [int]$report.testsuite.failures -ne 0 -or [int]$report.testsuite.errors -ne 0) { throw '两项真实宏测试必须实际执行并全部通过。' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-macro-ij${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            **/build/intellij/${{ matrix.platform }}/reports/tests/**
+            **/build/intellij/${{ matrix.platform }}/test-results/**/*.xml

@@ -27,6 +27,8 @@ package org.cangnova.cangjie.run
 import com.intellij.build.BuildContentDescriptor
 import com.intellij.build.BuildProgressListener
 import com.intellij.build.DefaultBuildDescriptor
+import com.intellij.build.events.StartBuildEvent
+import com.intellij.build.events.FinishBuildEvent
 import com.intellij.build.events.impl.*
 import com.intellij.build.output.BuildOutputInstantReaderImpl
 import com.intellij.execution.ExecutionManager
@@ -94,10 +96,7 @@ class CangJieBuildAdapter(
             .withRestartAction(createRerunAction(processHandler, context.environment))
             .withRestartAction(createStopAction(processHandler))
 
-        val buildStarted = StartBuildEventImpl(
-            descriptor,
-            "Building ${context.taskName}..."
-        )
+        val buildStarted = StartBuildEvent.builder("Building ${context.taskName}...", descriptor).build()
         buildProgressListener.onEvent(context.buildId, buildStarted)
     }
 
@@ -131,13 +130,9 @@ class CangJieBuildAdapter(
             else -> "failed" to FailureResultImpl(error)
         }
 
-        val buildFinished = FinishBuildEventImpl(
-            context.buildId,
-            null,
-            System.currentTimeMillis(),
-            "Build $status",
-            result
-        )
+        val buildFinished = FinishBuildEvent.builder(context.buildId, "Build $status", result)
+            .withTime(System.currentTimeMillis())
+            .build()
         buildProgressListener.onEvent(context.buildId, buildFinished)
 
         context.finished(isSuccess)

@@ -37,8 +37,6 @@ internal class CaIdeModuleContentScope(
     override fun isSearchInLibraries(): Boolean =
         includeLibrariesInScope
 
-    override fun getProject(): Project? = owningProject
-
     override fun toString(): String =
         "CangJie IDE module content scope (${roots.joinToString { it.presentableUrl }})"
 }

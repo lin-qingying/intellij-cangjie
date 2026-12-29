@@ -1,0 +1,4 @@
+<idea-plugin>
+    <!-- 263 将 PTY4J 移入独立插件；编译依赖与最终插件加载依赖必须同时声明。 -->
+    <depends>com.intellij.modules.pty4j</depends>
+</idea-plugin>

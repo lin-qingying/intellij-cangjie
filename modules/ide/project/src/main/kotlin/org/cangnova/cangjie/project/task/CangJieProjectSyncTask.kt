@@ -186,8 +186,7 @@ class CangJieProjectSyncTask(
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            LOG.error("Failed to sync workspace model for project: ${cjProject.name}", e)
-                            // 不抛出异常，允许后续操作继续
+                            throw e
                         }
 
                         // 所有操作完成后调用 onFinished（childProgress 由 runWithChildProgress 的 onResult 统一完成，避免重复 finish）

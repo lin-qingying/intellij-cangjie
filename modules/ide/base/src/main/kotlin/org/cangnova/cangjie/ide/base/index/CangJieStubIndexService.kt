@@ -20,10 +20,13 @@ import com.intellij.psi.stubs.NamedStub
 import com.intellij.psi.stubs.PsiFileStub
 import com.intellij.psi.stubs.StubElement
 import com.intellij.psi.stubs.StubIndexKey
-import org.cangnova.cangjie.psi.CjDeclaration
+import org.cangnova.cangjie.psi.CjElement
+import org.cangnova.cangjie.psi.psiUtil.extractExpandedShortName
+import org.cangnova.cangjie.psi.psiUtil.extractIndexedSuperTypeShortNames
 import org.cangnova.cangjie.psi.stubs.CangJieClassStub
 import org.cangnova.cangjie.psi.stubs.CangJieEnumConstructorStub
 import org.cangnova.cangjie.psi.stubs.CangJieEnumStub
+import org.cangnova.cangjie.psi.stubs.CangJieExtendStub
 import org.cangnova.cangjie.psi.stubs.CangJieInterfaceStub
 import org.cangnova.cangjie.psi.stubs.CangJieMacroStub
 import org.cangnova.cangjie.psi.stubs.CangJieMainFunctionStub
@@ -32,6 +35,10 @@ import org.cangnova.cangjie.psi.stubs.CangJiePropertyStub
 import org.cangnova.cangjie.psi.stubs.CangJieStructStub
 import org.cangnova.cangjie.psi.stubs.CangJieTypeAliasStub
 import org.cangnova.cangjie.psi.stubs.CangJieTypeStatementStub
+import org.cangnova.cangjie.psi.stubs.CangJieVariableStub
+import org.cangnova.cangjie.psi.stubs.CangJieBindingPatternStub
+import org.cangnova.cangjie.psi.stubs.CangJieTypePatternStub
+import org.cangnova.cangjie.psi.stubs.CangJieVarOrEnumPatternStub
 import org.cangnova.cangjie.psi.stubs.elements.StubIndexService
 
 /**
@@ -43,28 +50,58 @@ import org.cangnova.cangjie.psi.stubs.elements.StubIndexService
  *
  * 三条边界：
  * 1. **只写顶层**：嵌套与局部声明不进索引——它们不该作为跨包候选被召回；
- * 2. **不写成员**：`indexFieldVariable` / `indexParameter` / `indexPatternVariable` 一律不覆写，
- *    成员候选由作用域路径负责（成员级索引是另一件事，没有消费方）；
+ * 2. **不写成员**：`indexFieldVariable` / `indexParameter` 不覆写，模式叶子必须有顶层变量 owner，
+ *    成员候选由作用域路径负责；
  * 3. **不吞异常**：名称取不到就跳过该元素，绝不让整份文件因为一个元素而失去索引且没有任何观测。
  *
  * `extend` 块内的声明同样不进索引（`indexExtend` 不覆写）：extend 成员按作用域语义只有在
  * extend 可见处才成立，走索引召回会把它们变成全局名字。
  */
 class CangJieStubIndexService : StubIndexService() {
-    override fun indexClass(stub: CangJieClassStub, sink: IndexSink) =
-        indexTopLevelDeclaration(stub, sink, CangJieStubIndexKeys.TOP_LEVEL_CLASS_LIKE)
+    override val stubIndexVersion: Int
+        get() = CangJieStubIndexKeys.VERSION
 
-    override fun indexStruct(stub: CangJieStructStub, sink: IndexSink) =
+    override fun indexClass(stub: CangJieClassStub, sink: IndexSink) {
         indexTopLevelDeclaration(stub, sink, CangJieStubIndexKeys.TOP_LEVEL_CLASS_LIKE)
+        indexSuperTypes(stub, sink)
+    }
 
-    override fun indexEnum(stub: CangJieEnumStub, sink: IndexSink) =
+    override fun indexStruct(stub: CangJieStructStub, sink: IndexSink) {
         indexTopLevelDeclaration(stub, sink, CangJieStubIndexKeys.TOP_LEVEL_CLASS_LIKE)
+        indexSuperTypes(stub, sink)
+    }
 
-    override fun indexInterface(stub: CangJieInterfaceStub, sink: IndexSink) =
+    override fun indexEnum(stub: CangJieEnumStub, sink: IndexSink) {
         indexTopLevelDeclaration(stub, sink, CangJieStubIndexKeys.TOP_LEVEL_CLASS_LIKE)
+        indexSuperTypes(stub, sink)
+    }
 
-    override fun indexTypeAlias(stub: CangJieTypeAliasStub, sink: IndexSink) =
+    override fun indexInterface(stub: CangJieInterfaceStub, sink: IndexSink) {
+        indexTopLevelDeclaration(stub, sink, CangJieStubIndexKeys.TOP_LEVEL_CLASS_LIKE)
+        indexSuperTypes(stub, sink)
+    }
+
+    /**
+     * `extend` 声明不进入顶层名称发现键，但带 `<:` 接口列表的 `extend` 必须写入 `SUPER_TYPE` 反查索引，
+     * 以便查找接口实现与重写方法时能够召回 `extend T <: I`。
+     */
+    override fun indexExtend(stub: CangJieExtendStub, sink: IndexSink) {
+        indexSuperTypes(stub, sink)
+    }
+
+    override fun indexTypeAlias(stub: CangJieTypeAliasStub, sink: IndexSink) {
         indexTopLevelDeclaration(stub, sink, CangJieStubIndexKeys.TOP_LEVEL_TYPE_ALIAS)
+        stub.extractExpandedShortName()?.let { expandedShortName ->
+            sink.occurrence(CangJieStubIndexKeys.TYPE_ALIAS_BY_EXPANSION, expandedShortName)
+        }
+    }
+
+    /** 将类型声明或 `extend` 的全部规范化超类型短名写入 `SUPER_TYPE` 反查索引。 */
+    private fun indexSuperTypes(stub: CangJieTypeStatementStub<*>, sink: IndexSink) {
+        for (superShortName in stub.extractIndexedSuperTypeShortNames()) {
+            sink.occurrence(CangJieStubIndexKeys.SUPER_TYPE, superShortName)
+        }
+    }
 
     override fun indexFunction(stub: CangJieNamedFunctionStub, sink: IndexSink) =
         indexTopLevelDeclaration(stub, sink, CangJieStubIndexKeys.TOP_LEVEL_CALLABLE)
@@ -74,7 +111,7 @@ class CangJieStubIndexService : StubIndexService() {
 
     override fun indexMacroFunction(stub: CangJieMacroStub, sink: IndexSink) {
         indexTopLevelDeclaration(stub, sink, CangJieStubIndexKeys.TOP_LEVEL_CALLABLE)
-        indexTopLevelDeclaration(stub, sink, CangJieStubIndexKeys.TOP_LEVEL_MACRO)
+        if (stub.isTopLevelStub()) stub.name?.let { sink.occurrence(CangJieStubIndexKeys.TOP_LEVEL_MACRO, it) }
     }
 
     /**
@@ -82,6 +119,21 @@ class CangJieStubIndexService : StubIndexService() {
      */
     override fun indexProperty(stub: CangJiePropertyStub, sink: IndexSink) =
         indexTopLevelDeclaration(stub, sink, CangJieStubIndexKeys.TOP_LEVEL_CALLABLE)
+
+    override fun indexBindingPattern(stub: CangJieBindingPatternStub, sink: IndexSink) = indexPatternLeaf(stub, sink)
+
+    override fun indexTypePattern(stub: CangJieTypePatternStub, sink: IndexSink) = indexPatternLeaf(stub, sink)
+
+    override fun indexVarOrEnumPattern(stub: CangJieVarOrEnumPatternStub, sink: IndexSink) = indexPatternLeaf(stub, sink)
+
+    /** 只有顶层变量的名字叶子参与名称发现；枚举模式标签和局部声明由语义作用域负责。 */
+    private fun indexPatternLeaf(stub: NamedStub<*>, sink: IndexSink) {
+        val owner = generateSequence(stub.parentStub) { it.parentStub }
+            .firstOrNull { it is CangJieVariableStub } as? CangJieVariableStub ?: return
+        if (!owner.isTopLevel()) return
+        val name = stub.name?.takeUnless { it == "_" } ?: return
+        indexDiscoveryName(sink, CangJieStubIndexKeys.TOP_LEVEL_CALLABLE, name)
+    }
 
     /**
      * 枚举构造器是**枚举的成员**：只要所属枚举是顶层，它就是跨包可召回的顶层名字。
@@ -94,7 +146,7 @@ class CangJieStubIndexService : StubIndexService() {
             ?: return
         if (!owner.isTopLevelStub()) return
         val name = stub.name ?: return
-        sink.occurrence(CangJieStubIndexKeys.ENUM_CONSTRUCTOR, name)
+        indexDiscoveryName(sink, CangJieStubIndexKeys.ENUM_CONSTRUCTOR, name)
     }
 
     /**
@@ -105,11 +157,16 @@ class CangJieStubIndexService : StubIndexService() {
     private fun indexTopLevelDeclaration(
         stub: StubElement<*>,
         sink: IndexSink,
-        key: StubIndexKey<String, CjDeclaration>,
+        key: StubIndexKey<String, CjElement>,
     ) {
         if (!stub.isTopLevelStub()) return
         val name = (stub as? NamedStub<*>)?.name ?: return
-        sink.occurrence(key, name)
+        indexDiscoveryName(sink, key, name)
+    }
+
+    /** 写入与短前缀/重复触发子串规则同源的有限名称片段键。 */
+    private fun indexDiscoveryName(sink: IndexSink, key: StubIndexKey<String, CjElement>, name: String) {
+        CangJieStubIndexKeys.discoveryKeys(name).forEach { sink.occurrence(key, it) }
     }
 
     /**

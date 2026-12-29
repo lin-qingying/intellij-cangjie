@@ -25,6 +25,7 @@ import org.cangnova.cangjie.macro.service.MacroDiagnostic
 import org.cangnova.cangjie.macro.service.MacroExpansionResult
 import org.cangnova.cangjie.macro.service.MacroExpansionSource
 import org.cangnova.cangjie.psi.CjMacroExpression
+import org.cangnova.cangjie.psi.CjFile
 import org.cangnova.cangjie.test.CANGJIE_WITH_STDLIB
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
 import org.cangnova.cangjie.test.ProjectDescriptorKind
@@ -64,6 +65,7 @@ class CjMacroDiagnosticAggregationTest : CangJieLightCodeInsightFixtureTestCase(
                 },
             )
 
+            awaitMacroSnapshotRefresh(myFixture.file as CjFile)
             val aggregated = myFixture.doHighlighting(HighlightSeverity.ERROR)
                 .filter { it.description?.contains("same generated error") == true }
 

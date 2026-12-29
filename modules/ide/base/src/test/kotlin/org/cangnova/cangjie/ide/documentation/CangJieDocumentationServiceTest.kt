@@ -197,11 +197,11 @@ class CangJieDocumentationServiceTest : CangJieLightPlatformCodeInsightFixtureTe
         }
 
         val content = assertIs<DocumentationResolution.Resolved>(resolution).content
-        assertEquals("public func convert(local payload: Payload): Payload", content.definition)
+        assertEquals("public func convert(payload: Payload): Payload", content.definition)
         assertEquals(
             listOf(
+                "public" to CangJieSemanticKind.KEYWORD,
                 "convert" to CangJieSemanticKind.FUNCTION,
-                "local" to CangJieSemanticKind.KEYWORD,
                 "payload" to CangJieSemanticKind.PARAMETER,
                 "Payload" to CangJieSemanticKind.CLASS,
                 "Payload" to CangJieSemanticKind.CLASS,
@@ -209,6 +209,10 @@ class CangJieDocumentationServiceTest : CangJieLightPlatformCodeInsightFixtureTe
             content.definitionAnnotations.map { annotation ->
                 content.definition.substring(annotation.startOffset, annotation.endOffset) to annotation.kind
             },
+        )
+        assertEquals(
+            listOf(null, null, null, "sample.docs.Payload", "sample.docs.Payload"),
+            content.definitionAnnotations.map { it.targetFqName },
         )
 
     }

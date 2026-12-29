@@ -186,6 +186,8 @@ class CangJiePatternBindingUiTest {
         val sourceLines = source.lines()
         val expectedUsageLines = expectedUses.map { expected -> sourceLines.indexOfFirst { it.trim() == expected } + 1 }
         assertTrue(expectedUsageLines.all { it > 0 })
+        // 平台在索引期间会拒绝 FindUsages 并弹出提示，触发前需等待项目进入 smart mode。
+        session.project.waitForSmartMode()
         session.editor.invokeAction("FindUsages")
         val usages = session.ui.toolWindow("Find")
         usages.waitForVisible(Duration.ofSeconds(30))

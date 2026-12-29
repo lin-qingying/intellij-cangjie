@@ -17,6 +17,8 @@ import org.gradle.api.GradleException
 import org.gradle.authentication.http.BasicAuthentication
 import org.jetbrains.intellij.platform.gradle.extensions.intellijPlatform
 
+import java.util.Properties
+
 pluginManagement {
     includeBuild("build-logic")
 
@@ -34,10 +36,33 @@ plugins {
 }
 rootProject.name = "intellij-cangjie"
 
+// 宿主只读取自身发布指针；完整工件集由 Maven 提供，不读取相邻主仓库源码。
+val selectedPlatform = providers.gradleProperty("platformVersion").get()
+require(selectedPlatform in setOf("261", "262", "263")) { "未声明的 IntelliJ 平台：$selectedPlatform" }
+val selectedProfile = Properties().apply {
+    file("gradle-$selectedPlatform.properties").reader(Charsets.UTF_8).use { load(it) }
+}
+val selectedFrontendVersion = providers.gradleProperty("cangjieFrontendVersion")
+    .orElse(requireNotNull(selectedProfile.getProperty("cangjieFrontendVersion"))).get()
+require(selectedFrontendVersion.endsWith("-ij$selectedPlatform")) {
+    "前端版本 $selectedFrontendVersion 与平台 $selectedPlatform 不匹配"
+}
+require(selectedProfile.getProperty("sinceBuild") == selectedProfile.getProperty("ideRunVersion")) {
+    "sinceBuild 必须使用所编译 SDK 的完整最低 build"
+}
+require(selectedProfile.getProperty("untilBuild") == "$selectedPlatform.*") { "兼容上限必须限定当前分支" }
+dependencyResolutionManagement {
+    versionCatalogs.create("libs") {
+        version("cangjie", selectedFrontendVersion)
+        version("kotlin", requireNotNull(selectedProfile.getProperty("kotlinRuntime")))
+        version("kotlinx-coroutines", requireNotNull(selectedProfile.getProperty("coroutinesTestVersion")))
+    }
+}
+
 buildCache {
     local {
         isEnabled = System.getenv("CI") == null
-        directory = File(rootDir, "build/build-cache")
+        directory = File(rootDir, "build/intellij/$selectedPlatform/build-cache")
     }
 }
 
@@ -46,6 +71,8 @@ val githubPackagesUsername = providers.gradleProperty("GITHUB_PACKAGES_USERNAME"
     .orElse(providers.environmentVariable("GITHUB_PACKAGES_USERNAME"))
 val githubPackagesToken = providers.gradleProperty("GITHUB_PACKAGES_TOKEN")
     .orElse(providers.environmentVariable("GITHUB_PACKAGES_TOKEN"))
+// 本地验收仍消费完整 Maven 工件，不把相邻主仓源码接入宿主构建。
+val cangjieLocalRepository = providers.gradleProperty("cangjieLocalRepository").orNull
 
 fun requireGitHubPackagesCredential(name: String, value: String?): String {
     val normalized = value?.trim().orEmpty()
@@ -70,6 +97,13 @@ dependencyResolutionManagement {
     repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
 
     repositories {
+        cangjieLocalRepository?.let { repositoryPath ->
+            maven {
+                name = "CangJieLocalAcceptance"
+                url = uri(repositoryPath)
+                content { includeGroup("org.cangnova.cangjie") }
+            }
+        }
         mavenCentral()
         // 开发工具插件由 JetBrains Marketplace 发布，使用其 Maven 接口解析插件元数据和分发包。
         maven {
@@ -153,7 +187,61 @@ include(":modules:test-support")
 
 // 在每个项目应用插件之前注册快照缓存策略，确保每次构建都检查最新 dev-SNAPSHOT。
 gradle.lifecycle.beforeProject {
+    // isolated lifecycle action 只从当前 Project 取值，不捕获 Settings 脚本对象。
+    val platform = providers.gradleProperty("platformVersion").get()
+    val profile = Properties().apply {
+        rootDir.resolve("gradle-$platform.properties").reader(Charsets.UTF_8).use { load(it) }
+    }
+    val frontendVersion = providers.gradleProperty("cangjieFrontendVersion")
+        .orElse(requireNotNull(profile.getProperty("cangjieFrontendVersion"))).get()
+    val frontendArtifacts = setOf(
+        "cangjie-frontend-common-for-ide", "cangjie-frontend-psi-for-ide",
+        "cangjie-frontend-code-insight-for-ide", "cangjie-frontend-cfir-for-ide",
+        "cangjie-frontend-analysis-api-for-ide", "cangjie-frontend-analysis-api-cfir-for-ide",
+        "cangjie-frontend-analysis-api-standalone-for-ide", "cangjie-frontend-macro-for-ide",
+        "cangjie-frontend-test-infrastructure", "cangjie-frontend-analysis-test-framework",
+        "cangjie-frontend-ide-release",
+    )
+    val localFrontendAcceptance = providers.gradleProperty("cangjieLocalRepository").isPresent
+    layout.buildDirectory.set(layout.projectDirectory.dir("build/intellij/$platform"))
     configurations.configureEach {
         resolutionStrategy.cacheChangingModulesFor(0, "seconds")
+        if (localFrontendAcceptance) {
+            // 本地 Maven 验收允许重新生成同一坐标，必须重新读文件；远端发布仍使用不可变工件。
+            withDependencies {
+                filterIsInstance<org.gradle.api.artifacts.ExternalModuleDependency>().forEach { dependency ->
+                    if (dependency.group == "org.cangnova.cangjie" && dependency.name in frontendArtifacts) {
+                        dependency.isChanging = true
+                    }
+                }
+            }
+        }
+        resolutionStrategy.eachDependency {
+            if (requested.group == "org.cangnova.cangjie" && requested.name.startsWith("cangjie-frontend-")) {
+                require(requested.name in frontendArtifacts) { "宿主不能消费未列入 IDE 发布集的主仓库工件：$requested" }
+                useVersion(frontendVersion)
+                because("平台 $platform 的完整前端发布集必须使用同一版本")
+            }
+            if (requested.group == "org.jetbrains.kotlin" &&
+                (requested.name.startsWith("kotlin-stdlib") || requested.name.startsWith("kotlin-test") || requested.name == "kotlin-reflect")
+            ) useVersion(profile.getProperty("kotlinRuntime"))
+            if (requested.group == "org.jetbrains.kotlinx" && requested.name in setOf("kotlinx-coroutines-core", "kotlinx-coroutines-core-jvm")) {
+                useTarget("org.jetbrains.intellij.deps.kotlinx:kotlinx-coroutines-core-jvm:${profile.getProperty("coroutinesVersion")}")
+                because("协程核心必须与当前 IDE 提供的 fork 保持一致")
+            } else if (requested.group == "org.jetbrains.kotlinx" && requested.name.startsWith("kotlinx-coroutines-")) {
+                useVersion(profile.getProperty("coroutinesTestVersion"))
+            }
+        }
+        // Gradle project dependency 与 Maven 依赖可能具有相同 group，必须按真实组件身份划清仓库边界。
+        incoming.afterResolve {
+            resolutionResult.allComponents.forEach { component ->
+                val module = component.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                if (module?.group == "org.cangnova.cangjie") {
+                    require(module.module in frontendArtifacts && module.version == frontendVersion) {
+                        "Maven classpath 混入非当前完整发布集的主仓库工件：$module，目标 $frontendVersion"
+                    }
+                }
+            }
+        }
     }
 }

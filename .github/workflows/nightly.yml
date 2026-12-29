@@ -57,9 +57,19 @@ jobs:
             echo "Skip nightly release: commit ${GITHUB_SHA} has already been published." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  gate-real-macro:
+    needs: should-build-change
+    if: ${{ needs.should-build-change.outputs.should-run == 'true' }}
+    uses: ./.github/workflows/macro-acceptance.yml
+    secrets: inherit
+
   nightly-release:
     name: Build & Publish Nightly
-    needs: should-build-change
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ['261', '262', '263']
+    needs: [should-build-change, gate-real-macro]
     if: ${{ needs.should-build-change.outputs.should-run == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -68,11 +78,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21
+      - name: Set up JDK 25
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: '25'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -101,13 +111,13 @@ jobs:
           GITHUB_PACKAGES_USERNAME: ${{ github.actor }}
           GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
           ORG_GRADLE_JVMARGS: -Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8
-        run: ./gradlew :verifyPluginStructure :buildPlugin -PplatformVersion=261 -PpluginVersion="$PLUGIN_VERSION" -PversionSuffix= --stacktrace
+        run: ./gradlew :verifyPluginStructure :verifyPlugin :buildPlugin -PplatformVersion=${{ matrix.platform }} -PpluginVersion="$PLUGIN_VERSION" -PversionSuffix= --stacktrace
 
       - name: Upload nightly plugin archive
         uses: actions/upload-artifact@v4
         with:
-          name: intellij-cangjie-nightly-${{ steps.version.outputs.version }}
-          path: build/distributions/*.zip
+          name: intellij-cangjie-nightly-${{ steps.version.outputs.version }}-ij${{ matrix.platform }}
+          path: build/intellij/${{ matrix.platform }}/distributions/*.zip
           retention-days: 14
 
       - name: Publish plugin to JetBrains Marketplace (nightly)
@@ -127,20 +137,7 @@ jobs:
             echo "::error::Missing JetBrains Marketplace token. Configure secret JETBRAINS_MARKETPLACE_TOKEN (or PUBLISH_TOKEN)."
             exit 1
           fi
-          ./gradlew :publishPlugin -PplatformVersion=261 -Pchannel=nightly -PpluginVersion="$PLUGIN_VERSION" -PversionSuffix= --stacktrace
-
-      - name: Prepare published commit marker
-        if: ${{ success() && (github.event_name == 'schedule' || inputs.publishToMarketplace) }}
-        shell: bash
-        run: echo "${GITHUB_SHA}" > .nightly-last-commit
-
-      - name: Save published commit cache
-        if: ${{ success() && (github.event_name == 'schedule' || inputs.publishToMarketplace) }}
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: .nightly-last-commit
-          key: nightly-last-commit-${{ github.sha }}
+          ./gradlew :publishPlugin -PplatformVersion=${{ matrix.platform }} -Pchannel=nightly -PpluginVersion="$PLUGIN_VERSION" -PversionSuffix= --stacktrace
 
       - name: Write nightly summary
         if: always()
@@ -156,3 +153,16 @@ jobs:
             echo "- **Commit**: \`${GITHUB_SHA}\`"
             echo "- **Publish to Marketplace**: \`${SHOULD_PUBLISH}\`"
           } >> "$GITHUB_STEP_SUMMARY"
+  mark-complete:
+    name: Mark all platform publications complete
+    needs: nightly-release
+    if: ${{ github.event_name == 'schedule' || inputs.publishToMarketplace }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prepare published commit marker
+        run: echo "${GITHUB_SHA}" > .nightly-last-commit
+      - name: Save published commit cache
+        uses: actions/cache/save@v4
+        with:
+          path: .nightly-last-commit
+          key: nightly-last-commit-${{ github.sha }}

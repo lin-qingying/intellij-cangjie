@@ -19,10 +19,8 @@ package org.cangnova.cangjie.highlighter.analyzers
 import com.intellij.codeInsight.daemon.impl.analysis.HighlightInfoHolder
 import com.intellij.psi.PsiElement
 import org.cangnova.cangjie.analysis.api.CaSession
-import org.cangnova.cangjie.analysis.api.resolution.CaCall
 import org.cangnova.cangjie.analysis.api.symbols.CaConstructorSymbol
 import org.cangnova.cangjie.analysis.api.symbols.CaFunctionSymbol
-import org.cangnova.cangjie.analysis.api.resolution.successfulCallOrNull
 import org.cangnova.cangjie.codeinsight.highlighting.CangJieSemanticHighlightingRules
 import org.cangnova.cangjie.codeinsight.highlighting.toHighlightInfoType
 import org.cangnova.cangjie.lexer.CjTokens
@@ -78,11 +76,15 @@ internal class CangJieFunctionCallSemanticAnalyzer(
     }
 
     private fun highlightSuccessfulCall(callExpression: CjElement, target: PsiElement) {
-        val call = with(session) {
-            callExpression.resolveToCall()?.successfulCallOrNull<CaCall>()
+        val callInfo = with(session) {
+            callExpression.resolveToCall()
         } ?: return
 
-        val classification = CangJieSemanticHighlightingRules.classifyCall(session, call) ?: return
+        val classification = CangJieSemanticHighlightingRules.classifyCallInfo(
+            session = session,
+            callInfo = callInfo,
+            callExpression = callExpression,
+        ) ?: return
         highlightClassification(target, classification)
     }
 

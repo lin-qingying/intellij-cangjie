@@ -22,6 +22,9 @@ import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
 import com.intellij.openapi.project.Project
 import com.intellij.util.xmlb.annotations.Attribute
+import com.intellij.openapi.application.ApplicationManager
+import org.cangnova.cangjie.analysis.api.platform.modification.publishGlobalSourceModuleStateModificationEvent
+import org.cangnova.cangjie.ide.base.analysisApiPlatform.projectStructure.CangJieCompilerSettingsTracker
 
 /**
  * 宏展开引擎持久化设置
@@ -44,7 +47,7 @@ import com.intellij.util.xmlb.annotations.Attribute
     name = "CangJieMacroExpansionSettings",
     storages = [Storage("cangjie-macro-settings.xml")]
 )
-class MacroExpansionSettings : PersistentStateComponent<MacroExpansionSettings.State> {
+class MacroExpansionSettings(private val project: Project) : PersistentStateComponent<MacroExpansionSettings.State> {
 
     /**
      * 持久化状态数据
@@ -54,6 +57,9 @@ class MacroExpansionSettings : PersistentStateComponent<MacroExpansionSettings.S
         var preferredEngineId: String = "",
         @get:Attribute
         var keepCompilerMacroCallFiles: Boolean = false,
+        /** 编辑分析只能在用户明确启用后构建缺失的宏源码产物。 */
+        @get:Attribute
+        var autoCompileMacroSource: Boolean = false,
     )
 
     private var myState = State()
@@ -81,6 +87,22 @@ class MacroExpansionSettings : PersistentStateComponent<MacroExpansionSettings.S
         get() = myState.keepCompilerMacroCallFiles
         set(value) {
             myState = myState.copy(keepCompilerMacroCallFiles = value)
+        }
+
+    /** 显式项目许可；切换后按正式 Analysis 模块事件退休旧配置和失败结果。 */
+    @OptIn(org.cangnova.cangjie.analysis.api.CaPlatformInterface::class)
+    var autoCompileMacroSource: Boolean
+        get() = myState.autoCompileMacroSource
+        set(value) {
+            if (myState.autoCompileMacroSource == value) return
+            myState = myState.copy(autoCompileMacroSource = value)
+            val application = ApplicationManager.getApplication()
+            application.invokeLater {
+                if (!project.isDisposed) application.runWriteAction {
+                    CangJieCompilerSettingsTracker.getInstance(project).incModificationCount()
+                    project.publishGlobalSourceModuleStateModificationEvent()
+                }
+            }
         }
 
     companion object {

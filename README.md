@@ -47,18 +47,18 @@ The exact module ownership is documented in [PROJECT_STRUCTURE.md](PROJECT_STRUC
 For detailed project structure, see [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md).
 
 **Tech Stack:**
-- [Kotlin](https://kotlinlang.org/) 2.2.0 + [Gradle](https://gradle.org/) Kotlin DSL
+- [Kotlin](https://kotlinlang.org/) 2.4.21 compiler + [Gradle](https://gradle.org/) Kotlin DSL; SDK runtime libraries are selected per platform profile
 - [IntelliJ Platform SDK](https://plugins.jetbrains.com/docs/intellij/welcome.html) 
 
 ---
 
 ## Development Guide
 
-The main repository publishes the IDE dependency facades. This checkout consumes their latest development snapshots through `dev-SNAPSHOT` and does not require a main-repository source checkout.
+The main repository builds complete IDE frontend releases for platform branches 261, 262, and 263. This checkout consumes the matching immutable `ij<platform>` Maven release and its completion contract, and does not require a main-repository source checkout. See [frontend platform releases](platform/FRONTEND_RELEASES.md).
 
 ### Building the Project
 
-The settings build requires `GITHUB_PACKAGES_USERNAME` and `GITHUB_PACKAGES_TOKEN` as Gradle properties or environment variables. Cangjie dependencies resolve from GitHub Packages at the `dev-SNAPSHOT` coordinate configured in `gradle/libs.versions.toml`; this checkout builds independently of the main repository.
+The settings build requires `GITHUB_PACKAGES_USERNAME` and `GITHUB_PACKAGES_TOKEN` as Gradle properties or environment variables. Cangjie dependencies resolve from GitHub Packages using the complete release version in `gradle-<platform>.properties`. Select `-PplatformVersion=261/262/263`; local Maven acceptance uses `-PcangjieLocalRepository=<path>` and a matching `cangjieFrontendVersion` override.
 
 ```bash
 # Full build

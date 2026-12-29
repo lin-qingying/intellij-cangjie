@@ -33,7 +33,6 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.DumbAware
-import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiRecursiveElementVisitor
@@ -96,13 +95,11 @@ import org.cangnova.cangjie.ide.base.settings.CangJieSemanticEngineService
 
 class CangJieBeforeResolveHighlightingPass(file: CjFile, document: Document) : AbstractHighlightingPassBase(file, document) {
     override fun runAnnotatorWithContext(element: PsiElement, holder: HighlightInfoHolder) {
-        val visitor = BeforeResolveHighlightingVisitor(holder)
-        val extensions = EP_NAME.extensionList.map { it.createVisitor(holder) }
+        val extensions = BeforeResolveHighlightingExtension.EP_NAME.extensionList.map { it.createVisitor(holder) }
 
         element.accept(object : PsiRecursiveElementVisitor() {
             override fun visitElement(element: PsiElement) {
                 ProgressManager.checkCanceled()
-                element.accept(visitor)
                 extensions.forEach(element::accept)
                 super.visitElement(element)
             }
@@ -118,24 +115,13 @@ class CangJieBeforeResolveHighlightingPass(file: CjFile, document: Document) : A
         }
     }
 
-    class Registrar : TextEditorHighlightingPassFactoryRegistrar {
-        override fun registerHighlightingPassFactory(registrar: TextEditorHighlightingPassRegistrar, project: Project) {
-            registrar.registerTextEditorHighlightingPass(
-                Factory(),
-               TextEditorHighlightingPassRegistrar.Anchor.BEFORE,
-              Pass.UPDATE_FOLDING,
-                false,
-                 false
-            )
-        }
-    }
-
-    companion object {
-        val EP_NAME = ExtensionPointName.create<BeforeResolveHighlightingExtension>("org.cangnova.cangjie.beforeResolveHighlightingVisitor")
-    }
 }
 
 
 interface BeforeResolveHighlightingExtension {
     fun createVisitor(holder: HighlightInfoHolder): AbstractHighlightingVisitor
+
+    companion object {
+        val EP_NAME = ExtensionPointName.create<BeforeResolveHighlightingExtension>("org.cangnova.cangjie.beforeResolveHighlightingVisitor")
+    }
 }

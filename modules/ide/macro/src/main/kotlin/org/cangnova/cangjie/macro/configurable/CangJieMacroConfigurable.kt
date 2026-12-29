@@ -98,6 +98,13 @@ internal class CangJieMacroConfigurable(override val project: Project) : CjConfi
             }
             group(CangJieMacroBundle.message("macro.configurable.expansion.group")) {
                 row {
+                    checkBox(CangJieMacroBundle.message("macro.configurable.compilation.auto"))
+                        .bindSelected(getter = { settings.autoCompileMacroSource }, setter = { settings.autoCompileMacroSource = it })
+                }
+                row {
+                    comment(CangJieMacroBundle.message("macro.configurable.compilation.description"))
+                }
+                row {
                     checkBox(CangJieMacroBundle.message("macro.configurable.expansion.recursive"))
                         .bindSelected(
                             getter = { Registry.`is`("cangjie.macro.expansion.recursive", true) },

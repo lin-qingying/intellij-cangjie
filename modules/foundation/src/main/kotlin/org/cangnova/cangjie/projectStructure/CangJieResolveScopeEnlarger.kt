@@ -1,6 +1,8 @@
 package org.cangnova.cangjie.projectStructure
 
-import com.intellij.codeInsight.multiverse.codeInsightContext
+import com.intellij.codeInsight.multiverse.CodeInsightContextManager
+import com.intellij.codeInsight.multiverse.defaultContext
+import com.intellij.codeInsight.multiverse.isSharedSourceSupportEnabled
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.module.Module
 import com.intellij.psi.PsiFile
@@ -22,8 +24,14 @@ interface CangJieResolveScopeEnlarger {
             ExtensionPointName.create("org.cangnova.cangjie.resolveScopeEnlarger")
 
         fun enlargeScope(scope: GlobalSearchScope, file: PsiFile): GlobalSearchScope {
-            val virtualFile = file.originalFile.virtualFile ?: return scope
-            val context = file.originalFile.codeInsightContext
+            val originalFile = file.originalFile
+            val virtualFile = originalFile.virtualFile ?: return scope
+            // 保持平台原 helper 的共享源码分支，以原文件的 view provider 取得真实上下文。
+            val context = if (isSharedSourceSupportEnabled(originalFile.project)) {
+                CodeInsightContextManager.getInstance(originalFile.project).getCodeInsightContext(originalFile.viewProvider)
+            } else {
+                defaultContext()
+            }
 
             var result = scope
             for (extension in ResolveScopeEnlarger.EP_NAME.extensions) {
