@@ -14,21 +14,35 @@ jobs:
         platform: ['261', '262', '263']
     runs-on: windows-2025
     timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: intellij-ide
     steps:
+      # 只提供已发布主仓提交的标准库/CJO 测试输入，宿主编译仍消费匹配平台的 Maven 完整发布集。
+      - name: Checkout pinned frontend test inputs
+        uses: actions/checkout@v4
+        with:
+          repository: lin-qingying/cangjie
+          ref: c7fd97bca26f08093f254ed711e58ae82427ce5c
+          sparse-checkout: cfir/cfir-serialization/testResources
+          persist-credentials: false
       - uses: actions/checkout@v4
+        with:
+          path: intellij-ide
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '25'
       - uses: gradle/actions/setup-gradle@v4
-      - uses: ./.github/actions/setup-macro-acceptance-sdk
+      - uses: ./intellij-ide/.github/actions/setup-macro-acceptance-sdk
       - name: Verify matching frontend and real product semantics
         shell: pwsh
         env:
           GITHUB_PACKAGES_USERNAME: ${{ github.actor }}
           GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
-          # 独立 CI checkout 中每个 job 只有一次 Gradle 调用；共享主仓工作区的排队包装器不适用于此 job。
+          # 此 CI job 只有一次 Gradle 调用；测试输入 checkout 不包含主仓构建和开发排队器。
           .\gradlew.bat validateFrontendReleaseSet :test --tests '*PlatformMatrixDeclarationTest' --tests '*CjMacroPatternBindingSemanticSnapshotIntegrationTest' :modules:ide:base:test --tests '*CangJieBinaryPatternBindingQuickDocumentationTest' -PplatformVersion=${{ matrix.platform }} --no-configuration-cache --stacktrace
           if ($LASTEXITCODE -ne 0) { throw '匹配平台的真实产品测试失败。' }
           $reports = @(Get-ChildItem -Path 'build/intellij/${{ matrix.platform }}/test-results/test/TEST-*CjMacroPatternBindingSemanticSnapshotIntegrationTest.xml')
