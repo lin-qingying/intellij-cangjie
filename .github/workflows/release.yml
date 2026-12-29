@@ -29,7 +29,7 @@ on:
         type: boolean
         default: false
       frontendReleaseRunId:
-        description: '关联的主仓正式发布运行编号，填写后等待该运行成功再验收与发布插件'
+        description: '关联的主仓正式发布运行编号，填写后等待该运行的三平台完成契约再验收与发布插件'
         required: false
         type: string
         default: ''
@@ -89,44 +89,79 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
+      - uses: actions/checkout@v4
       - name: Wait for the associated frontend publication
         env:
           FRONTEND_RELEASE_RUN_ID: ${{ inputs.frontendReleaseRunId }}
+          GITHUB_PACKAGES_USERNAME: ${{ github.actor }}
+          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           python3 - <<'PY'
-          import json
+          import base64
           import os
+          from pathlib import Path
           import sys
           import time
+          import urllib.error
           import urllib.request
 
-          # 关联主仓的完成状态，完整工件身份仍由后续 validateFrontendReleaseSet 校验。
+          # 主仓最后发布完成契约。门禁直接等待实际 Maven 工件，并核对关联运行的构建身份。
+          def read_properties(text):
+              result = {}
+              for line in text.splitlines():
+                  line = line.strip()
+                  if not line or line.startswith(("#", "!")):
+                      continue
+                  key, value = line.split("=", 1)
+                  if key in result:
+                      raise ValueError(f"重复契约字段：{key}")
+                  result[key] = value
+              return result
+
           run_id = os.environ["FRONTEND_RELEASE_RUN_ID"].strip()
           if not run_id:
               print("未指定关联主仓运行，后续构建将按 profile 校验完整发布集。")
               sys.exit(0)
           if not run_id.isdecimal():
               raise SystemExit("主仓发布运行编号必须是数字。")
-          endpoint = f"https://api.github.com/repos/lin-qingying/cangjie/actions/runs/{run_id}"
+          expected = {}
+          for branch in ("261", "262", "263"):
+              profile = read_properties(Path(f"gradle-{branch}.properties").read_text(encoding="utf-8"))
+              expected[branch] = {"platform": branch, "sdk": profile["ideRunVersion"], "version": profile["cangjieFrontendVersion"]}
+          username = os.environ["GITHUB_PACKAGES_USERNAME"]
+          token = os.environ["GITHUB_PACKAGES_TOKEN"]
+          if not username or not token:
+              raise SystemExit("等待前端完成契约需要已有的 GitHub Packages 读取凭据。")
+          authentication = base64.b64encode(f"{username}:{token}".encode()).decode()
+          ready = set()
           deadline = time.monotonic() + 175 * 60
           while time.monotonic() < deadline:
-              request = urllib.request.Request(endpoint, headers={
-                  "Accept": "application/vnd.github+json",
-                  "X-GitHub-Api-Version": "2022-11-28",
-                  "User-Agent": "cangjie-plugin-release",
-              })
-              with urllib.request.urlopen(request, timeout=30) as response:
-                  run = json.load(response)
-              if run["workflow_id"] != 391479041:
-                  raise SystemExit("关联运行必须来自主仓 publish-github-packages 工作流。")
-              print(f"主仓运行 {run_id}: status={run['status']}, conclusion={run['conclusion']}", flush=True)
-              if run["status"] == "completed":
-                  if run["conclusion"] != "success":
-                      raise SystemExit("主仓发布失败，插件发布门禁停止。")
+              for branch in sorted(expected.keys() - ready):
+                  version = expected[branch]["version"]
+                  coordinate = f"org/cangnova/cangjie/cangjie-frontend-ide-release/{version}/cangjie-frontend-ide-release-{version}.properties"
+                  request = urllib.request.Request(f"https://maven.pkg.github.com/lin-qingying/cangjie/{coordinate}", headers={
+                      "Authorization": f"Basic {authentication}", "User-Agent": "cangjie-plugin-release",
+                  })
+                  try:
+                      with urllib.request.urlopen(request, timeout=30) as response:
+                          contract = read_properties(response.read().decode("utf-8"))
+                  except urllib.error.HTTPError as error:
+                      if error.code != 404:
+                          raise
+                      print(f"等待主仓运行 {run_id} 的 {version} 完成契约。", flush=True)
+                      continue
+                  for key, value in expected[branch].items():
+                      if contract.get(key) != value:
+                          raise SystemExit(f"前端完成契约 {key} 不匹配：{contract.get(key)}，要求 {value}")
+                  if contract.get("schemaVersion") != "1" or not contract.get("buildId", "").startswith(f"{run_id}."):
+                      raise SystemExit("前端完成契约必须来自所关联的主仓发布运行。")
+                  ready.add(branch)
+                  print(f"主仓运行 {run_id} 的 {version} 完成契约已就绪。", flush=True)
+              if ready == expected.keys():
                   break
               time.sleep(120)
           else:
-              raise SystemExit("等待主仓正式发布超时。")
+              raise SystemExit("等待主仓三平台前端完成契约超时，插件发布门禁停止。")
           PY
 
   gate-real-macro:
