@@ -28,7 +28,8 @@ jobs:
           GITHUB_PACKAGES_USERNAME: ${{ github.actor }}
           GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
-          .\gradlew-queue.bat validateFrontendReleaseSet :test --tests '*PlatformMatrixDeclarationTest' --tests '*CjMacroPatternBindingSemanticSnapshotIntegrationTest' :modules:ide:base:test --tests '*CangJieBinaryPatternBindingQuickDocumentationTest' -PplatformVersion=${{ matrix.platform }} --no-configuration-cache --stacktrace
+          # 独立 CI checkout 中每个 job 只有一次 Gradle 调用；共享主仓工作区的排队包装器不适用于此 job。
+          .\gradlew.bat validateFrontendReleaseSet :test --tests '*PlatformMatrixDeclarationTest' --tests '*CjMacroPatternBindingSemanticSnapshotIntegrationTest' :modules:ide:base:test --tests '*CangJieBinaryPatternBindingQuickDocumentationTest' -PplatformVersion=${{ matrix.platform }} --no-configuration-cache --stacktrace
           if ($LASTEXITCODE -ne 0) { throw '匹配平台的真实产品测试失败。' }
           $reports = @(Get-ChildItem -Path 'build/intellij/${{ matrix.platform }}/test-results/test/TEST-*CjMacroPatternBindingSemanticSnapshotIntegrationTest.xml')
           if ($reports.Count -ne 1) { throw '缺少唯一的真实宏测试报告。' }
