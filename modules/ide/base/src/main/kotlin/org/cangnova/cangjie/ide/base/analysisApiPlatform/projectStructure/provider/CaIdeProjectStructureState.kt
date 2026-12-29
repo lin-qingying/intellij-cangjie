@@ -54,6 +54,7 @@ import com.intellij.platform.workspace.storage.WorkspaceEntity
 import com.intellij.psi.PsiFileSystemItem
 import com.intellij.psi.PsiManager
 import com.intellij.psi.util.PsiModificationTracker
+import com.intellij.util.containers.ContainerUtil
 import com.intellij.workspaceModel.ide.impl.legacyBridge.library.LibraryBridge
 import org.cangnova.cangjie.analysis.api.impl.base.projectStructure.CaBaseResolutionScopeProvider
 import org.cangnova.cangjie.analysis.api.platform.analysisMessageBus
@@ -118,7 +119,10 @@ class CaIdeProjectStructureState(
 
     private val explicitGlobalInvalidationCount = AtomicLong(0)
     private val explicitModuleInvalidationCounts = ConcurrentHashMap<CaModule, AtomicLong>()
-    private val danglingFileModulesByPath = ConcurrentHashMap<String, CaDanglingFileModuleImpl>()
+    // 同名代码片段拥有独立 PSI 身份；弱键与软值避免长期保留一次性分析片段。
+    private val danglingFileModules = ContainerUtil.createConcurrentWeakKeySoftValueMap<CjFile, CaDanglingFileModuleImpl>()
+    // 新发现的片段只改变模块枚举，不改变其源码上下文的 Analysis token / 宏输入。
+    private val danglingModuleDiscoveryCount = AtomicLong(0)
     private val outsideContentModulesByPath = ConcurrentHashMap<String, CaIdeNotUnderContentRootModule>()
     @Volatile
     private var cachedSnapshotState: CachedSnapshotState? = null
@@ -427,7 +431,6 @@ class CaIdeProjectStructureState(
         val workspaceSnapshot = project.workspaceModel.currentSnapshot
         cache.removeInvalidEntries(workspaceSnapshot)
         compiledArtifactCache.keys.removeIf { libraryId -> libraryId.resolve(workspaceSnapshot) == null }
-        danglingFileModulesByPath.entries.removeIf { (_, module) -> !module.isValid }
         outsideContentModulesByPath.entries.removeIf { (_, module) -> !module.item.isValid }
 
         val snapshotStamp = currentSnapshotStamp()
@@ -436,7 +439,7 @@ class CaIdeProjectStructureState(
             refreshRegularDependencies(entry.module, entry.roots.map(PsiFileSystemItem::getVirtualFile), snapshotStamp)
         }
 
-        val danglingModules = danglingFileModulesByPath.values
+        val danglingModules = danglingFileModules.values
             .filter(CaDanglingFileModuleImpl::isValid)
             .sortedBy(CaModule::moduleDescription)
 
@@ -461,9 +464,7 @@ class CaIdeProjectStructureState(
             cache.librarySourceModules().flatMapTo(this) { it.sourceRoots }
             danglingModules.flatMapTo(this, CaDanglingFileModuleImpl::files)
             outsideContentModulesByPath.values.mapTo(this, CaIdeNotUnderContentRootModule::item)
-        }.distinctBy { item ->
-            item.virtualFile?.url ?: item.name
-        }
+        }.distinct()
 
         return CaProjectStructureSnapshot(
             allModules = allModules,
@@ -486,8 +487,9 @@ class CaIdeProjectStructureState(
         }
 
         val currentStamp = currentSnapshotStamp()
+        val currentDiscoveryCount = danglingModuleDiscoveryCount.get()
         val cached = cachedSnapshotState
-        if (cached?.stamp == currentStamp) {
+        if (cached?.stamp == currentStamp && cached.danglingModuleDiscoveryCount == currentDiscoveryCount) {
             return cached.snapshot
         }
 
@@ -498,13 +500,16 @@ class CaIdeProjectStructureState(
 
             val synchronizedCached = cachedSnapshotState
             val synchronizedStamp = currentSnapshotStamp()
-            if (synchronizedCached?.stamp == synchronizedStamp) {
+            val synchronizedDiscoveryCount = danglingModuleDiscoveryCount.get()
+            if (synchronizedCached?.stamp == synchronizedStamp &&
+                synchronizedCached.danglingModuleDiscoveryCount == synchronizedDiscoveryCount
+            ) {
                 return@withSnapshotLock synchronizedCached.snapshot
             }
 
             buildSnapshot().also { snapshot ->
                 if (cache.isItSafeToCacheModules()) {
-                    cachedSnapshotState = CachedSnapshotState(currentSnapshotStamp(), snapshot)
+                    cachedSnapshotState = CachedSnapshotState(synchronizedStamp, synchronizedDiscoveryCount, snapshot)
                 }
             }
         }
@@ -522,7 +527,7 @@ class CaIdeProjectStructureState(
     override fun dispose() {
         cachedSnapshotState = null
         explicitModuleInvalidationCounts.clear()
-        danglingFileModulesByPath.clear()
+        danglingFileModules.clear()
         outsideContentModulesByPath.clear()
         compiledArtifactCache.clear()
     }
@@ -627,11 +632,9 @@ class CaIdeProjectStructureState(
     }
 
     private fun danglingFileModuleFor(file: CjFile): CaDanglingFileModuleImpl {
-        val virtualFile = file.viewProvider.virtualFile
-        val pathKey = virtualFile.path.ifBlank { virtualFile.url }
         val contextModule = danglingFileContextModuleFor(file)
         var changed = false
-        val resolved = danglingFileModulesByPath.compute(pathKey) { _, existingModule ->
+        val resolved = danglingFileModules.compute(file) { _, existingModule ->
             if (
                 existingModule != null &&
                 existingModule.isValid &&
@@ -650,7 +653,7 @@ class CaIdeProjectStructureState(
             }
         } ?: error("无法为 `${file.name}` 构建 dangling file module。")
         if (changed) {
-            explicitGlobalInvalidationCount.incrementAndGet()
+            danglingModuleDiscoveryCount.incrementAndGet()
         }
         return resolved
     }
@@ -1239,6 +1242,7 @@ internal data class SnapshotStamp(
 
 private data class CachedSnapshotState(
     val stamp: SnapshotStamp,
+    val danglingModuleDiscoveryCount: Long,
     val snapshot: CaProjectStructureSnapshot,
 )
 

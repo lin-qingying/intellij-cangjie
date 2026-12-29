@@ -80,6 +80,7 @@ class CangJieCompiledFilesHighlightingTest : CangJieLightCodeInsightFixtureTestC
             """.trimIndent(),
         )
 
+        awaitMacroSnapshotRefresh(myFixture.file as CjFile)
         val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
         val unresolvedErrors = errors.filter { highlight ->
             highlight.description?.contains("Unresolved reference", ignoreCase = true) == true
@@ -104,6 +105,7 @@ class CangJieCompiledFilesHighlightingTest : CangJieLightCodeInsightFixtureTestC
             """.trimIndent(),
         )
 
+        awaitMacroSnapshotRefresh(myFixture.file as CjFile)
         val errors = myFixture.doHighlighting(HighlightSeverity.ERROR)
         val interruptedErrors = errors.filter { highlight ->
             highlight.description?.contains("diagnostic collector has been interrupted", ignoreCase = true) == true ||

@@ -41,6 +41,11 @@ tasks.withType<Test>().configureEach {
     systemProperty("cangjie.intellij.platform", providers.gradleProperty("platformVersion").get())
     systemProperty("java.awt.headless", "true")
     if (isCI) {
+        // 全量门禁保留每项测试的开始位置与完整失败堆栈，便于定位分析阻塞。
+        testLogging {
+            events("started", "failed", "skipped")
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        }
         retry {
             maxRetries.set(3)
             maxFailures.set(5)

@@ -3,23 +3,34 @@ package org.cangnova.cangjie.ide.quickfix
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.runReadAction
+import com.intellij.openapi.application.ReadAction
 import com.intellij.testFramework.LightProjectDescriptor
 import com.intellij.testFramework.IndexingTestUtil
+import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import org.cangnova.cangjie.ide.references.awaitMacroSnapshotRefresh
 import org.cangnova.cangjie.analysis.api.analyze
 import org.cangnova.cangjie.analysis.api.components.CaDiagnosticCheckerFilter
+import org.cangnova.cangjie.analysis.api.projectStructure.CaModuleProvider
+import org.cangnova.cangjie.analysis.api.types.CaPrimitiveType
+import org.cangnova.cangjie.cfir.types.PrimitiveTypeKind
 import org.cangnova.cangjie.analysis.api.symbols.name
 import org.cangnova.cangjie.codeinsight.api.applicators.fixes.CangJieQuickFixService
 import org.cangnova.cangjie.codeinsight.api.applicators.fixes.CangJieQuickFixRegistrar
 import org.cangnova.cangjie.ide.core.overrideImplement.CangJieOverrideImplementBundle
 import org.cangnova.cangjie.psi.CjFile
+import org.cangnova.cangjie.psi.CjNamedFunction
+import org.cangnova.cangjie.psi.CjPsiFactory
 import org.cangnova.cangjie.test.CangJieLightCodeInsightFixtureTestCase
 import org.cangnova.cangjie.test.CangJieStdlibLightProjectDescriptor
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import java.util.concurrent.Callable
+import java.util.concurrent.TimeUnit
 
 /**
  * 锁定产品插件中的 quick-fix 装配主链。
@@ -31,6 +42,44 @@ import kotlin.test.assertTrue
  */
 class CangJieQuickFixRegistrationTest : CangJieLightCodeInsightFixtureTestCase() {
     override fun getProjectDescriptor(): LightProjectDescriptor = CangJieStdlibLightProjectDescriptor.INSTANCE
+
+    /** 类型修复创建的同名表达式片段必须独立解析，且不能使原源码 Analysis token 失效。 */
+    @OptIn(org.cangnova.cangjie.analysis.api.CaPlatformInterface::class)
+    fun testSameNamedExpressionFragmentsPreserveSourceSessionAndTheirOwnTypes() {
+        val file = myFixture.configureByText(
+            "fragmentContext.cj",
+            "package sample.quickfix\nfunc value(flag: Bool): Int64 { return 42 }",
+        ) as CjFile
+        awaitMacroSnapshotRefresh(file)
+        val future = ApplicationManager.getApplication().executeOnPooledThread(Callable {
+            ReadAction.compute<Unit, RuntimeException> {
+                analyze(file) {
+                    val function = file.declarations.filterIsInstance<CjNamedFunction>().single()
+                    val context = requireNotNull(function.bodyBlockExpression).statements.single()
+                    val factory = CjPsiFactory(project, markGenerated = false)
+                    val booleanFragment = factory.createExpressionCodeFragment("flag", context)
+                    val integerFragment = factory.createExpressionCodeFragment("42", context)
+                    assertEquals(booleanFragment.name, integerFragment.name)
+                    val booleanModule = CaModuleProvider.getModule(project, booleanFragment, useSiteModule = null)
+                    val integerModule = CaModuleProvider.getModule(project, integerFragment, useSiteModule = null)
+                    assertNotSame(booleanModule, integerModule)
+                    assertSame(booleanModule, CaModuleProvider.getModule(project, booleanFragment, useSiteModule = null))
+                    assertTrue(token.isValid(), "片段注册不能使原源码会话失效")
+                    val booleanKind = analyze(booleanFragment) {
+                        (requireNotNull(booleanFragment.getContentElement()).expressionType as CaPrimitiveType).kind
+                    }
+                    val integerKind = analyze(integerFragment) {
+                        (requireNotNull(integerFragment.getContentElement()).expressionType as CaPrimitiveType).kind
+                    }
+                    assertEquals(PrimitiveTypeKind.BOOLEAN, booleanKind)
+                    assertEquals(PrimitiveTypeKind.INT64, integerKind)
+                    assertTrue(token.isValid(), "两次片段分析后原源码会话必须仍有效")
+                }
+            }
+        })
+        PlatformTestUtil.waitForFuture(future, TimeUnit.SECONDS.toMillis(30))
+    }
+
     /** 未解析赋值的 Alt+Enter 修复必须保留整个写位置，只提供可写局部变量。 */
     fun testUnresolvedAssignmentRenameOffersAndAppliesWritableVariable() {
         myFixture.configureByText(

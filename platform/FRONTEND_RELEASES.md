@@ -14,6 +14,8 @@ Linux 全量发布门禁还安装官方固定 SDK 1.1.3 与 stdx 1.1.3.1，校�
 
 真实 SDK 进程测试也必须通过平台 fixture 初始化 IntelliJ Application，SDK 环境构造与资源服务不能在普通 JVM 测试中直接调用。完整发布测试在每个 runner 上用单个 Gradle worker 串行执行各模块，编译器使用同一进程，保留所有测试和失败门禁。
 
+SDK 可执行文件有效性与标准库完整性分别判定。缺失标准库时，依赖解析明确返回失败包，项目模型移除标准库及关联依赖；失效 SDK 不得命中旧 builtins 根缓存。类型修复创建的同名表达式片段按 PSI 身份拥有独立模块，片段发现仅更新模块枚举，不能推进源码会话的全局失效计数。
+
 同时触发两仓正式发布时，为宿主 `Release` 填写主仓 `publish-github-packages` 的 `frontendReleaseRunId`。宿主会先等待三平台 Maven 完成契约，并核对平台、SDK、版本及关联运行的 `buildId`，再执行完整发布集校验、产品测试及 Marketplace 发布。完成契约缺失时，插件发布门禁等待至超时并停止。
 
 ```powershell
