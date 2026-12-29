@@ -4,7 +4,7 @@
 
 A Cangjie language host plugin for IntelliJ-based IDEs. It packages IntelliJ extension wiring, project and toolchain integration, run/debug support, and editor-facing integration while consuming published Cangjie frontend artifacts from GitHub Packages.
 
-[Get it from JetBrains Marketplace](https://plugins.jetbrains.com/plugin/26907-cangjie)
+[Get it from JetBrains Marketplace](https://plugins.jetbrains.com/plugin/37608-cangjie)
 
 ### Repositories
 
