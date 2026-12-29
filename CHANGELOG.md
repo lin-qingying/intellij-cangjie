@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 2.2.0-r1
+
+### Fixed
+
+- 使用平台公开协议提供插件元数据、Workspace Model 变更监听、控制流异常传播和 POSIX 信号发送。
+- 文档链接通过公开的现代 provider 与 legacy 文档桥分发，保留图片、外部文档、主题展示及完整文件说明。
+
+### Changed
+
+- 将内部 API 使用纳入三平台 Plugin Verifier 的正式发布失败门禁。
+- Linux 门禁验证真实子进程的 SIGTERM、SIGINT、SIGSTOP、SIGCONT 与无效信号；Windows 验证原有的不支持合同。
+- 全量产品测试、真实宏和最终发布工件使用相同的显式发布版本。
+
 ## 2.2.0
 
 ### Changed

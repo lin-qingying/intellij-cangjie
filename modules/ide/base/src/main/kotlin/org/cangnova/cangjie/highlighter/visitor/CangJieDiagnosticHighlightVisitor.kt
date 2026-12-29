@@ -32,6 +32,7 @@ import com.intellij.codeInsight.daemon.impl.analysis.HighlightingLevelManager
 import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
@@ -107,7 +108,7 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
                 action.run()
             }
         } catch (e: Throwable) {
-            if (Logger.shouldRethrow(e)) throw e
+            rethrowControlFlowException(e)
             // TODO: Port CangJieHighlightingSuspender to K2 to avoid the issue with infinite highlighting loop restart
             throw e
         } finally {
@@ -181,7 +182,7 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
             result.fold(
                 onSuccess = { quickFix -> builder.registerFix(quickFix, null, null, null, null) },
                 onFailure = { error ->
-                    if (Logger.shouldRethrow(error)) throw error
+                    rethrowControlFlowException(error)
                     // 与 Kotlin K2 一致用 catching 版本枚举：单个 factory 失败只降级为本条修复缺失，
                     // 不允许异常冒泡中断整条修复链甚至整个高亮 pass。
                     LOG.warn("Error while creating quick-fixes for $diagnostic", error)
@@ -238,7 +239,7 @@ internal class CangJieDiagnosticHighlightVisitor : HighlightVisitor, HighlightRa
                         // lazy 通道同样按条降级：注册成功才挂载，取消异常继续传播，其余失败记日志。
                         result.onSuccess { quickFix -> registrar.register(quickFix) }
                             .onFailure { error ->
-                                if (Logger.shouldRethrow(error)) throw error
+                                rethrowControlFlowException(error)
                                 LOG.warn("Error while creating lazy quick-fixes for $diagnostic", error)
                             }
                     }

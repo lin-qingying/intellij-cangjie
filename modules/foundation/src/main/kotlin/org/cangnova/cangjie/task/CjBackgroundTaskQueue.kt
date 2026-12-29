@@ -25,7 +25,6 @@
 package org.cangnova.cangjie.task
 
 
-import com.intellij.ide.plugins.PluginManagerCore.isUnitTestMode
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.diagnostic.Logger
@@ -208,7 +207,7 @@ class CjBackgroundTaskQueue {
     }
 
     private fun runTaskInCurrentThread(task: Task.Backgroundable, synchronousTask: SynchronousTaskData) {
-        check(isUnitTestMode)
+        check(ApplicationManager.getApplication().isUnitTestMode)
         val pm = ProgressManager.getInstance() as ProgressManagerImpl
         try {
             pm.runProcessWithProgressInCurrentThread(
@@ -241,7 +240,7 @@ class CjBackgroundTaskQueue {
      * @param task 要执行的后台任务
      */
     fun run(task: Task.Backgroundable) {
-        if (isUnitTestMode && task is CangJieTask && task.runSyncInUnitTests) {
+        if (ApplicationManager.getApplication().isUnitTestMode && task is CangJieTask && task.runSyncInUnitTests) {
             // 同步任务可能等待 EDT；不得在持有队列状态锁时运行任务。
             val synchronousTask = synchronized(submissionLock) {
                 if (isDisposed) return

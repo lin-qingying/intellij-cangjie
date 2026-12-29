@@ -200,7 +200,13 @@ intellijPlatform {
     // 被测平台与声明矩阵同源（ideToRunType / ideRunVersion，即 sinceBuild=261 对应的那一个），
     // 已测平台之外的兼容性不做声明，与 PlatformMatrixDeclarationTest 的口径一致。
     pluginVerification {
-        failureLevel.set(listOf(FailureLevel.COMPATIBILITY_PROBLEMS, FailureLevel.INVALID_PLUGIN, FailureLevel.MISSING_DEPENDENCIES))
+        // 内部 API 不属于插件兼容合同，必须在发布前作为失败处理，禁止以 Compatible 总判据忽略它。
+        failureLevel.set(listOf(
+            FailureLevel.COMPATIBILITY_PROBLEMS,
+            FailureLevel.INVALID_PLUGIN,
+            FailureLevel.MISSING_DEPENDENCIES,
+            FailureLevel.INTERNAL_API_USAGES,
+        ))
         // 使用完整官方 IDE 的本地依赖，避免 Marketplace 查询影响同一套离线兼容性判据。
         freeArgs.add("-offline")
         ides {

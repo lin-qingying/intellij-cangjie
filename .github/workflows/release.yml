@@ -167,6 +167,8 @@ jobs:
   gate-real-macro:
     needs: [prepare, gate-frontend]
     uses: ./.github/workflows/macro-acceptance.yml
+    with:
+      pluginVersion: ${{ needs.prepare.outputs.version }}
     secrets: inherit
 
   gate-tests:
@@ -219,11 +221,12 @@ jobs:
 
       - name: Run full test suite
         env:
+          PLUGIN_VERSION: ${{ needs.prepare.outputs.version }}
           GITHUB_PACKAGES_USERNAME: ${{ github.actor }}
           GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
           ORG_GRADLE_JVMARGS: -Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8
         # 每个 runner 串行执行全部模块，避免同一作业内同时加载多套完整 IDE 测试运行时。
-        run: .\gradlew.bat test "-PplatformVersion=${{ matrix.platform }}" '-Pkotlin.compiler.execution.strategy=in-process' '-Dorg.gradle.jvmargs=-Xmx3g' --max-workers=1 --no-parallel --stacktrace
+        run: .\gradlew.bat test "-PplatformVersion=${{ matrix.platform }}" "-PpluginVersion=$env:PLUGIN_VERSION" '-PversionSuffix=' '-Pkotlin.compiler.execution.strategy=in-process' '-Dorg.gradle.jvmargs=-Xmx3g' --max-workers=1 --no-parallel --stacktrace
 
       - name: Upload test reports
         if: always()
@@ -268,14 +271,16 @@ jobs:
           GITHUB_PACKAGES_USERNAME: ${{ github.actor }}
           GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
           ORG_GRADLE_JVMARGS: -Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8
-        run: ./gradlew verifyPluginProjectConfiguration :verifyPluginStructure :verifyPlugin -PplatformVersion=${{ matrix.platform }} -PpluginVersion="$PLUGIN_VERSION" -PversionSuffix= --stacktrace
+        run: ./gradlew :modules:ide:debugger-proto:test --tests '*LocalHostSignalTest' verifyPluginProjectConfiguration :verifyPluginStructure :verifyPlugin -PplatformVersion=${{ matrix.platform }} -PpluginVersion="$PLUGIN_VERSION" -PversionSuffix= --max-workers=1 --no-parallel --stacktrace
 
       - name: Upload plugin verification reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: release-verifier-reports-ij${{ matrix.platform }}-${{ needs.prepare.outputs.version }}-${{ github.run_id }}
-          path: build/intellij/${{ matrix.platform }}/reports/pluginVerifier/**
+          path: |
+            build/intellij/${{ matrix.platform }}/reports/pluginVerifier/**
+            modules/ide/debugger-proto/build/intellij/${{ matrix.platform }}/test-results/test/*.xml
           retention-days: 30
           if-no-files-found: ignore
 

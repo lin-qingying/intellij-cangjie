@@ -24,7 +24,7 @@
 
 package org.cangnova.cangjie.notifications
 
-import com.intellij.ide.plugins.PluginManagerCore.isUnitTestMode
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.notification.Notification
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
@@ -93,7 +93,7 @@ class CompileDriverNotifications(
          * This wrapper helps to make sure we have only one active unresolved notification per project
          */
         fun showNotification() {
-            if (isUnitTestMode) {
+            if (ApplicationManager.getApplication().isUnitTestMode) {
                 thisLogger().error("" + baseNotification.content)
                 return
             }

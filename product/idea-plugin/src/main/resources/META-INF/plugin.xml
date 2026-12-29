@@ -10,6 +10,7 @@
     <xi:include href="/cangjie-platform-dependencies.xml"/>
     <resource-bundle>messages.CangJieBundle</resource-bundle>
 
+    <xi:include href="/org.cangnova.cangjie.foundation.xml"/>
     <xi:include href="/org.cangnova.cangjie.domain.toolchain.xml"/>
     <xi:include href="/org.cangnova.cangjie.domain.projectModel.xml"/>
     <xi:include href="/org.cangnova.cangjie.domain.packageManager.xml"/>

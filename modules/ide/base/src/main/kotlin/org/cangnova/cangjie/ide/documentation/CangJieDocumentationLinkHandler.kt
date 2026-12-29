@@ -24,7 +24,7 @@
 package org.cangnova.cangjie.ide.documentation
 
 import com.intellij.codeInsight.documentation.DocumentationManagerProtocol
-import com.intellij.lang.documentation.psi.psiDocumentationTargets
+import com.intellij.platform.backend.documentation.PsiDocumentationTargetProvider
 import com.intellij.platform.backend.documentation.DocumentationLinkHandler
 import com.intellij.platform.backend.documentation.DocumentationTarget
 import com.intellij.platform.backend.documentation.LinkResolveResult
@@ -58,8 +58,10 @@ class CangJieDocumentationLinkHandler : DocumentationLinkHandler {
             ?: CangJiePsiFacade.getInstance(project).findPackage(linkText)
             ?: resolveBasicTypeTarget(linkText, project)
             ?: return null
-        // 扩展解析器可返回其它语言 PSI；平台负责现代 provider 和 legacy 文档 target 的完整分发。
-        val documentationTarget = psiDocumentationTargets(resolvedElement, resolvedElement).firstOrNull() ?: return null
+        // 保留扩展顺序与跨语言现代 provider；未提供现代 target 的语言走公开 legacy 文档适配协议。
+        val documentationTarget = PsiDocumentationTargetProvider.EP_NAME.extensionList.firstNotNullOfOrNull { provider ->
+            provider.documentationTargets(resolvedElement, resolvedElement).firstOrNull()
+        } ?: LegacyPsiDocumentationTarget(resolvedElement, resolvedElement)
         return LinkResolveResult.resolvedTarget(documentationTarget)
     }
 

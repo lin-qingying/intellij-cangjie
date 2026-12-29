@@ -1,7 +1,6 @@
 package org.cangnova.cangjie.ide.base.compilerPreferences.facet
 
-import com.intellij.ide.plugins.PluginManagerCore
-import com.intellij.openapi.extensions.PluginId
+import org.cangnova.cangjie.runtime.CangJiePluginRuntime
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.roots.ModuleRootModel
@@ -21,7 +20,7 @@ class CangJieVersionInfoProviderByModuleDependencies : CangJieVersionInfoProvide
     }
 
     override fun getCompilerVersion(): String? {
-        return PluginManagerCore.getPlugin(PluginId.getId("org.cangnova.cangjie"))?.version
+        return CangJiePluginRuntime.getInstance().version
     }
 
     override fun getLibraryVersionsSequence(

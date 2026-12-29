@@ -1,1 +1,10 @@
-<idea-plugin package="org.cangnova"/>
+<idea-plugin package="org.cangnova">
+    <extensionPoints>
+        <extensionPoint qualifiedName="org.cangnova.cangjie.pluginRuntime"
+                        interface="org.cangnova.cangjie.runtime.CangJiePluginRuntime"
+                        dynamic="true"/>
+    </extensionPoints>
+    <extensions defaultExtensionNs="org.cangnova.cangjie">
+        <pluginRuntime implementation="org.cangnova.cangjie.runtime.CangJiePluginRuntimeImpl"/>
+    </extensions>
+</idea-plugin>

@@ -142,7 +142,13 @@ object LocalHost : HostMachine {
         require(os != OS.Windows) {
             "Not supported for Windows OS, use winbreak instead"
         }
-        return UnixProcessManager.sendSignal(signal, message)
+        require(signal > 0) { "进程 ID 必须为正数，禁止通过进程组发送信号：$signal" }
+        // POSIX kill 接受系统的完整信号名称集合；通过公开进程 API 调用，不复制各系统信号数字表。
+        val output = CapturingProcessHandler(
+            GeneralCommandLine("/bin/kill", "-s", message.removePrefix("SIG"), signal.toString()),
+        ).runProcess()
+        // 保留原接口的 libc kill 返回约定：成功为 0，失败为 -1。
+        return if (output.exitCode == 0) 0 else -1
     }
 
     // ==================== 文件系统操作 ====================

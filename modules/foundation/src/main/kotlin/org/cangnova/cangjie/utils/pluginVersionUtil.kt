@@ -26,8 +26,7 @@ package org.cangnova.cangjie.utils
 
 
 
-import com.intellij.ide.plugins.PluginManagerCore
-import com.intellij.openapi.extensions.PluginId
+import org.cangnova.cangjie.runtime.CangJiePluginRuntime
 import java.nio.file.Files
 import java.nio.file.Paths
 
@@ -61,7 +60,7 @@ fun getSavePluginVersion(): String? {
  * 用于后续版本比较和兼容性检查。
  *
  * 该函数会：
- * 1. 获取当前插件实例
+ * 1. 获取平台装配并注入描述符的运行元数据
  * 2. 读取插件版本号
  * 3. 将版本号写入配置文件
  *
@@ -69,12 +68,9 @@ fun getSavePluginVersion(): String? {
  * - 插件首次安装或更新时保存版本信息
  * - 用于后续的版本检查和数据迁移
  *
- * 注意：如果插件未安装或版本号为 null，则不会写入文件。
+ * 运行元数据要求所属插件描述符具备有效版本，缺失装配会直接报告错误。
  */
 fun savePluginVersion() {
-    val plugin = PluginManagerCore.getPlugin(PluginId.getId("org.cangnova.cangjie"))
-    val version = plugin?.version
-    if (version != null) {
-        Files.write(Paths.get("${System.getProperty("user.home")}/.cangjie/version"), version.toString().toByteArray())
-    }
+    val version = CangJiePluginRuntime.getInstance().version
+    Files.write(Paths.get("${System.getProperty("user.home")}/.cangjie/version"), version.toByteArray())
 }

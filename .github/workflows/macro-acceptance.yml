@@ -1,7 +1,17 @@
 name: Real Windows macro platform acceptance
 on:
   workflow_call:
+    inputs:
+      pluginVersion:
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
+    inputs:
+      pluginVersion:
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
   packages: read
@@ -39,11 +49,14 @@ jobs:
       - name: Verify matching frontend and real product semantics
         shell: pwsh
         env:
+          PLUGIN_VERSION: ${{ inputs.pluginVersion }}
           GITHUB_PACKAGES_USERNAME: ${{ github.actor }}
           GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           # 此 CI job 只有一次 Gradle 调用；测试输入 checkout 不包含主仓构建和开发排队器。
-          .\gradlew.bat validateFrontendReleaseSet :test --tests '*PlatformMatrixDeclarationTest' --tests '*CjMacroPatternBindingSemanticSnapshotIntegrationTest' :modules:ide:base:test --tests '*CangJieBinaryPatternBindingQuickDocumentationTest' -PplatformVersion=${{ matrix.platform }} --no-configuration-cache --stacktrace
+          $releaseArguments = @()
+          if ($env:PLUGIN_VERSION) { $releaseArguments = @("-PpluginVersion=$env:PLUGIN_VERSION", '-PversionSuffix=') }
+          .\gradlew.bat validateFrontendReleaseSet :test --tests '*PlatformMatrixDeclarationTest' --tests '*CjMacroPatternBindingSemanticSnapshotIntegrationTest' :modules:ide:base:test --tests '*CangJieBinaryPatternBindingQuickDocumentationTest' -PplatformVersion=${{ matrix.platform }} @releaseArguments --no-configuration-cache --stacktrace
           if ($LASTEXITCODE -ne 0) { throw '匹配平台的真实产品测试失败。' }
           $reports = @(Get-ChildItem -Path 'build/intellij/${{ matrix.platform }}/test-results/test/TEST-*CjMacroPatternBindingSemanticSnapshotIntegrationTest.xml')
           if ($reports.Count -ne 1) { throw '缺少唯一的真实宏测试报告。' }

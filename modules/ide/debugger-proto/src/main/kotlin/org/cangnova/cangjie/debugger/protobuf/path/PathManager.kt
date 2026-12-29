@@ -25,11 +25,9 @@
 package org.cangnova.cangjie.debugger.protobuf.path
 
 import com.intellij.concurrency.ConcurrentCollectionFactory
-import com.intellij.ide.plugins.PluginManagerCore.getPlugin
-import com.intellij.ide.plugins.cl.PluginAwareClassLoader
+import org.cangnova.cangjie.runtime.CangJiePluginRuntime
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.util.NlsSafe
-import com.intellij.openapi.util.Ref
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.util.system.CpuArch
 import java.io.File
@@ -38,14 +36,12 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.attribute.PosixFilePermission
-import java.util.concurrent.ConcurrentHashMap
 
 // =====================================================
 // ⚙️ 全局日志与缓存
 // =====================================================
 
 private val LOG = Logger.getInstance("#org.cangnova.cangjie.debugger.protobuf.path")
-private val pluginPathsCache = ConcurrentHashMap<String, Ref<Path>>()
 private val executableMarkedFiles = ConcurrentCollectionFactory.createConcurrentSet<Path>()
 
 // =====================================================
@@ -116,18 +112,7 @@ fun getBinPath(
 /**
  * 自动检测当前插件路径（从 ClassLoader 推断）
  */
-private fun getActivePluginPath(): Path? {
-    val loader = Thread.currentThread().contextClassLoader
-    val key = loader::class.java.name
-    pluginPathsCache[key]?.get()?.let { return it }
-
-    val ref = Ref<Path>()
-    (loader as? PluginAwareClassLoader)?.pluginId?.let { pluginId ->
-        getPlugin(pluginId)?.pluginPath?.let { ref.set(it) }
-    }
-    pluginPathsCache[key] = ref
-    return ref.get()
-}
+private fun getActivePluginPath(): Path = CangJiePluginRuntime.getInstance().pluginPath
 
 // =====================================================
 // 🔒 文件可执行权限控制

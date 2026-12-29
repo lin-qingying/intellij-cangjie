@@ -27,8 +27,6 @@ import com.intellij.openapi.roots.libraries.LibraryTablesRegistrar
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
-import com.intellij.platform.backend.workspace.WorkspaceModelChangeListener
-import com.intellij.platform.backend.workspace.WorkspaceModelTopics
 import com.intellij.platform.backend.workspace.virtualFile
 import com.intellij.platform.backend.workspace.workspaceModel
 import com.intellij.platform.workspace.jps.JpsImportedEntitySource
@@ -92,6 +90,10 @@ import org.cangnova.cangjie.projectStructure.CaSourceModuleKind
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 
 /**
  * IDE 平台的统一项目结构状态源。
@@ -110,6 +112,7 @@ import java.util.concurrent.locks.ReentrantLock
  */
 class CaIdeProjectStructureState(
     private val project: Project,
+    coroutineScope: CoroutineScope,
 ) : Disposable {
     private val psiManager = PsiManager.getInstance(project)
     private val projectFileIndex = ProjectFileIndex.getInstance(project)
@@ -138,14 +141,10 @@ class CaIdeProjectStructureState(
         // WorkspaceModel，且 dumb mode 期间（例如宏展开预分析）构建的 LLSession 可能缓存残缺符号表。
         // 统一将外部 WorkspaceModel 变更与退出 dumb mode 桥接到 Analysis API 失效事件，并重启代码分析。
         val projectBus = project.messageBus.connect(this)
-        projectBus.subscribe(
-            WorkspaceModelTopics.CHANGED,
-            object : WorkspaceModelChangeListener {
-                override fun changed(event: VersionedStorageChange) {
-                    handleWorkspaceModelChanged(event)
-                }
-            },
-        )
+        // 公开事件流在服务装配时立即订阅，避免漏掉冷启动更新；生命周期由平台注入的作用域管理。
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            project.workspaceModel.eventLog.collect(::handleWorkspaceModelChanged)
+        }
         projectBus.subscribe(
             DumbService.DUMB_MODE,
             object : DumbService.DumbModeListener {

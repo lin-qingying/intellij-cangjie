@@ -30,13 +30,12 @@ import org.cangnova.telemetry.data.TelemetryDataCollector
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonParser
-import com.intellij.ide.plugins.PluginManagerCore
+import org.cangnova.cangjie.runtime.CangJiePluginRuntime
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.extensions.PluginId
 import kotlinx.coroutines.*
 import java.net.HttpURLConnection
 import java.net.URL
@@ -356,7 +355,7 @@ class TelemetryDataSender : Disposable {
         return mapOf(
             "metadata" to mapOf(
                 "systemId" to systemId,
-                "pluginVersion" to PluginManagerCore.getPlugin(PluginId.getId("org.cangnova.cangjie"))?.version,
+                "pluginVersion" to CangJiePluginRuntime.getInstance().version,
                 "ideVersion" to appInfo.fullVersion,
                 "ideBuild" to appInfo.build.asString(),
                 "os" to System.getProperty("os.name"),
@@ -393,4 +392,4 @@ class TelemetryDataSender : Disposable {
         @JvmStatic
         fun getInstance(): TelemetryDataSender = service()
     }
-} 
+}
