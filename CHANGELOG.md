@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 2.2.0-r1
+## 2.2.0
 
 ### Fixed
 
@@ -14,19 +14,11 @@
 - 将内部 API 使用纳入三平台 Plugin Verifier 的正式发布失败门禁。
 - Linux 门禁验证真实子进程的 SIGTERM、SIGINT、SIGSTOP、SIGCONT 与无效信号；Windows 验证原有的不支持合同。
 - 全量产品测试、真实宏和最终发布工件使用相同的显式发布版本。
-
-## 2.2.0
-
-### Changed
-
-- IntelliJ 261、262、263 分别构建与发布，使用对应平台的仓颉前端 `1.2.0-ij<平台>` 完整工件集。
+- IntelliJ 261、262、263 分别构建与发布，使用对应平台的仓颉前端 `1.2.0-r1-ij<平台>` 完整工件集。
 - Kotlin 编译器统一为 2.4.21，编译 JDK、JVM 目标和运行库按 IntelliJ 平台配置。
 - 编译、测试及打包前校验前端完成契约、来源身份和全部 JAR 摘要。
 - 正式发布增加真实 Windows 宏测试与三平台 Plugin Verifier 验收。
-
-### Fixed
-
-- 适配 TOML 图标、PTY4J、XDebugger 和文档提交等待入口的平台差异。
+- 默认渠道只允许从 `main` 发布 `X.Y.Z` 正式版，平台后缀由构建自动追加。
 
 ## 2.1.4
 

@@ -73,6 +73,18 @@ jobs:
             exit 1
           fi
 
+          # 默认渠道只从 main 发布数字正式版；平台后缀由对应构建 profile 追加。
+          if [[ "$INPUT_CHANNEL" == "default" ]]; then
+            if [[ ! "$release_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Default channel requires a release version X.Y.Z, without r1, rc, or SNAPSHOT."
+              exit 1
+            fi
+            if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+              echo "::error::Default channel releases must run from refs/heads/main."
+              exit 1
+            fi
+          fi
+
           echo "version=${release_version}" >> "$GITHUB_OUTPUT"
           {
             echo "### Release Parameters"
